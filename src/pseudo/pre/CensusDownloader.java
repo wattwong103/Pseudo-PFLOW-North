@@ -41,7 +41,7 @@ public class CensusDownloader {
 	      System.out.println(i);
 	      
           InputStream inputStream = conn.getInputStream();
-          String saveFilePath = String.format("C:/Users/kashiyama/Desktop/stat/statdata/国勢調査27人口500/%d.zip", i);
+          String saveFilePath = String.format("./data/stat/statdata/国勢調査27人口500/%d.zip", i);
          
           // opens an output stream to save into file
           FileOutputStream outputStream = new FileOutputStream(saveFilePath);

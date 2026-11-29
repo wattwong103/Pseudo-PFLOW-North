@@ -17,8 +17,8 @@ public class test {
 
 	public static void main(String[] args) {
 		System.out.println(System.currentTimeMillis());
-		String inputDir = "C:/Users/kashiyama/Desktop/skymonitor/datasets/gen2/";
-		String outputDir = "C:/Users/kashiyama/Desktop/skymonitor/datasets/gen1/";
+		String inputDir = "./data/skymonitor/datasets/gen2/";
+		String outputDir = "./data/skymonitor/datasets/gen1/";
 		
 		File[] files = new File(inputDir).listFiles(new FileFilterExtension());
 		try {

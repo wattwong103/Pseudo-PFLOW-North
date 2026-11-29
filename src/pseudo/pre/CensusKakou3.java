@@ -28,7 +28,7 @@ public class CensusKakou3{
 	
 	public static void main(String[] args) {
 		System.out.println("start");
-		File[] files = new File("C:/Users/kashiyama/Desktop/stat/statdata/500/").listFiles();
+		File[] files = new File("./data/stat/statdata/500/").listFiles();
 		int count=0;
 		for (File file : files) {
 			File outFile = new File(file.getParent(), String.format("aa%02d.csv", count++));

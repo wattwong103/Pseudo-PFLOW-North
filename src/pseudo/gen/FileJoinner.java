@@ -52,8 +52,8 @@ public class FileJoinner {
 
 	public static void main(String[] args) {
 		//process(args[0],args[1]);
-		String a = "C:/Users/kashiyama/Desktop/stat/person/trip/"; 
-		String b = "C:/Users/kashiyama/Desktop/input/"; 
+		String a = "./data/stat/person/trip/"; 
+		String b = "./data/input/"; 
 		process(a, b);
 		System.out.println("end");
 	}	

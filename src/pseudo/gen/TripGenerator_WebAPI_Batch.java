@@ -131,8 +131,8 @@ public class TripGenerator_WebAPI_Batch {
         HttpPost createSessionPost = new HttpPost("http://pflow-api.csis.u-tokyo.ac.jp/webapi/CreateSession");
 
         List<NameValuePair> sessionParams = new ArrayList<>();
-        sessionParams.add(new BasicNameValuePair("UserID", "ma_jue"));
-        sessionParams.add(new BasicNameValuePair("Password", "JdTl3v5OmB"));
+        sessionParams.add(new BasicNameValuePair("UserID", System.getenv().getOrDefault("PFLOW_API_USER", "")));
+        sessionParams.add(new BasicNameValuePair("Password", System.getenv().getOrDefault("PFLOW_API_PASS", "")));
         createSessionPost.setEntity(new UrlEncodedFormEntity(sessionParams));
 
         HttpResponse sessionResponse = executePostRequest(this.httpClient, createSessionPost);

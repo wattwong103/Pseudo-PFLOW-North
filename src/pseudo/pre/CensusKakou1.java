@@ -82,7 +82,7 @@ public class CensusKakou1{
 	}
 	
 	private void process1() {
-		String root = "C:/Users/kashiyama/Desktop/stat/";
+		String root = "./data/stat/";
 		String dir =  String.format("%sstatdata/国勢調査27ー通勤/", root); 
 		String outfile =  String.format("%scity_census_od.csv", root); 
 		

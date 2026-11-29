@@ -59,8 +59,8 @@ public class Sampling {
 	}
 	
 	public static void main(String[] args) {
-		String input = "C:/Users/kashiyama/Desktop/input/";
-		String output = "C:/Users/kashiyama/Desktop/trj12.csv";
+		String input = "./data/input/";
+		String output = "./data/trj12.csv";
 		File[] files = (new File(input)).listFiles();
 		try(BufferedWriter bw = new BufferedWriter(new FileWriter(output));){
 			for (File file : files) {

@@ -213,9 +213,9 @@ public class Seminar6{
 	
 	
 	public static void main(String[] args) {
-		String odPath = "C:/Users/ksym2/Desktop/input/result.csv";
-		String stPath = "C:/Users/ksym2/Desktop/input/_station.csv";
-		String resultPath = "C:/Users/ksym2/Desktop/result.csv";
+		String odPath = "./data/input/result.csv";
+		String stPath = "./data/input/_station.csv";
+		String resultPath = "./data/result.csv";
 		
 		Network station = loadStation(stPath);
 		

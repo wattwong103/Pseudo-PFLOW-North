@@ -24,7 +24,7 @@ The main coding language for this project is Java, while some data processing an
 
 ### How to Find These Datasets
 
-- HMS Local Server (/mnt/large/dataset)
+- Institutional dataset server (`<DATASET_ROOT>`)
 - S3
 
 ---

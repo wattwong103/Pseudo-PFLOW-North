@@ -6,7 +6,7 @@
 #
 # Example:
 #   ./run_validation.sh 22 /tmp/pflow_smoke
-#   ./run_validation.sh 22 /mnt/large/data/PseudoPFLOW /tmp/reports/22
+#   ./run_validation.sh 22 /path/to/PseudoPFLOW/output /tmp/reports/22
 #
 # The script expects output_root to contain:
 #   activity/<pref>/  — activity CSV files

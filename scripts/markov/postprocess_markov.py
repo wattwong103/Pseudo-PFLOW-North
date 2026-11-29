@@ -20,7 +20,7 @@ This is a minimal, reversible, low-risk fix.
 
 Usage:
     python scripts/markov/postprocess_markov.py \\
-        --src-dir /mnt/large/data/PseudoPFLOW/processing/markov \\
+        --src-dir ./data/processing/markov \\
         --out-dir /tmp/markov_v2 \\
         --datasets asahikawa2002 chukyo2011
 """
@@ -121,12 +121,18 @@ def postprocess_file(src_path, out_path, late_home_bin=88):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--src-dir', default='/mnt/large/data/PseudoPFLOW/processing/markov')
+    ap.add_argument(
+        '--src-dir',
+        default=(os.environ.get('PFLOW_MARKOV_SRC_DIR') or '').strip() or None,
+        help='Directory containing source Markov CSVs (or set PFLOW_MARKOV_SRC_DIR)',
+    )
     ap.add_argument('--out-dir', default='/tmp/markov_v2')
     ap.add_argument('--datasets', nargs='+', default=['asahikawa2002', 'chukyo2011'])
     ap.add_argument('--late-home-bin', type=int, default=88,
                     help='Bin index (inclusive) from which to force absorbing HOME (default 88 = 22:00)')
     args = ap.parse_args()
+    if not args.src_dir or not args.src_dir.strip():
+        ap.error('--src-dir or PFLOW_MARKOV_SRC_DIR environment variable is required')
 
     for ds in args.datasets:
         print(f"\n=== {ds} (absorbing HOME at bin {args.late_home_bin}+) ===")

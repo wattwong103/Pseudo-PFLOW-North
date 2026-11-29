@@ -85,11 +85,6 @@ public class MeshVolumeCalculator {
 	}
 
 	public static void main(String[] args) throws IOException {
-		//String input = "/home/ubuntu/Data/pseudo/trajectory/city/";
-		//String output = "/home/ubuntu/Data/pseudo/mesh_volume.csv";
-		//int start = 1;
-		//int end = 47;
-
         String dir;
 
         InputStream inputStream = MeshVolumeCalculator.class.getClassLoader().getResourceAsStream("config.properties");
@@ -102,8 +97,6 @@ public class MeshVolumeCalculator {
         dir = prop.getProperty("root");
         String inputDir = String.format("%s/trajectory/", dir);
         String outputDir = String.format("%s/mesh_volume/", dir);
-        //String input = "/home/ubuntu/Data/pseudo/trajectory/city/";
-        //String output = "/home/ubuntu/Data/pseudo/mesh_volume.csv";
         int start = 22;
         int end = 22;
 

@@ -17,10 +17,10 @@ import org.apache.commons.lang3.StringUtils;
 public final class PgsqlLoader
 extends ADBLoader {
     public static final String PGSQL_DRIVER = "org.postgresql.Driver";
-    public static final String DB_HOST = System.getProperty("pflow.pgloader.host", "localhost");
-    public static final String DB_USER = System.getProperty("pflow.pgloader.userid", "postgres");
-    public static final String DB_PASS = System.getProperty("pflow.pgloader.userpw", "postgres");
-    public static final String DB_NAME = System.getProperty("pflow.pgloader.dbname", "pflowdb");
+    public static final String DB_HOST = System.getProperty("pflow.pgloader.host", System.getenv().getOrDefault("PFLOW_DB_HOST", "localhost"));
+    public static final String DB_USER = System.getProperty("pflow.pgloader.userid", System.getenv().getOrDefault("PFLOW_DB_USER", "postgres"));
+    public static final String DB_PASS = System.getProperty("pflow.pgloader.userpw", System.getenv().getOrDefault("PFLOW_DB_PASS", ""));
+    public static final String DB_NAME = System.getProperty("pflow.pgloader.dbname", System.getenv().getOrDefault("PFLOW_DB_NAME", "pflowdb"));
     public static final int DB_PORT = Integer.getInteger("pflow.pgloader.port", 5432);
     public static final String DB_ENCODING = System.getProperty("pflow.pgloader.encoding", "UTF-8");
     public static final int POOL_SIZE = Integer.getInteger("pflow.pgloader.pool_size", 100);

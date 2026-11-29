@@ -18,7 +18,7 @@ import jp.ac.ut.csis.pflow.routing4.res.Route;
 public class OsmExample02 {
     public static void main(String[] args) throws IOException {
         PgConnector pgLoader = new PgConnector();
-        pgLoader.setPassword("password").setDBName("db_name");
+        pgLoader.setDBName("db_name");
         try (Connection con = pgLoader.connect()) {
             OsmQueryCondition queryCondition = new OsmQueryCondition(new double[]{32.56347656, -25.81967194, 32.58544922, -25.96915687}, 3000.0);
             Network network = new PgOsmWayLoader().setConnection(con).setTableName("mozambique.osm_road_available").setQueryCondition(queryCondition).setGeometryFlag(true).load();

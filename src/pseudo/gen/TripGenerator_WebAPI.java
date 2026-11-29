@@ -37,7 +37,6 @@ import java.util.concurrent.locks.ReentrantLock;
 
 import org.apache.http.client.config.CookieSpecs;
 import org.apache.http.client.config.RequestConfig;
-import org.apache.http.conn.ssl.NoopHostnameVerifier;
 import org.apache.http.conn.ssl.TrustSelfSignedStrategy;
 import org.apache.http.ssl.SSLContextBuilder;
 import org.apache.http.impl.client.CloseableHttpClient;
@@ -97,11 +96,14 @@ public class TripGenerator_WebAPI {
 			throw new RuntimeException("Failed to initialize SSL context", e);
 		}
 
+		String allowedHost = System.getenv("PFLOW_API_HOST");
 		SSLConnectionSocketFactory sslSocketFactory = new SSLConnectionSocketFactory(
 				sslContext,
 				new String[]{"TLSv1.2", "TLSv1.3"}, // Specify the TLS versions
 				null,
-				(hostname, session) -> hostname.equals("157.82.223.35")); // This bypasses hostname verification. Use with caution.
+				(allowedHost != null && !allowedHost.isBlank())
+						? (hostname, session) -> hostname.equalsIgnoreCase(allowedHost.trim())
+						: SSLConnectionSocketFactory.getDefaultHostnameVerifier());
 
 
 		PoolingHttpClientConnectionManager cm = new PoolingHttpClientConnectionManager(
@@ -117,7 +119,6 @@ public class TripGenerator_WebAPI {
 
 		return HttpClients.custom()
 				.setSSLContext(this.sslContext)
-				.setSSLHostnameVerifier(NoopHostnameVerifier.INSTANCE)
 				.setConnectionManager(this.connManager)
 				.setDefaultRequestConfig(RequestConfig.custom()
 						.setCookieSpec(CookieSpecs.STANDARD)
@@ -656,7 +657,8 @@ public class TripGenerator_WebAPI {
 			File trajDir = new File(outputDir+"trajectory/", String.valueOf(i));
 			System.out.println("Start prefecture:" + i + tripDir.mkdirs() + trajDir.mkdirs());
 
-			String roadFile = String.format("%sdrm_%02d.tsv", "/home/mdxuser/Data/PseudoPFLOW/processing/DRM/", i);
+			String drmDir = PathResolver.resolve(prop.getProperty("drmDir", inputDir + "DRM/"));
+			String roadFile = new File(drmDir, String.format("drm_%02d.tsv", i)).getPath();
 			Network road = DrmLoader.load(roadFile);
 			Double ratio = Double.parseDouble(prop.getProperty("car." + i));
 

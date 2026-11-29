@@ -93,7 +93,7 @@ extends AMainThread {
     @Override
     public void init() {
         super.init();
-        this._pgLoader = new PgLoader("localhost", "postgres", "kashiwa64307", "pflowdrm");
+        this._pgLoader = new PgLoader(PgLoader.DB_HOST, PgLoader.DB_USER, PgLoader.DB_PASS, "pflowdrm");
         try (Connection con = this._pgLoader.getConnection()) {
             this._railwayNetwork = new PgRailwayLoader().setConnection(con).setTableName("rail.railway_network_v1").load();
         }

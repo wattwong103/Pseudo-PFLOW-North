@@ -24,7 +24,7 @@ public class DrmExample04 {
         long ts00 = System.nanoTime();
         PgConnector conn = new PgConnector();
         try {
-            try (Connection con = conn.setDBName("lmdb").setPassword("kashiwa64307").connect()) {
+            try (Connection con = conn.setDBName("lmdb").connect()) {
                 Network network = new PgDrmBasicRoadLoader().setConnection(con).setTableName("drm3103.basic_links").setBounds(org.getLon(), org.getLat(), dst.getLon(), dst.getLat()).setGeometryFlag(true).load();
                 long te00 = System.nanoTime();
                 System.out.printf("%.09f(sec)\n", (double)(te00 - ts00) / 1.0E9);

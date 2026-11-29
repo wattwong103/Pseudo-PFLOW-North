@@ -36,7 +36,7 @@ public class SparseMapMatchingSample02 {
         block17: {
             File inputFile = new File(args[0]);
             points = SparseMapMatchingSample02.load(inputFile);
-            PgLoader pgloader = new PgLoader("localhost", "pg_user", "pg_pass", "db_name");
+            PgLoader pgloader = new PgLoader(PgLoader.DB_HOST, PgLoader.DB_USER, PgLoader.DB_PASS, "db_name");
             PgRailwayLoader railLoader = new PgRailwayLoader();
             Dijkstra logic = new Dijkstra(new RailwayLinkCost());
             matchingLogic = new SparseMapMatching(logic);

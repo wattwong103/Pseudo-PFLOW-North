@@ -10,7 +10,7 @@ import jp.ac.ut.csis.pflow.reallocation.TelepointPOI;
 public class PgTelepointReallocatorTokyo2008
 extends PgTelepointReallocator {
     public static void main(String[] args) {
-        try (PgLoader pgLoader = new PgLoader("localhost", "postgres", "your_password", "your_DB_name");){
+        try (PgLoader pgLoader = new PgLoader(PgLoader.DB_HOST, PgLoader.DB_USER, PgLoader.DB_PASS, "your_DB_name");){
             PgTelepointReallocatorTokyo2008 realloc = new PgTelepointReallocatorTokyo2008(pgLoader, "pt08tky.telepoint_reallocationtable");
             TelepointPOI poi = realloc.reallocate("00100", 5);
             System.out.println(poi);

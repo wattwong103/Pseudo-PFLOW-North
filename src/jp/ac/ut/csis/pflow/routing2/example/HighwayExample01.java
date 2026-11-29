@@ -15,7 +15,7 @@ import jp.ac.ut.csis.pflow.routing2.res.Route;
 
 public class HighwayExample01 {
     public static void main(String[] args) {
-        try (PgLoader pgloader = new PgLoader("localhost", "pg_user", "pg_pass", "pg_dbname");){
+        try (PgLoader pgloader = new PgLoader(PgLoader.DB_HOST, PgLoader.DB_USER, PgLoader.DB_PASS, "pg_dbname");){
             try (Connection con = pgloader.getConnection()) {
                 PgHighwayLoader loader = new PgHighwayLoader();
                 Network network = loader.load(con);

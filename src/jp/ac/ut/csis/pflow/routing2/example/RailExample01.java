@@ -22,7 +22,7 @@ import jp.ac.ut.csis.pflow.routing2.res.Route;
 
 public class RailExample01 {
     public static void main(String[] args) {
-        try (PgLoader pgloader = new PgLoader("localhost", "pg_user", "pg_pass", "pg_dbname");
+        try (PgLoader pgloader = new PgLoader(PgLoader.DB_HOST, PgLoader.DB_USER, PgLoader.DB_PASS, "pg_dbname");
              Connection con = pgloader.getConnection()) {
             PgRailLoader loader = new PgRailLoader();
             Network network = loader.load(con, (QueryCondition)new RailQueryCondition(true));

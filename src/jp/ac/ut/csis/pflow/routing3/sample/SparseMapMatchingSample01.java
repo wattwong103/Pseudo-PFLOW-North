@@ -36,7 +36,7 @@ public class SparseMapMatchingSample01 {
         File inputFile = new File(args[0]);
         List<STPoint> points = SparseMapMatchingSample01.load(inputFile);
         double[] rect = PgSeiDrmLoader.createRect(points);
-        PgLoader pgloader = new PgLoader("localhost", "pg_user", "pg_pass", "db_name");
+        PgLoader pgloader = new PgLoader(PgLoader.DB_HOST, PgLoader.DB_USER, PgLoader.DB_PASS, "db_name");
         PgSeiDrmLoader drmLoader = new PgSeiDrmLoader("seidrm2017.drm_32_table");
         AStar logic = new AStar(new AStarLinkCost(DrmTransport.VEHICLE));
         SparseMapMatching matchingLogic = new SparseMapMatching(logic);

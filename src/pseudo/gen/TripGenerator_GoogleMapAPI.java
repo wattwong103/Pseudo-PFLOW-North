@@ -15,7 +15,7 @@ import com.google.gson.GsonBuilder;
 
 public class TripGenerator_GoogleMapAPI {
 
-    private static final String API_KEY = "AIzaSyB4_2_KSvh8Cgy6EGrczN8uEdpl2U3AtVU";
+    private static final String API_KEY = System.getenv().getOrDefault("GOOGLE_MAPS_API_KEY", "");
 
     public static void main(String[] args) throws Exception {
         // Create a Gson instance for JSON creation

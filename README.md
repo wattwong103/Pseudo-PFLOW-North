@@ -69,7 +69,7 @@ If you face issues with Run Configuration:
 Household data -> Person data-> Activity data -> Trip data -> Trajectory dat -> Aggregated data
  
 ### Dataset for processing
-Please download the dataset from S3://pseudo-pflow/processing<br>
+Provision the processing dataset under `./data/processing` (not bundled in this repository)<br>
 The dasetset was created from various statistical data.<br>
 Each processing step references files in the dataset.<br>
  

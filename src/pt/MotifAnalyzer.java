@@ -158,7 +158,7 @@ public class MotifAnalyzer {
 	public static void main(String[] args) {
 	
 		// pid, tripno, purpose, magfac
-		String inputDir = "C:/Users/kashiyama/Desktop/input/";
+		String inputDir = "./data/input/";
 		for (File file : new File(inputDir).listFiles()) {
 			String name = file.getName().replaceAll(".csv", "");
 			File out = new File(file.getParent(),String.format("%s_motif.csv", name));

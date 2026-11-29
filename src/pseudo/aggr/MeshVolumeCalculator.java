@@ -100,8 +100,8 @@ public class MeshVolumeCalculator {
 		int end = 26;
 		for(int i=start; i<=end;i++){
 
-			String input = String.format("/mnt/free/owner/PseudoPFLOW/%02d/", i);
-			String output = String.format("/mnt/free/owner/PseudoPFLOW/mesh_pop/%02d_mesh_volume4.csv", i);
+			String input = String.format("./output/PseudoPFLOW/%02d/", i);
+			String output = String.format("./output/PseudoPFLOW/mesh_pop/%02d_mesh_volume4.csv", i);
 
 			Map<String, List<Integer>> data = new HashMap<>();
 			File[] files = (new File(input)).listFiles();
@@ -117,8 +117,8 @@ public class MeshVolumeCalculator {
 			write(output, data);
 			System.out.println("end");
 		}
-		// String input = "/mnt/free/owner/PseudoPFLOW/14/";
-		// String output = "/mnt/free/owner/PseudoPFLOW/mesh_pop/14_mesh_volume4.csv";
+		// String input = "./output/PseudoPFLOW/14/";
+		// String output = "./output/PseudoPFLOW/mesh_pop/14_mesh_volume4.csv";
 
 		
 //		Map<String, List<Integer>> data = new HashMap<>();

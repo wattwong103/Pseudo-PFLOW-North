@@ -54,8 +54,8 @@ public class LinkVolumeCalculator {
 	}
 	
 	public static void main(String[] args) {
-		String input = "/home/ubuntu/Data/pseudo/trajectory/city/"; //args[0];
-		String output = "/home/ubuntu/Data/pseudo/link_volume.csv";//args[1];
+		String input = "./data/pseudo/trajectory/city/"; //args[0];
+		String output = "./data/pseudo/link_volume.csv";//args[1];
 		int start = 1;//Integer.valueOf(args[2]);
 		int end = 47;//Integer.valueOf(args[3]);
 		

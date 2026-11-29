@@ -93,8 +93,8 @@ public class MeshVolumeCalculator {
 	}
 
 	public static void main(String[] args) {
-		String input = "/home/ubuntu/Data/pseudo/trajectory/city/";
-		String output = "/home/ubuntu/Data/pseudo/mesh_volume.csv";
+		String input = "./data/pseudo/trajectory/city/";
+		String output = "./data/pseudo/mesh_volume.csv";
 		int start = 1;
 		int end = 47;
 		

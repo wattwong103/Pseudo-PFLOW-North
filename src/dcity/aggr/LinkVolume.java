@@ -104,15 +104,15 @@ public class LinkVolume {
 
 	public static void main(String[] args) {
 		
-		File pFile = new File("C:/Users/ksym2/Desktop/tokyo/gisa/susono_2/output.csv");
+		File pFile = new File("./data/tokyo/gisa/susono_2/output.csv");
 		List<Person> listPerson = DataLoader.loadPFlow(pFile);
 		System.out.println(listPerson.size());
 		
-		File nFile = new File("C:/Users/ksym2/Desktop/digitalcity/drm/seidrm2017_22.txt");
+		File nFile = new File("./data/digitalcity/drm/seidrm2017_22.txt");
 		Network network = DataLoader.loadNetwork(nFile);
 		System.out.println(network.linkCount());
 		
-		File oFile = new File("C:/Users/ksym2/Desktop/output/result.csv");
+		File oFile = new File("./data/output/result.csv");
 		LinkVolume volume = new LinkVolume();
 		Map<String,Map<String, Integer>> result = volume.process(listPerson, network);
 		write(oFile, result, network);

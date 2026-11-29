@@ -62,8 +62,8 @@ public class MeshVolumeJoiner {
 //		String output = args[1];
 		
 		
-		String input = "/home/ubuntu/Data/pseudo/trajectory/16/";
-		String output = "/home/ubuntu/Data/pseudo/16_mesh_volume.csv";
+		String input = "./data/pseudo/trajectory/16/";
+		String output = "./data/pseudo/16_mesh_volume.csv";
 		
 		Map<String, List<Integer>> data = new HashMap<>();
 		File[] files = (new File(input)).listFiles();

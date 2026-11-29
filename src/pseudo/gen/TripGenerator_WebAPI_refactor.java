@@ -94,7 +94,7 @@ public class TripGenerator_WebAPI_refactor {
 				sslContext,
 				new String[]{"TLSv1.2", "TLSv1.3"}, // Specify the TLS versions
 				null,
-				(hostname, session) -> hostname.equals("157.82.223.35")); // This bypasses hostname verification. Use with caution.
+				(System.getenv("PFLOW_API_HOST") != null && !System.getenv("PFLOW_API_HOST").isEmpty()) ? (hostname, session) -> hostname.equalsIgnoreCase(System.getenv("PFLOW_API_HOST").trim()) : SSLConnectionSocketFactory.getDefaultHostnameVerifier());
 
 
 		PoolingHttpClientConnectionManager cm = new PoolingHttpClientConnectionManager(
@@ -127,8 +127,8 @@ public class TripGenerator_WebAPI_refactor {
 		HttpPost createSessionPost = new HttpPost(prop.getProperty("api.createSessionURL"));
 
 		List<NameValuePair> sessionParams = new ArrayList<>();
-		sessionParams.add(new BasicNameValuePair("UserID", prop.getProperty("api.userID")));
-		sessionParams.add(new BasicNameValuePair("Password", prop.getProperty("api.password")));
+		sessionParams.add(new BasicNameValuePair("UserID", System.getenv().getOrDefault("PFLOW_API_USER", prop.getProperty("api.userID", ""))));
+		sessionParams.add(new BasicNameValuePair("Password", System.getenv().getOrDefault("PFLOW_API_PASS", prop.getProperty("api.password", ""))));
 		createSessionPost.setEntity(new UrlEncodedFormEntity(sessionParams));
 
 		HttpResponse sessionResponse = executePostRequest(this.httpClient, createSessionPost);

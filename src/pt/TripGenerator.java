@@ -213,8 +213,8 @@ public class TripGenerator {
 		
 	public static void main(String[] args) {
 		String code = "shizuoka";
-		File dir = new File(String.format("C:/Users/kashiyama/Desktop/stat/statdata/都市圏PT/%s/p-csv/", code));
-		String outputDir = String.format("C:/Users/kashiyama/Desktop/stat/statdata/都市圏PT/%s/", code);
+		File dir = new File(String.format("./data/pt/%s/p-csv/", code));
+		String outputDir = String.format("./data/pt/%s/", code);
 		
 		subtripFlag = true;
 		

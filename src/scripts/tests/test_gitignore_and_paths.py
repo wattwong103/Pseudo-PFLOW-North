@@ -19,6 +19,10 @@ RETIRED_PREFIXES = (
     "src/scripts/japan_shapefile/",
     "src/scripts/prefectures.geojson",
     "src/shared/gm-jp/coastl_jpn.",
+    "src/shared/gm-jp/ferryl_jpn.",
+    "src/shared/gm-jp/miscl_jpn.",
+    "src/shared/gm-jp/miscp_jpn.",
+    "src/shared/gm-jp/polbndl_jpn.",
     "src/scripts/Kobe/increased_results",
     "src/scripts/Kobe/origin_result",
     "src/scripts/Kobe/processed_",
@@ -34,7 +38,10 @@ ALLOWED_FALLBACK_OWNERS = {
     "src/scripts/merge_activity.py",
 }
 HARDCODED_PATH_RE = re.compile(
-    r"""['"](?:[CDH]:[/\\]Users[/\\]|[CDH]:[/\\]Dropbox[/\\]|/Users/north-mac)""",
+    r"(?:[CDH]:[/\\]+Users[/\\]+|[CDH]:[/\\]+Dropbox[/\\]+|"
+    r"/Users/(?!you\b|example\b|<)[A-Za-z0-9._-]+|"
+    r"/home/(?:ubuntu|owner)/|"
+    r"[CD]:[/\\]+Data[/\\]+)",
     re.IGNORECASE,
 )
 
@@ -115,20 +122,26 @@ def test_merge_activity_default_pflow_home_is_portable(tmp_path: Path) -> None:
         assert mod.default_pflow_home() == "H:/Dropbox/PFLOW"
 
 
+def test_hardcoded_path_regex_catches_synthetic_violations() -> None:
+    assert HARDCODED_PATH_RE.search("/home/ubuntu/Data/pseudo/trajectory")
+    assert HARDCODED_PATH_RE.search("C:/Data/PseudoPFLOW/processing/")
+    assert HARDCODED_PATH_RE.search(r"C:\Data\output")
+    assert HARDCODED_PATH_RE.search("/Users/devbox/Downloads/stops.txt")
+    assert not HARDCODED_PATH_RE.search("/Users/you/project")
+
+
 def test_no_hardcoded_desktop_or_drive_paths_in_active_code() -> None:
     tracked = [
-        p for p in _git_lines("ls-files") if p.endswith((".java", ".py"))
+        p
+        for p in _git_lines("ls-files")
+        if p.endswith((".java", ".py", ".sh", ".bat", ".ps1"))
     ]
     offenders: list[str] = []
     for rel in tracked:
-        if rel.startswith("src/scripts/tests/") or rel in ALLOWED_FALLBACK_OWNERS:
+        if rel in ALLOWED_FALLBACK_OWNERS or rel.startswith("src/scripts/tests/test_"):
             continue
-        for lineno, line in enumerate(
-            (REPO_ROOT / rel).read_text(encoding="utf-8", errors="replace").splitlines(), 1
-        ):
-            stripped = line.strip()
-            if stripped.startswith(("//", "#", "*")):
-                continue
-            if HARDCODED_PATH_RE.search(stripped):
-                offenders.append(f"{rel}:{lineno}: {stripped}")
-    assert offenders == [], f"Hardcoded machine paths in code: {offenders}"
+        text = (REPO_ROOT / rel).read_text(encoding="utf-8", errors="replace")
+        for lineno, line in enumerate(text.splitlines(), 1):
+            if HARDCODED_PATH_RE.search(line):
+                offenders.append(f"{rel}:{lineno}")
+    assert offenders == [], f"Hardcoded personal/server/Data paths in code/scripts: {offenders}"

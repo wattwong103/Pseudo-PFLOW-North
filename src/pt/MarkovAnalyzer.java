@@ -260,7 +260,7 @@ public class MarkovAnalyzer {
 //			  and (transport != 97 or purpose = -1)
 //			  order by pid, tripno
 //			 )
-//		to 'C:\Users\kashiyama\Desktop\input\tky2008_trip_14-14.csv' WITH CSV
+//		to '/path/to/output/tky2008_trip_14-14.csv' WITH CSV
 	
 	public static void main(String[] args) throws Exception {
 	

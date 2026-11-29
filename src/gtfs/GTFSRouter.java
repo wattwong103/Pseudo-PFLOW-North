@@ -42,12 +42,12 @@ public class GTFSRouter {
     }
 
     public static void main(String[] args) throws IOException {
-        // Parse GTFS data
-//        try (BufferedReader reader = new BufferedReader(new FileReader("/Users/pang/Downloads/feed_kobecity_kobe-shiokaze_20241001_20240914083525/stops.txt"))) {
-//            String firstLine = reader.readLine();
-//            System.out.println("Headers: " + firstLine);
-//        }
-        String inputDir = "C:/Data/PseudoPFLOW/processing/";
+        String inputDir = args.length > 0
+                ? args[0]
+                : System.getenv().getOrDefault("PFLOW_GTFS_PROCESSING_DIR", "./data/processing/");
+        if (!inputDir.endsWith("/") && !inputDir.endsWith("\\")) {
+            inputDir = inputDir + "/";
+        }
 
         List<Stop> stops = GTFSParser.parseStops(String.format("%sfeed_kobecity_kobe-shiokaze_20241001_20240914083525/stops.txt", inputDir));
         List<gtfs.Trip> trips = GTFSParser.parseTrips(String.format("%sfeed_kobecity_kobe-shiokaze_20241001_20240914083525/trips.txt", inputDir));

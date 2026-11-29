@@ -52,11 +52,12 @@ public class MeshVolumeJoiner {
 	}
 	
 	public static void main(String[] args) throws IOException {
-//		String input = args[0];
-//		String output = args[1];
-		
-		String input = "/home/ubuntu/Data/pseudo/trajectory/16/";
-		String output = "/home/ubuntu/Data/pseudo/16_mesh_volume.csv";
+		if (args.length < 2) {
+			System.err.println("Usage: MeshVolumeJoiner <trajectoryInputDir> <meshVolumeOutputCsv>");
+			System.exit(1);
+		}
+		String input = args[0];
+		String output = args[1];
 		
 		Map<String, List<Integer>> data = new HashMap<>();
 		File[] files = (new File(input)).listFiles();

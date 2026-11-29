@@ -154,26 +154,25 @@ public class MorrisDriver {
 
     /** Read all sample validation.csv outputs; compute Morris mu-star and sigma per parameter. */
     static Path resolveTokyoTripsDir() {
-        return Paths.get(PathResolver.getPflowHome(), "output", "trips", "taxi", "tokyo");
+        return resolveTokyoTripsDir(PathResolver.getPflowHome());
+    }
+
+    static Path resolveTokyoTripsDir(String pflowHome) {
+        return Paths.get(pflowHome, "output", "trips", "taxi", "tokyo");
     }
 
     static void cmdAggregate(String[] args) throws Exception {
         if (args.length < 4) { usage(); return; }
-        Path paramsCsv = Paths.get(args[1]);
-        Path outDir = Paths.get(args[2]);
-        Path resultsOut = Paths.get(args[3]);
+        cmdAggregate(Paths.get(args[1]), Paths.get(args[2]), Paths.get(args[3]), resolveTokyoTripsDir());
+    }
 
+    static void cmdAggregate(Path paramsCsv, Path outDir, Path resultsOut, Path tokyoOutBase) throws Exception {
         List<GsaParam> params = loadParams(paramsCsv);
         Path manifestPath = outDir.resolve("manifest.csv");
         if (!Files.exists(manifestPath)) {
             throw new IOException("Manifest not found: " + manifestPath);
         }
         List<String> manifest = Files.readAllLines(manifestPath);
-
-        // Map sampleId → grade (% of validation tests passed). Each sim writes
-        // its output to ${PFLOW_HOME}/output/trips/taxi/tokyo/gsa_sample_NNNN/run_TIMESTAMP/.
-        // Glob for the most recent run_* subdir per sample.
-        Path tokyoOutBase = resolveTokyoTripsDir();
 
         Map<Integer, Double> grades = new LinkedHashMap<>();
         for (int i = 1; i < manifest.size(); i++) {

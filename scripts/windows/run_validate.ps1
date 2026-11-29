@@ -12,8 +12,8 @@
 .PARAMETER ReportDir
     Optional report output directory. Default: <OutputRoot>\validation\<PrefCode>\
 .EXAMPLE
-    .\run_validate.ps1 22 C:\Data\output
-    .\run_validate.ps1 22 C:\Data\output C:\Reports\22
+    .\run_validate.ps1 22 C:\Pseudo-PFLOW\output\pref_22
+    .\run_validate.ps1 22 C:\Pseudo-PFLOW\output\pref_22 C:\Pseudo-PFLOW\reports\22
 #>
 param(
     [Parameter(Mandatory=$true, Position=0)]

@@ -37,7 +37,6 @@ import java.util.concurrent.locks.ReentrantLock;
 
 import org.apache.http.client.config.CookieSpecs;
 import org.apache.http.client.config.RequestConfig;
-import org.apache.http.conn.ssl.NoopHostnameVerifier;
 import org.apache.http.conn.ssl.TrustSelfSignedStrategy;
 import org.apache.http.ssl.SSLContextBuilder;
 import org.apache.http.impl.client.CloseableHttpClient;
@@ -120,7 +119,6 @@ public class TripGenerator_WebAPI {
 
 		return HttpClients.custom()
 				.setSSLContext(this.sslContext)
-				.setSSLHostnameVerifier(NoopHostnameVerifier.INSTANCE)
 				.setConnectionManager(this.connManager)
 				.setDefaultRequestConfig(RequestConfig.custom()
 						.setCookieSpec(CookieSpecs.STANDARD)
@@ -659,7 +657,7 @@ public class TripGenerator_WebAPI {
 			File trajDir = new File(outputDir+"trajectory/", String.valueOf(i));
 			System.out.println("Start prefecture:" + i + tripDir.mkdirs() + trajDir.mkdirs());
 
-			String drmDir = prop.getProperty("drmDir", prop.getProperty("inputDir", root + "/processing/") + "DRM/");
+			String drmDir = PathResolver.resolve(prop.getProperty("drmDir", inputDir + "DRM/"));
 			String roadFile = new File(drmDir, String.format("drm_%02d.tsv", i)).getPath();
 			Network road = DrmLoader.load(roadFile);
 			Double ratio = Double.parseDouble(prop.getProperty("car." + i));

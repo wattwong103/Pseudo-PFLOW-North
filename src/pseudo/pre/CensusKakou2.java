@@ -74,7 +74,7 @@ public class CensusKakou2{
 	}
 	
 	private void process1() {
-		String root = "C:/Users/kashiyama/Desktop/stat/";
+		String root = "./data/stat/";
 		String dir =  String.format("%sstatdata/国勢調査27ー労働/", root); 
 		String outfile =  String.format("%spre_labor_rate.csv", root); 
 		

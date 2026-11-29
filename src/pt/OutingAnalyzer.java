@@ -58,8 +58,8 @@ public class OutingAnalyzer {
 	public static void main(String[] args) {
 	
 		// pid, tripno, purpose, magfac
-		String inputDir = "C:/Users/kashiyama/Desktop/input/";
-		String outputDir = "C:/Users/kashiyama/Desktop/output/";
+		String inputDir = "./data/input/";
+		String outputDir = "./data/output/";
 		for (File file : new File(inputDir).listFiles()) {
 			String name = file.getName().replaceAll(".csv", "");
 			File out = new File(outputDir,String.format("%s_outing.csv", name));

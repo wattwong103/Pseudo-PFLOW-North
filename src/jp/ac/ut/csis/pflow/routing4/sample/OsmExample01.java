@@ -21,7 +21,7 @@ import jp.ac.ut.csis.pflow.routing4.res.Route;
 public class OsmExample01 {
     public static void main(String[] args) throws IOException {
         PgConnector pgLoader = new PgConnector();
-        pgLoader.setPassword("password").setDBName("db_name");
+        pgLoader.setDBName("db_name");
         try {
             try (Connection con = pgLoader.connect()) {
                 OsmQueryCondition queryCondition = new OsmQueryCondition(new double[]{90.39327621, 23.73286919, 90.41121483, 23.84753397}, 3000.0);

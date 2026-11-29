@@ -97,11 +97,14 @@ public class TripGenerator_WebAPI {
 			throw new RuntimeException("Failed to initialize SSL context", e);
 		}
 
+		String allowedHost = System.getenv("PFLOW_API_HOST");
 		SSLConnectionSocketFactory sslSocketFactory = new SSLConnectionSocketFactory(
 				sslContext,
 				new String[]{"TLSv1.2", "TLSv1.3"}, // Specify the TLS versions
 				null,
-				(hostname, session) -> hostname.equals(System.getenv("PFLOW_API_HOST"))); // This bypasses hostname verification. Use with caution.
+				(allowedHost != null && !allowedHost.isBlank())
+						? (hostname, session) -> hostname.equalsIgnoreCase(allowedHost.trim())
+						: SSLConnectionSocketFactory.getDefaultHostnameVerifier());
 
 
 		PoolingHttpClientConnectionManager cm = new PoolingHttpClientConnectionManager(
@@ -656,7 +659,8 @@ public class TripGenerator_WebAPI {
 			File trajDir = new File(outputDir+"trajectory/", String.valueOf(i));
 			System.out.println("Start prefecture:" + i + tripDir.mkdirs() + trajDir.mkdirs());
 
-			String roadFile = String.format("%sdrm_%02d.tsv", "/home/mdxuser/Data/PseudoPFLOW/processing/DRM/", i);
+			String drmDir = prop.getProperty("drmDir", prop.getProperty("inputDir", root + "/processing/") + "DRM/");
+			String roadFile = new File(drmDir, String.format("drm_%02d.tsv", i)).getPath();
 			Network road = DrmLoader.load(roadFile);
 			Double ratio = Double.parseDouble(prop.getProperty("car." + i));
 

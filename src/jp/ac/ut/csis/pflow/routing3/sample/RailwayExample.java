@@ -16,7 +16,7 @@ import jp.ac.ut.csis.pflow.routing3.res.Route;
 
 public class RailwayExample {
     public static void main(String[] args) throws IOException {
-        try (PgLoader pgloader = new PgLoader("localhost", "pg_user", "pg_pass", "db_name");){
+        try (PgLoader pgloader = new PgLoader(PgLoader.DB_HOST, PgLoader.DB_USER, PgLoader.DB_PASS, "db_name");){
             try (Connection con = pgloader.getConnection()) {
                 PgRailwayLoader railLoader = new PgRailwayLoader("rail.railway_network_v1");
                 Network network = railLoader.load(con);

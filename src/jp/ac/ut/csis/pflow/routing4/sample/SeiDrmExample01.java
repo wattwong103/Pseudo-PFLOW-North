@@ -22,7 +22,7 @@ import jp.ac.ut.csis.pflow.routing4.res.Route;
 public class SeiDrmExample01 {
     public static void main(String[] args) throws IOException {
         PgConnector pgLoader = new PgConnector();
-        pgLoader.setPassword("password").setDBName("db_name");
+        pgLoader.setDBName("db_name");
         try {
             try (Connection con = pgLoader.connect()) {
                 IQueryCondition queryCondition = new DrmQueryCondition().setRoadTypes(new int[]{1, 2, 3, 4, 5}).setBounds(new double[]{140.3850174, 35.7621148, 139.770298, 35.54842934}, 3000.0);

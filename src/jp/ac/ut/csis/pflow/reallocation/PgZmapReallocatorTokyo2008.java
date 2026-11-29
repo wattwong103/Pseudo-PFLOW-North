@@ -10,7 +10,7 @@ import jp.ac.ut.csis.pflow.reallocation.ZmapPOI;
 public class PgZmapReallocatorTokyo2008
 extends PgZmapReallocator {
     public static void main(String[] args) {
-        try (PgLoader pgLoader = new PgLoader("localhost", "postgres", "your_password", "your_DB_name");){
+        try (PgLoader pgLoader = new PgLoader(PgLoader.DB_HOST, PgLoader.DB_USER, PgLoader.DB_PASS, "your_DB_name");){
             PgZmapReallocatorTokyo2008 realloc = new PgZmapReallocatorTokyo2008(pgLoader, "pt08tky.zmap_reallocationtable");
             ZmapPOI poi = realloc.reallocate("00100", 2);
             System.out.println(poi);

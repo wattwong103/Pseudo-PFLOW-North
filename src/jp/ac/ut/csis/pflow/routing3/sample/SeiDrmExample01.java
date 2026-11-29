@@ -21,7 +21,7 @@ import jp.ac.ut.csis.pflow.routing3.res.Route;
 
 public class SeiDrmExample01 {
     public static void main(String[] args) throws IOException {
-        try (PgLoader pgloader = new PgLoader("localhost", "pg_user", "pg_pass", "db_name");){
+        try (PgLoader pgloader = new PgLoader(PgLoader.DB_HOST, PgLoader.DB_USER, PgLoader.DB_PASS, "db_name");){
             try (Connection con = pgloader.getConnection()) {
                 PgSeiDrmLoader drmLoader = new PgSeiDrmLoader("seidrm2017.drm_32_table");
                 DrmQueryCondition queryCondition = new DrmQueryCondition(new double[]{140.3850174, 35.7621148, 139.770298, 35.54842934}, 3000.0, new int[]{1, 2, 3, 4, 5});

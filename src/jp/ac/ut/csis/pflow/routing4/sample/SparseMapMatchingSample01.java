@@ -40,7 +40,7 @@ public class SparseMapMatchingSample01 {
         List<ILonLatTime> points = SparseMapMatchingSample01.load(inputFile);
         Rectangle2D.Double rect = TrajectoryUtils.makeMBR(points);
         PgConnector pgLoader = new PgConnector();
-        pgLoader.setPassword("password").setDBName("db_name");
+        pgLoader.setDBName("db_name");
         AStar logic = new AStar(new AStarLinkCost(DrmTransport.VEHICLE));
         SparseMapMatching matchingLogic = new SparseMapMatching(logic);
         try {

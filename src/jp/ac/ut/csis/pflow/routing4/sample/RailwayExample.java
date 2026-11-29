@@ -17,7 +17,7 @@ import jp.ac.ut.csis.pflow.routing4.res.Route;
 public class RailwayExample {
     public static void main(String[] args) throws IOException {
         PgConnector pgLoader = new PgConnector();
-        pgLoader.setPassword("password").setDBName("db_name");
+        pgLoader.setDBName("db_name");
         try (Connection con = pgLoader.connect()) {
             Network network = new PgRailwayLoader().setConnection(con).setTableName("rail.railway_network_v1").load();
             Dijkstra logic = new Dijkstra(new RailwayLinkCost());

@@ -38,7 +38,7 @@ public class SparseMapMatchingSample05 {
             File inputFile = new File(args[0]);
             points = SparseMapMatchingSample05.load(inputFile);
             PgConnector pgLoader = new PgConnector();
-            pgLoader.setPassword("password").setDBName("dbname");
+            pgLoader.setDBName("dbname");
             Dijkstra logic = new Dijkstra(new RailwayLinkCost());
             matchingLogic = new SparseMapMatching(logic);
             network = null;

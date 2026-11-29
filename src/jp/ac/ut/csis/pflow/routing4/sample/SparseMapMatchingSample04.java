@@ -31,7 +31,7 @@ public class SparseMapMatchingSample04 {
         List<ILonLat> points = Arrays.asList(tokyo, kanazawa);
         IQueryCondition[] conditions = new DrmQueryCondition[]{new DrmQueryCondition(SparseMapMatchingSample04.createRect(tokyo), 3000.0), new DrmQueryCondition(SparseMapMatchingSample04.createRect(points), 3000.0, ROAD_TYPES), new DrmQueryCondition(SparseMapMatchingSample04.createRect(kanazawa), 3000.0)};
         PgConnector pgLoader = new PgConnector();
-        pgLoader.setPassword("password").setDBName("dbname");
+        pgLoader.setDBName("dbname");
         AStar logic = new AStar(new AStarLinkCost(DrmTransport.VEHICLE));
         SparseMapMatching matchingLogic = new SparseMapMatching(logic);
         try (Connection con = pgLoader.connect()) {

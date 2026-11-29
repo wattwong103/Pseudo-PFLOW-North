@@ -61,7 +61,7 @@ CAR at 52.2% vs TRAIN at 7.5% — car ownership rate for pref 22 is 0.914 (highe
 **Diagnosis**: The gap exists because activity files and trip files were generated from **different upstream sources**.
 
 - Activity files (`person_22101.csv`): produced by `ActivityGenerator`, reading from `agent/` household data with mfactor=200.
-- Trip files (`trip_101_l.csv`): produced by `TripGenerator_WebAPI_refactor`, reading from **pre-existing per-labor activity files** at `/mnt/large/data/PseudoPFLOW/activity/22/` (e.g., `person_22101_labor.csv`), not from the staging activity output.
+- Trip files (`trip_101_l.csv`): produced by `TripGenerator_WebAPI_refactor`, reading from **pre-existing per-labor activity files** at `<root>/activity/22/` (e.g., `person_22101_labor.csv`), not from the staging activity output.
 
 Breakdown of the 2,572-person gap:
 - ~936 are single-activity HOME-only persons (correctly have no trips)

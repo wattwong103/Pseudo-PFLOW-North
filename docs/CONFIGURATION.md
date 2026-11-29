@@ -66,7 +66,7 @@ Useful for CI, batch scripts, or one-off test runs without modifying any committ
 
 | Key | Description | Example |
 |-----|-------------|---------|
-| `root` | Base data directory | `/mnt/large/data/PseudoPFLOW/` |
+| `root` | Base data directory | `/data/PseudoPFLOW/` |
 | `inputDir` | Input data (processing dataset) | `${root}processing/` |
 | `outputDir` | Pipeline output directory | `/tmp/pflow_smoke/` |
 
@@ -164,10 +164,10 @@ To run different prefectures on different machines:
    ```
 
    ```properties
-   # Machine B (has data on /mnt/large/)
-   root=/mnt/large/data/PseudoPFLOW/
-   inputDir=/mnt/large/data/PseudoPFLOW/processing/
-   outputDir=/mnt/large/output/
+   # Machine B (has data on /srv/pflow/)
+   root=/srv/pflow/data/PseudoPFLOW/
+   inputDir=/srv/pflow/data/PseudoPFLOW/processing/
+   outputDir=/srv/pflow/output/
    ```
 
 3. Run different prefecture ranges on each machine:

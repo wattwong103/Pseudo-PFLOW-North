@@ -55,14 +55,14 @@ public class LinkVolumeCalculator {
 	}
 	
 	public static void main(String[] args) {
-		String output = "/mnt/free/owner/link_volume_22_multiple_pref_all_mode.csv";//args[1];
+		String output = "./output/link_volume_22_multiple_pref_all_mode.csv";//args[1];
 		int start = 13;//Integer.valueOf(args[2]);
 		int end = 23;//Integer.valueOf(args[3]);
 
 		Map<String, Map<Long,Integer>> data = new HashMap<>();
 		for(int i=start; i<=end;i++){
 
-			String input = String.format("/mnt/large/data/PseudoPFLOW/ver2.0/trajectory/%02d/", i);
+			String input = String.format("./data/PseudoPFLOW/ver2.0/trajectory/%02d/", i);
 //			Map<String, Map<Long,Integer>> data = new HashMap<>();
 
 			File[] files = (new File(input)).listFiles();

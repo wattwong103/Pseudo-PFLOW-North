@@ -257,7 +257,7 @@ public class MarkovAnalyzer {
 //			  and (transport != 97 or purpose = -1)
 //			  order by pid, tripno
 //			 )
-//		to 'C:\Users\kashiyama\Desktop\input\tky2008_trip_14-14.csv' WITH CSV
+//		to './data/input/tky2008_trip_14-14.csv' WITH CSV
 	
 	public static void main(String[] args) {
 	
@@ -276,9 +276,9 @@ public class MarkovAnalyzer {
 		for (String name : names) {
 			System.out.println(name);
 			
-			String tripFilename = String.format("C:/Users/kashiyama/Desktop/stat/markov/trip/%s.csv", name);
-			//File trjFile1 = new File(String.format("C:/Users/kashiyama/Desktop/stat/markov/%s_time.csv", name));
-			File trjFile2 = new File(String.format("C:/Users/kashiyama/Desktop/stat/markov/%s_prob.csv", name));
+			String tripFilename = String.format("./data/stat/markov/trip/%s.csv", name);
+			//File trjFile1 = new File(String.format("./data/stat/markov/%s_time.csv", name));
+			File trjFile2 = new File(String.format("./data/stat/markov/%s_prob.csv", name));
 			try(
 					//BufferedWriter bw1 = new BufferedWriter(new FileWriter(trjFile1));
 					BufferedWriter bw2 = new BufferedWriter(new FileWriter(trjFile2));){

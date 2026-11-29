@@ -34,11 +34,11 @@ public class APItest {
                             .build())
                     .build();
 
-            HttpPost createSessionPost = new HttpPost("https://157.82.223.35/webapi/CreateSession");
+            HttpPost createSessionPost = new HttpPost(System.getenv().getOrDefault("PFLOW_CREATE_SESSION_URL", "https://pflow-api.csis.u-tokyo.ac.jp/webapi/CreateSession"));
 
             List<NameValuePair> sessionParams = new ArrayList<>();
-            sessionParams.add(new BasicNameValuePair("UserID", "Pang_Yanbo"));
-            sessionParams.add(new BasicNameValuePair("Password", "Pyb-37167209"));
+            sessionParams.add(new BasicNameValuePair("UserID", System.getenv().getOrDefault("PFLOW_API_USER", "")));
+            sessionParams.add(new BasicNameValuePair("Password", System.getenv().getOrDefault("PFLOW_API_PASS", "")));
             createSessionPost.setEntity(new UrlEncodedFormEntity(sessionParams));
 
             HttpResponse sessionResponse = httpClient.execute(createSessionPost);
@@ -51,7 +51,7 @@ public class APItest {
 
                 long startTime = System.currentTimeMillis();
 
-                HttpPost mixedRoutePost = new HttpPost("https://157.82.223.35/webapi/GetMixedRoute");
+                HttpPost mixedRoutePost = new HttpPost(System.getenv().getOrDefault("PFLOW_MIXED_ROUTE_URL", "https://pflow-api.csis.u-tokyo.ac.jp/webapi/GetMixedRoute"));
                 List<NameValuePair> mixedRouteParams = new ArrayList<>();
                 mixedRouteParams.add(new BasicNameValuePair("UnitTypeCode", "2"));
                 mixedRouteParams.add(new BasicNameValuePair("StartLongitude", "139.56629225"));

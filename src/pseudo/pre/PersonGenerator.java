@@ -211,7 +211,7 @@ public class PersonGenerator{
 	}
 	
 	public static void main(String[] args) {
-		String root = "C:/Users/kashiyama/Desktop/stat/";
+		String root = "./data/stat/";
 		
 		// load data
 		String laborFile = String.format("%spre_labor_rate.csv", root);

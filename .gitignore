@@ -1,102 +1,98 @@
-# =============================================
-#  Pseudo-PFLOW .gitignore
-# =============================================
+# Pseudo-PFLOW .gitignore
 
-# ----- Java build artifacts -----
-bin/
+# ── Java & native build outputs ─────────────────────────
 target/
-out/
+bin/
+bin_fresh/
 build/
+out/
 *.class
-
-# ----- JARs (use Maven for dependencies) -----
 *.jar
-!lib/pflowlib.jar
 !lib/osmpbf-1.3.3.jar
+!lib/pflowlib.jar
 
-# ----- IDE / Editor -----
-.idea/
-*.iml
-.vscode/
-.classpath
-.project
-.settings/
-.classpath.txt
-.factorypath
-*.sublime-*
+# ── Simulation data & outputs (local-only, regenerable) ─
+output/
+data/
+logs/
+archive_local/
+*.duckdb
+*.duckdb.wal
+*.bin
+*.dat
+*.raster
+*.xlsx
+src/scripts/**/*.csv
+src/scripts/**/*.tsv
 
-# ----- Claude Code local settings -----
-.claude/
-CLAUDE.md
-
-# ----- Maven wrapper (optional, regenerable) -----
-.mvn/
-
-# ----- Log files -----
+# ── Archives, backups, logs & temp files ────────────────
+*.7z
+*.rar
+*.tar
+*.tar.gz
+*.zip
+*.backup
+*.bak
+*.orig
+*.rej
+*.swp
+*.tmp
+*~
+*edit-log.txt
 *.log
 hs_err_pid*
 replay_pid*
 
-# ----- OS files -----
+# ── Machine-local configs & scratch runners ─────────────
+config.local.properties
+src/main/resources/config.local.properties
+*.properties.test_*
+_*.bat
+_*.sh
+compile_*_args.txt
+compile_local.*
+
+# ── Python & Jupyter ────────────────────────────────────
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+
+# ── Environment, OS & IDE ───────────────────────────────
+.env
+.env.*
+!.env.example
 .DS_Store
 Thumbs.db
 desktop.ini
+.idea/
+.vscode/
+*.iml
+.classpath
+.classpath.txt
+.factorypath
+.mvn/
+.project
+.settings/
+*.sublime-*
 
-# ----- Temp / backup files -----
-*.tmp
-*.swp
-*.bak
-*.orig
-*.rej
-*.backup
-compile_*_args.txt
-*edit-log.txt
-
-# ----- Large binary data files -----
-*.bin
-*.dat
-*.raster
-
-# ----- Compressed / archive files -----
-*.zip
-*.tar
-*.tar.gz
-*.rar
-*.7z
-
-# ----- Simulation output (large, regenerable) -----
-data/output/
-
-# ----- Jupyter / Python -----
-.ipynb_checkpoints/
-__pycache__/
-*.py[cod]
-
-# ----- Generated docs -----
-*.pdf
-*.xlsx
-
-# ----- Local compile scripts (contain hardcoded machine paths) -----
-# Run scripts live in ../scripts/ and are tracked there
-compile_local.*
-*.ps1
-*.sh
-*.bat
-
-# ----- Config test variants (local experiments) -----
-*.properties.test_*
-
-# ----- Stray JARs at project root -----
-osmpbf-*.jar
-
-# ----- Environment files -----
-.env
-bin_fresh/
-
-# ----- Runtime working dirs (LOCAL-ONLY, regenerable) -----
-output/
-logs/
-
-# ----- Local scratch scripts (leading underscore = local-only) -----
-_*.bat
-_*.sh
+# ── Per-clone worktrees, caches & workspace tooling ─────
+.worktrees/
+/graft/
+.ai-sdlc/
+backlog/
+.claude/
+.codex/
+.grok/
+.agents/
+.mavis/
+.harness/
+.cursor/
+.aider*
+openspec/
+AGENTS.md
+CLAUDE.md
+.mcp.json
+opencode.json

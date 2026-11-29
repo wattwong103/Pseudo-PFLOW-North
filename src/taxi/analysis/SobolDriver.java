@@ -186,7 +186,7 @@ public class SobolDriver {
         boolean[] valid = new boolean[total];
 
         String pflowHome = System.getenv("PFLOW_HOME");
-        if (pflowHome == null) pflowHome = "H:/Dropbox/PFLOW";
+        if (pflowHome == null) pflowHome = util.PathResolver.getPflowHome();
         Path tokyoOutBase = Paths.get(pflowHome, "output/trips/taxi/tokyo");
 
         for (int i = 1; i < manifest.size(); i++) {

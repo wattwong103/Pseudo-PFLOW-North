@@ -698,7 +698,7 @@ public class TruckConfig {
 
     // MFS dataset configuration
     public String getDatasetsDirectory() {
-        return getProperty("datasets.directory", "N:/PFLOW-test/mfs/en");
+        return getProperty("datasets.directory", "./data/mfs/en");
     }
 
     public boolean isMFSValidationEnabled() {

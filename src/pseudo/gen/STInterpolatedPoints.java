@@ -126,8 +126,8 @@ public class STInterpolatedPoints {
 		HttpPost createSessionPost = new HttpPost(prop.getProperty("api.createSessionURL"));
 
 		List<NameValuePair> sessionParams = new ArrayList<>();
-		sessionParams.add(new BasicNameValuePair("UserID", prop.getProperty("api.userID")));
-		sessionParams.add(new BasicNameValuePair("Password", prop.getProperty("api.password")));
+		sessionParams.add(new BasicNameValuePair("UserID", System.getenv().getOrDefault("PFLOW_API_USER", prop.getProperty("api.userID", ""))));
+		sessionParams.add(new BasicNameValuePair("Password", System.getenv().getOrDefault("PFLOW_API_PASS", prop.getProperty("api.password", ""))));
 		createSessionPost.setEntity(new UrlEncodedFormEntity(sessionParams));
 
 		HttpResponse sessionResponse = executePostRequest(this.httpClient, createSessionPost);

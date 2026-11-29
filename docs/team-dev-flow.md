@@ -7,7 +7,7 @@ Dropbox handling the file-level sync between them.
 
 | Platform | Working tree | Override |
 |---|---|---|
-| Windows | `H:/Dropbox/PFLOW/Pseudo-PFLOW` | `set PFLOW_HOME=<path>` |
+| Windows | `<PFLOW_HOME>/Pseudo-PFLOW` | `set PFLOW_HOME=<path>` |
 | macOS / Linux | `~/Dropbox/PFLOW/Pseudo-PFLOW` | `export PFLOW_HOME=<path>` |
 
 `PFLOW_HOME` is auto-detected when unset (see [`config-schema.md`](config-schema.md)).

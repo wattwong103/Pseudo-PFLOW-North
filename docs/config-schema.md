@@ -81,7 +81,7 @@ input.directory=${PFLOW_HOME}/data/
 
 1. The `PFLOW_HOME` environment variable, if set.
 2. Otherwise an OS-aware auto-detect:
-   - Windows → `H:/Dropbox/PFLOW`
+   - Windows → `<PFLOW_HOME>`
    - macOS / Linux → `~/Dropbox/PFLOW`
 
 The token convention lets the same `.properties` file work on Windows and

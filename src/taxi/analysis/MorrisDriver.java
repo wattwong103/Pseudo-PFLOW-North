@@ -169,7 +169,7 @@ public class MorrisDriver {
         // its output to ${PFLOW_HOME}/output/trips/taxi/tokyo/gsa_sample_NNNN/run_TIMESTAMP/.
         // Glob for the most recent run_* subdir per sample.
         String pflowHome = System.getenv("PFLOW_HOME");
-        if (pflowHome == null) pflowHome = "H:/Dropbox/PFLOW";
+        if (pflowHome == null) pflowHome = util.PathResolver.getPflowHome();
         Path tokyoOutBase = Paths.get(pflowHome, "output/trips/taxi/tokyo");
 
         Map<Integer, Double> grades = new LinkedHashMap<>();

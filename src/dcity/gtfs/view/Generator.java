@@ -201,7 +201,7 @@ public class Generator {
 		
 		double[] area = {138.683004,35.111825,139.052431,35.381073};
 		
-		File btsfDir = new File("C:/Users/ksym2/Desktop/GTFS-JP/");
+		File btsfDir = new File("./data/GTFS-JP/");
 		
 		File sfile = new File(btsfDir, "stops.txt");
 		Map<String, Stop> mapStops = DataLoader.loadStops(sfile);
@@ -214,7 +214,7 @@ public class Generator {
 		File stfile = new File(btsfDir, "stop_times.txt");
 		DataLoader.loadStopTimes(stfile, mapTrips, mapStops);
 		
-		File roadFile = new File("C:/Users/ksym2/Desktop/digitalcity/drm/seidrm2017_22.txt");
+		File roadFile = new File("./data/digitalcity/drm/seidrm2017_22.txt");
 		Network network = DataLoader.load(roadFile, area);
 		System.out.println("links:" + network.linkCount());
 		
@@ -224,9 +224,9 @@ public class Generator {
 		Map<String, Result> results = generate(mapTrips, target, network);
 		System.out.println("trajectories:" + results.size());
 		
-		File outFile1 = new File("C:/Users/ksym2/Desktop/trajectory.csv");
+		File outFile1 = new File("./data/trajectory.csv");
 		@SuppressWarnings("unused")
-		File outFile2 = new File("C:/Users/ksym2/Desktop/links.csv");
+		File outFile2 = new File("./data/links.csv");
 		
 		// lon, lat, time
 		write1(outFile1, results);

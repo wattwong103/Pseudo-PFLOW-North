@@ -612,7 +612,7 @@ public class STInterpolatedPoints {
 		Network station = DataAccessor.loadLocationData(stationFile);
 		japan.setStation(station);
 
-		String outputDir = "/large/PseudoPFLOW/";
+		String outputDir = "./output/";
 
 		ArrayList<Integer> prefectureCodes = new ArrayList<>(Arrays.asList(
 				// 0, 16, 31, 32, 39, 36, 18, 41, 1, 40, 46,

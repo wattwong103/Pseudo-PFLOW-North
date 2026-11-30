@@ -709,7 +709,7 @@ public class TripGenerator_WebAPI_GTFS {
 		Network station = DataAccessor.loadLocationData(stationFile);
 		japan.setStation(station);
 
-		String outputDir = "/large/PseudoPFLOW/";
+		String outputDir = "./output/";
 
 		ArrayList<Integer> prefectureCodes = new ArrayList<>(Arrays.asList(
 				28

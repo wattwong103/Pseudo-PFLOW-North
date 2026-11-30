@@ -128,7 +128,7 @@ public class TripGenerator_WebAPI_Batch {
 
     public String createSession() throws Exception{
 
-        HttpPost createSessionPost = new HttpPost("http://pflow-api.csis.u-tokyo.ac.jp/webapi/CreateSession");
+        HttpPost createSessionPost = new HttpPost("https://pflow-api.csis.u-tokyo.ac.jp/webapi/CreateSession");
 
         List<NameValuePair> sessionParams = new ArrayList<>();
         sessionParams.add(new BasicNameValuePair("UserID", System.getenv().getOrDefault("PFLOW_API_USER", "")));
@@ -435,7 +435,7 @@ public class TripGenerator_WebAPI_Batch {
         Network station = DataAccessor.loadLocationData(stationFile);
         japan.setStation(station);
 
-        String outputDir = "/large/PseudoPFLOW/";
+        String outputDir = "./output/";
 
         ArrayList<Integer> prefectureCodes = new ArrayList<>(Arrays.asList(
             16, 31, 32, 39, 36, 18, 41, 1, 40, 46, 47, 6, 5, 37, 30, 3, 19, 38, 7, 45, 17, 42, 44, 2,

@@ -642,7 +642,7 @@ public class TripGenerator_WebAPI {
 		String modeFile = String.format("%sact_transport.csv", inputDir);
 		ModeAccessor modeAcs = new ModeAccessor(modeFile);
 
-		String outputDir = "/large/PseudoPFLOW/";
+		String outputDir = "./output/";
 
 		ArrayList<Integer> prefectureCodes = new ArrayList<>(Arrays.asList(
 //				16, 31, 32, 39, 36, 18, 41, 1, 40, 46, 47, 6, 5, 37, 30, 3, 19, 38, 7, 45, 17, 42, 44, 2,

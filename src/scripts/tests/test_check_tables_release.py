@@ -1,0 +1,84 @@
+import check_tables_release as chk
+from tables_helpers import build_example, mutate, A, B, C
+
+def checks(release, profile="engine", **kw):
+    return sorted({f.check for f in chk.check_release(release, profile, **kw)})
+
+def only(pid, **change):
+    return lambda rows: [dict(x, **change) if x["person_id"] == str(pid) else x for x in rows]
+
+def test_the_example_passes(tmp_path):
+    assert chk.check_release(build_example(tmp_path), "engine") == []
+
+def test_edited_schema_in_the_release_is_check_1(tmp_path):
+    r = build_example(tmp_path)
+    p = r / "schema.json"; p.write_text(p.read_text().replace('"nullable": false', '"nullable": true', 1))
+    assert "1" in checks(r)
+
+def test_crlf_is_check_1_and_says_so(tmp_path):
+    r = build_example(tmp_path)
+    f = r / "stays" / "13" / "stays_13101.csv"; f.write_bytes(f.read_bytes().replace(b"\n", b"\r\n"))
+    found = [x for x in chk.check_release(r, "engine") if x.check == "1" and x.table == "stays"]
+    assert found and "line end" in found[0].message
+
+def test_byte_order_mark_is_check_1_and_says_so(tmp_path):
+    r = build_example(tmp_path)
+    f = r / "days" / "13" / "days_13101.csv"; f.write_bytes(b"\xef\xbb\xbf" + f.read_bytes())
+    found = [x for x in chk.check_release(r, "engine") if x.check == "1" and x.table == "days"]
+    assert found and "byte-order mark" in found[0].message
+
+def test_unknown_purpose_code_is_check_1(tmp_path):
+    r = build_example(tmp_path)
+    mutate(r, "stays", "13101", lambda rows: [dict(x, purpose="999") if x["purpose"] == "500" else x for x in rows])
+    assert "1" in checks(r)
+
+def test_float_in_an_int_column_is_check_1(tmp_path):
+    r = build_example(tmp_path)
+    mutate(r, "trips", "13101", lambda rows: [dict(x, dep_s=x["dep_s"] + ".0") for x in rows])
+    assert "1" in checks(r)
+
+def test_file_missing_from_manifest_is_check_1(tmp_path):
+    r = build_example(tmp_path)
+    (r / "stays" / "13" / "stays_13102.csv").write_text("person_id,seq,purpose,lon,lat,place_kind,place_fallback,start_s,end_s\n")
+    assert "1" in checks(r)
+
+def test_rows_out_of_key_order_are_check_1(tmp_path):
+    r = build_example(tmp_path)
+    mutate(r, "days", "13101", lambda rows: rows[::-1])
+    assert checks(r) == ["1"]
+
+def test_person_id_at_or_above_2_to_53_is_check_1(tmp_path):
+    r = build_example(tmp_path)
+    mutate(r, "days", "13101", lambda rows: rows[:-1] + [dict(rows[-1], person_id=str(2 ** 53))])
+    assert "1" in checks(r)
+
+def test_person_without_a_days_row_is_check_2(tmp_path):
+    r = build_example(tmp_path)
+    mutate(r, "days", "13101", lambda rows: rows[1:])
+    assert checks(r) == ["2"]
+
+def test_leg_of_a_missing_trip_is_check_2(tmp_path):
+    r = build_example(tmp_path)
+    mutate(r, "legs", "13101", lambda rows: [
+        dict(x, trip_seq="9") if x["person_id"] == str(B) and x["trip_seq"] == "2" else x for x in rows])
+    assert "2" in checks(r)
+
+def test_household_without_a_listed_person_is_check_2(tmp_path):
+    r = build_example(tmp_path)
+    mutate(r, "households", "13101", lambda rows: rows + [dict(rows[-1], household_id="13101_6")])
+    assert checks(r) == ["2"]
+
+def test_more_car_holders_listed_than_car_members_is_check_2(tmp_path):
+    r = build_example(tmp_path)
+    mutate(r, "households", "13101", lambda rows: [dict(x, car_members="0") if x["household_id"] == "13101_3" else x for x in rows])
+    assert checks(r) == ["2"]
+
+def test_age_class_must_be_the_class_of_the_age(tmp_path):
+    r = build_example(tmp_path)
+    mutate(r, "persons", "13101", only(C, age_class="35"))
+    assert "1" in checks(r)
+
+def test_first_stay_away_from_home_is_check_3(tmp_path):
+    r = build_example(tmp_path)
+    mutate(r, "stays", "13101", only(A, lon="139.7000000"))
+    assert "3" in checks(r)

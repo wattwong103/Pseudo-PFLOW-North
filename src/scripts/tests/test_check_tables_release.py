@@ -1321,3 +1321,9 @@ def test_same_people_fails_when_a_household_file_differs(tmp_path):
     r1, r2 = build_example(tmp_path / "a"), build_example(tmp_path / "b")
     mutate(r2, "households", CITY, household("13101_1", family_type="3"))
     assert "8" in checks(r1, same_people_as=r2)
+
+
+def test_a_path_the_os_cannot_take_is_not_a_folder(tmp_path):
+    # C4 follow-up: is_dir() read such a path as "not a folder"; the one stat must keep that, not raise ValueError.
+    with pytest.raises(FileNotFoundError):
+        chk.check_release(Path(str(tmp_path / "a") + "\0b"), "engine")

@@ -192,7 +192,7 @@ def check_release(release_dir: Path, profile: str, same_people_as: Path | None =
     # parent folder, say) is a bad release, so a check-1 finding.
     try:
         mode = release_dir.stat().st_mode
-    except (FileNotFoundError, NotADirectoryError):
+    except (FileNotFoundError, NotADirectoryError, ValueError):  # ValueError: a path the OS cannot take (NUL)
         raise FileNotFoundError(f"{release_dir} is not a folder") from None
     except OSError as exc:
         return [Finding("1", "", "", "", f"the release folder cannot be read: {exc}; later checks skipped")]

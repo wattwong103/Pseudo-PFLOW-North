@@ -22,6 +22,18 @@ CHECKS WRITTEN SO FAR
   2  Ids join inside a city: persons and households, households' member counts, one days row per person,
      stays, trips and days rows of listed persons, legs and offers rows of listed trips.
   3  Every person has stays numbered 1..n; the first is home (purpose 1) at the household's home point.
+  4  The day rules of spec 4.2, for every listed person with a stay. Stays: two in a row differ in point or
+     purpose; place_fallback is 0/1, and 1 only on shop, restaurant, hospital, building; purpose home is
+     place_kind home, which is at the household's home point; work and school are at the person's anchor of
+     that type. Trips: seq 1..m; each joins stays k and k + 1; a pair at two points has exactly one trip, a
+     pair at one point none and touches in time. Times: they chain from 0 through stays and trips to 86400
+     (or the last stay's later start); a trip takes at least a second and departs before 86400; only the
+     last trip's arr_s, its legs and the last stay pass 86400; nothing is below 0 or above
+     settings.max_time_s. Legs: n_legs of them, numbered 1..n, chained in time and space from the from_seq
+     stay's point to the to_seq stay's point; walk, bicycle, car have one leg of that mode, train, bus,
+     community bus at least one. Offers: options 1..k, exactly one chosen, matching the trip's mode and
+     car_role; none on a fallback trip. Distances: straight_m within 1 m of the engine's straight line
+     between the two stays; route_m empty on a rail or bus trip and on a fallback trip.
 
   A city whose files are missing or cannot be read gets one check-1 finding saying that the later checks
   were skipped for it. Cities are read one at a time. A bad release never raises: a file or folder the
@@ -39,6 +51,7 @@ from collections import Counter, defaultdict, namedtuple
 from dataclasses import dataclass
 from pathlib import Path
 
+import tables_distance
 from tables_schema import LAYOUT, TABLES, load_codes, load_schema, parse_cell
 
 MANIFEST = "MANIFEST.sha256"
@@ -50,6 +63,12 @@ TRIP_STEP_WITH_OFFERS = "routed"
 PERSON_ID_LIMIT = 2 ** 53  # person_id must stay below it: tools that read numbers as decimals lose whole numbers above
 HOME_PURPOSE = 1
 OLDEST_AGE_CLASS = 85
+DAY_S = 86400  # 24:00; only the values of the day's last trip named in spec 4.2 may pass it
+ONE_LEG_MODES = (1, 2, 3)  # walk, bicycle, car: exactly one leg, of the trip's own mode
+TRANSIT_MODES = (4, 5, 7)  # train, bus, community bus: at least one leg of the trip's own mode; no road route
+FALLBACK_PLACE_KINDS = ("shop", "restaurant", "hospital", "building")  # place_fallback 1 only on these
+ANCHOR_PLACE_KINDS = ("work", "school")  # at the person's anchor, whose anchor_type is the same word
+STRAIGHT_M_TOLERANCE_M = 1.0
 
 # Which code table of codes.json each coded column takes its values from.
 CODED_COLUMNS = {
@@ -98,12 +117,14 @@ def check_release(release_dir: Path, profile: str, same_people_as: Path | None =
         required = _required_tables(facts)
         _check_tables_present(files, facts, required, findings)
         _check_manifest(release_dir, findings)
+        max_time_s = _int_setting(facts, "max_time_s", "4", findings)
         for city in sorted(set().union(*files.values())):
             data = _read_city(city, files, required, schema["tables"], codes, findings)
             if data is None:
                 continue
             _check_ids_join(city, data, findings)
             _check_first_stay(city, data, findings)
+            _check_days(city, data, max_time_s, findings)
     except OSError as exc:
         # The targeted handlers below cover the reads of files and folders; this catches what is left
         # (a stat refused on an unreadable release folder, say), so a bad release still never raises.
@@ -116,6 +137,24 @@ def _required_tables(facts) -> tuple:
     if isinstance(facts, dict) and facts.get("trip_step") == TRIP_STEP_WITH_OFFERS:
         return REQUIRED_TABLES + ("offers",)
     return REQUIRED_TABLES
+
+
+def _int_setting(facts, name: str, check: str, findings: list):
+    """settings[name] of run_facts.json, a whole number; None when it cannot be had. A missing or malformed
+    setting is a finding of the check whose rule reads it; when run_facts.json itself is unreadable, check 1
+    has already said so and no further finding is added."""
+    if not isinstance(facts, dict):
+        return None
+    settings = facts.get("settings")
+    if not isinstance(settings, dict) or name not in settings:
+        findings.append(Finding(check, "", "", RUN_FACTS, f"settings.{name} is missing from run_facts.json; "
+                                                          f"the rule that reads it cannot be applied"))
+        return None
+    value = settings[name]
+    if isinstance(value, bool) or not isinstance(value, int):
+        findings.append(Finding(check, "", "", RUN_FACTS, f"settings.{name} is {value!r}; expected a whole number"))
+        return None
+    return value
 
 
 # ---- check 1: the release as a whole ------------------------------------------------------------------
@@ -485,3 +524,223 @@ def _check_first_stay(city: str, data: dict, findings: list) -> None:
         if home is not None and (first.lon, first.lat) != (home.home_lon, home.home_lat):
             bad(_key_text(first), f"the first stay is at ({first.lon}, {first.lat}), not at the household's "
                                   f"home point ({home.home_lon}, {home.home_lat})")
+
+
+# ---- check 4: stays, trips, times, legs, offers, distances --------------------------------------------
+
+def _point(stay) -> tuple:
+    return (stay.lon, stay.lat)
+
+
+def _check_days(city: str, data: dict, max_time_s, findings: list) -> None:
+    """Check 4 for every listed person with at least one stay (check 3 reports a person with none).
+
+    Rows are indexed by their seq, never by position, so a day that already broke checks 2 or 3 is still
+    read without raising. max_time_s is None when the setting is missing (already a finding): the upper
+    time bound is then not applied.
+    """
+    def bad(table, key, message):
+        findings.append(Finding("4", table, city, key, message))
+
+    households = {h.household_id: h for h in data["households"]}
+    of_person = {table: defaultdict(list) for table in ("stays", "trips", "legs", "offers")}
+    for table, groups in of_person.items():
+        for row in data[table]:
+            groups[row.person_id].append(row)
+    for person in data["persons"]:
+        stays = sorted(of_person["stays"].get(person.person_id, []), key=lambda stay: stay.seq)
+        if not stays:
+            continue
+        trips = sorted(of_person["trips"].get(person.person_id, []), key=lambda trip: trip.seq)
+        stay_at = {stay.seq: stay for stay in stays}
+        legs, offers = defaultdict(list), defaultdict(list)
+        for leg in sorted(of_person["legs"].get(person.person_id, []), key=lambda leg: leg.leg_seq):
+            legs[leg.trip_seq].append(leg)
+        for offer in sorted(of_person["offers"].get(person.person_id, []), key=lambda offer: offer.option):
+            offers[offer.trip_seq].append(offer)
+        _check_stays(person, stays, households.get(person.household_id), bad)
+        _check_trip_pairs(person.person_id, stays, trips, stay_at, bad)
+        _check_times(stays, trips, legs, stay_at, max_time_s, bad)
+        for trip in trips:
+            _check_legs(trip, legs.get(trip.seq, []), stay_at, bad)
+            _check_offers(trip, offers.get(trip.seq, []), bad)
+            _check_distances(trip, stay_at, bad)
+
+
+def _check_stays(person, stays: list, home, bad) -> None:
+    """Consecutive stays differ in point or purpose; place_kind and place_fallback agree with the point."""
+    for before, stay in zip(stays, stays[1:]):
+        if _point(before) == _point(stay) and before.purpose == stay.purpose:
+            bad("stays", _key_text(stay), f"stay {stay.seq} has the point and purpose of stay {before.seq}; "
+                                          f"the engine merges such stays into one")
+    for stay in stays:
+        key = _key_text(stay)
+        if stay.place_fallback not in (0, 1):
+            bad("stays", key, f"place_fallback {stay.place_fallback} is not 0 or 1")
+        elif stay.place_fallback == 1 and stay.place_kind not in FALLBACK_PLACE_KINDS:
+            bad("stays", key, f"place_fallback 1 on a {stay.place_kind!r} stay; only a stay of place_kind "
+                              f"{', '.join(FALLBACK_PLACE_KINDS)} can be a fallback")
+        if stay.purpose == HOME_PURPOSE and stay.place_kind != "home":
+            bad("stays", key, f"purpose {HOME_PURPOSE} (home) with place_kind {stay.place_kind!r}; expected 'home'")
+        if stay.place_kind == "home" and home is not None and _point(stay) != (home.home_lon, home.home_lat):
+            bad("stays", key, f"place_kind 'home' at ({stay.lon}, {stay.lat}), not at the household's home "
+                              f"point ({home.home_lon}, {home.home_lat})")
+        if stay.place_kind in ANCHOR_PLACE_KINDS:
+            if person.anchor_type != stay.place_kind:
+                bad("stays", key, f"place_kind {stay.place_kind!r}, but the person's anchor_type is "
+                                  f"{person.anchor_type!r}")
+            elif _point(stay) != (person.anchor_lon, person.anchor_lat):
+                bad("stays", key, f"place_kind {stay.place_kind!r} at ({stay.lon}, {stay.lat}), not at the "
+                                  f"person's anchor ({person.anchor_lon}, {person.anchor_lat})")
+
+
+def _check_trip_pairs(person_id: int, stays: list, trips: list, stay_at: dict, bad) -> None:
+    """Trips run 1..m and each joins two consecutive stays; a pair of stays at two points has exactly one
+    trip, a pair at one point has none and touches in time."""
+    if [trip.seq for trip in trips] != list(range(1, len(trips) + 1)):
+        bad("trips", str(person_id), f"trip seq does not run 1..{len(trips)} without a gap")
+    leaving = Counter(trip.from_seq for trip in trips)
+    for trip in trips:
+        key = _key_text(trip)
+        if trip.to_seq != trip.from_seq + 1:
+            bad("trips", key, f"to_seq {trip.to_seq} is not from_seq + 1 ({trip.from_seq + 1})")
+        for name in ("from_seq", "to_seq"):
+            if getattr(trip, name) not in stay_at:
+                bad("trips", key, f"{name} {getattr(trip, name)} is not a stay of this person")
+    for seq, count in sorted(leaving.items()):
+        if count > 1:
+            bad("trips", str(person_id), f"{count} trips have from_seq {seq}; at most one trip leaves a stay")
+    for before, stay in zip(stays, stays[1:]):
+        if _point(before) == _point(stay):
+            if leaving[before.seq]:
+                bad("trips", str(person_id), f"a trip leaves stay {before.seq}, but stay {stay.seq} is at "
+                                             f"the same point; no trip joins two stays at one point")
+            if before.end_s != stay.start_s:
+                bad("stays", _key_text(stay), f"stays {before.seq} and {stay.seq} are at one point but do not "
+                                              f"touch: end_s {before.end_s}, start_s {stay.start_s}")
+        elif not leaving[before.seq]:
+            bad("trips", str(person_id), f"no trip leaves stay {before.seq}, though stay {stay.seq} is at "
+                                         f"another point; exactly one trip joins them")
+
+
+def _check_times(stays: list, trips: list, legs: dict, stay_at: dict, max_time_s, bad) -> None:
+    """Times chain from 0 to 86400 through stays and trips; only the last trip, its legs and the last stay
+    pass midnight; every time lies in 0 .. max_time_s."""
+    first, last = stays[0], stays[-1]
+    if first.start_s != 0:
+        bad("stays", _key_text(first), f"the first stay starts at {first.start_s}; expected 0")
+    end = max(last.start_s, DAY_S)
+    if last.end_s != end:
+        bad("stays", _key_text(last), f"the last stay ends at {last.end_s}; expected {end} "
+                                      f"({DAY_S}, or its own start if that is later)")
+    for stay in stays:
+        if stay.end_s < stay.start_s:
+            bad("stays", _key_text(stay), f"end_s {stay.end_s} is before start_s {stay.start_s}")
+    for trip in trips:
+        key = _key_text(trip)
+        before, after = stay_at.get(trip.from_seq), stay_at.get(trip.to_seq)
+        if before is not None and trip.dep_s != before.end_s:
+            bad("trips", key, f"dep_s {trip.dep_s} is not end_s {before.end_s} of stay {before.seq}")
+        if after is not None and trip.arr_s != after.start_s:
+            bad("trips", key, f"arr_s {trip.arr_s} is not start_s {after.start_s} of stay {after.seq}")
+        if trip.arr_s < trip.dep_s + 1:
+            bad("trips", key, f"arr_s {trip.arr_s} is less than a second after dep_s {trip.dep_s}; "
+                              f"a move between two places takes at least one second")
+        if trip.dep_s >= DAY_S:
+            bad("trips", key, f"dep_s {trip.dep_s} is at or after {DAY_S}; no trip departs then")
+    last_trip = trips[-1].seq if trips else None
+    # (table, row, column, may pass midnight); a trip's dep_s has its own rule above.
+    times = [("stays", stay, name, i == len(stays) - 1)
+             for i, stay in enumerate(stays) for name in ("start_s", "end_s")]
+    times += [("trips", trip, "arr_s", trip.seq == last_trip) for trip in trips]
+    times += [("legs", leg, name, trip.seq == last_trip)
+              for trip in trips for leg in legs.get(trip.seq, []) for name in ("dep_s", "arr_s")]
+    for table, row, name, may_pass_midnight in times:
+        value = getattr(row, name)
+        if value > DAY_S and not may_pass_midnight:
+            bad(table, _key_text(row), f"{name} {value} is after {DAY_S}; only the last trip, its legs and "
+                                       f"the last stay may pass midnight")
+    for table, row, name, _ in times + [("trips", trip, "dep_s", False) for trip in trips]:
+        value = getattr(row, name)
+        if value < 0 or (max_time_s is not None and value > max_time_s):
+            bad(table, _key_text(row), f"{name} {value} is outside 0 .. settings.max_time_s ({max_time_s})")
+
+
+def _check_legs(trip, legs: list, stay_at: dict, bad) -> None:
+    """The trip's legs (sorted by leg_seq) number n_legs, chain in time and space from the from_seq stay's
+    point to the to_seq stay's point, and fit the trip's main mode."""
+    key = _key_text(trip)
+    if not legs:
+        bad("trips", key, "the trip has no leg; every trip has at least one")
+        return
+    if trip.n_legs != len(legs):
+        bad("trips", key, f"n_legs is {trip.n_legs}, but the trip has {len(legs)} legs rows")
+    if [leg.leg_seq for leg in legs] != list(range(1, len(legs) + 1)):
+        bad("legs", key, f"leg_seq does not run 1..{len(legs)} without a gap")
+    if legs[0].dep_s != trip.dep_s:
+        bad("legs", _key_text(legs[0]), f"the first leg departs at {legs[0].dep_s}, not at the trip's "
+                                        f"dep_s {trip.dep_s}")
+    if legs[-1].arr_s != trip.arr_s:
+        bad("legs", _key_text(legs[-1]), f"the last leg arrives at {legs[-1].arr_s}, not at the trip's "
+                                         f"arr_s {trip.arr_s}")
+    for leg in legs:
+        if leg.arr_s < leg.dep_s:
+            bad("legs", _key_text(leg), f"arr_s {leg.arr_s} is before dep_s {leg.dep_s}")
+    for before, leg in zip(legs, legs[1:]):
+        if leg.dep_s != before.arr_s:
+            bad("legs", _key_text(leg), f"dep_s {leg.dep_s} is not the previous leg's arr_s {before.arr_s}")
+        if (leg.from_lon, leg.from_lat) != (before.to_lon, before.to_lat):
+            bad("legs", _key_text(leg), f"starts at ({leg.from_lon}, {leg.from_lat}), not where the previous "
+                                        f"leg ended ({before.to_lon}, {before.to_lat})")
+    start, end = stay_at.get(trip.from_seq), stay_at.get(trip.to_seq)
+    if start is not None and (legs[0].from_lon, legs[0].from_lat) != _point(start):
+        bad("legs", _key_text(legs[0]), f"the first leg starts at ({legs[0].from_lon}, {legs[0].from_lat}), "
+                                        f"not at stay {start.seq}'s point ({start.lon}, {start.lat})")
+    if end is not None and (legs[-1].to_lon, legs[-1].to_lat) != _point(end):
+        bad("legs", _key_text(legs[-1]), f"the last leg ends at ({legs[-1].to_lon}, {legs[-1].to_lat}), "
+                                         f"not at stay {end.seq}'s point ({end.lon}, {end.lat})")
+    modes = [leg.mode for leg in legs]
+    if trip.mode in ONE_LEG_MODES and modes != [trip.mode]:
+        bad("trips", key, f"a trip of mode {trip.mode} has exactly one leg, of that mode; its legs have "
+                          f"modes {modes}")
+    elif trip.mode in TRANSIT_MODES and trip.mode not in modes:
+        bad("trips", key, f"a trip of mode {trip.mode} has at least one leg of that mode; its legs have "
+                          f"modes {modes}")
+
+
+def _check_offers(trip, offers: list, bad) -> None:
+    """A trip's offers rows (sorted by option): none for a fallback trip; otherwise options 1..k and exactly
+    one chosen, with the trip's mode and car_role."""
+    if not offers:
+        return
+    key = _key_text(trip)
+    if trip.fallback == 1:
+        bad("offers", key, f"{len(offers)} offers rows for a fallback trip; nothing was compared on it")
+        return
+    if [offer.option for offer in offers] != list(range(1, len(offers) + 1)):
+        bad("offers", key, f"option does not run 1..{len(offers)} without a gap")
+    chosen = [offer for offer in offers if offer.chosen == 1]
+    if len(chosen) != 1:
+        bad("offers", key, f"{len(chosen)} rows have chosen 1; expected exactly one")
+    elif (chosen[0].mode, chosen[0].car_role) != (trip.mode, trip.car_role):
+        bad("offers", _key_text(chosen[0]), f"the chosen option has mode {chosen[0].mode} and car_role "
+                                            f"{chosen[0].car_role!r}; the trip has mode {trip.mode} and "
+                                            f"car_role {trip.car_role!r}")
+
+
+def _check_distances(trip, stay_at: dict, bad) -> None:
+    """straight_m is the engine's straight-line distance between the trip's two stays, within 1 m; route_m
+    is empty on a rail or bus trip and on a fallback trip. No bound on a filled route_m yet (stage S3)."""
+    key = _key_text(trip)
+    start, end = stay_at.get(trip.from_seq), stay_at.get(trip.to_seq)
+    if start is not None and end is not None:
+        expected = tables_distance.straight_m(start.lon, start.lat, end.lon, end.lat)
+        if abs(trip.straight_m - expected) > STRAIGHT_M_TOLERANCE_M:
+            bad("trips", key, f"straight_m {trip.straight_m} is not {expected:.1f} (within "
+                              f"{STRAIGHT_M_TOLERANCE_M} m), the distance between stays {start.seq} and {end.seq}")
+    if trip.route_m is not None:
+        if trip.mode in TRANSIT_MODES:
+            bad("trips", key, f"route_m {trip.route_m} on a trip of mode {trip.mode}; a rail or bus trip "
+                              f"uses no road route")
+        elif trip.fallback == 1:
+            bad("trips", key, f"route_m {trip.route_m} on a fallback trip; it uses no road route")

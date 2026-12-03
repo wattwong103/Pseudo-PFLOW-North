@@ -194,3 +194,313 @@ def test_routed_release_without_its_offers_file_is_check_1(tmp_path):
     (r / "offers" / "13" / "offers_13101.csv").unlink()
     ex.write_manifest(r)
     assert check_1(r, table="offers", city="13101")
+
+
+# ---- check 4: stays, trips, times, legs, offers, distances -------------------------------------------------
+
+from tables_helpers import D, E, drop_persons, edit_facts
+
+CITY = ex.CITY
+
+
+def where(pid, change, **match):
+    """An edit for mutate: apply change to the rows of person pid whose columns equal match."""
+    def hit(x):
+        return x["person_id"] == str(pid) and all(x[k] == str(v) for k, v in match.items())
+    return lambda rows: [dict(x, **change) if hit(x) else x for x in rows]
+
+
+def drop(pid, **match):
+    """An edit for mutate: remove the rows of person pid whose columns equal match."""
+    return lambda rows: [x for x in rows if not (x["person_id"] == str(pid)
+                                                 and all(x[k] == str(v) for k, v in match.items()))]
+
+
+def test_trip_with_wrong_to_seq_is_check_4(tmp_path):
+    r = build_example(tmp_path)
+    mutate(r, "trips", CITY, where(B, {"to_seq": "3"}, seq=1))
+    assert checks(r) == ["4"]
+
+
+def test_trip_between_two_stays_at_one_point_is_check_4(tmp_path):
+    # Person C's stays 2 and 3 share a point; a car trip of no length is added between them, C's later trip
+    # moving to seq 3. Mode car, as driver, so that only the stay rule breaks and not the vehicle rule.
+    r = build_example(tmp_path)
+
+    def add_trip(rows):
+        out = []
+        for x in rows:
+            if x["person_id"] == str(C) and x["seq"] == "2":
+                out.append(dict(x, seq="2", from_seq="2", to_seq="3", dep_s="46800", arr_s="46800", mode="3",
+                                car_role="driver", straight_m="0.0", route_m="", fallback="0", n_legs="1"))
+                x = dict(x, seq="3")
+            out.append(x)
+        return out
+
+    def add_leg(rows):
+        out = []
+        for x in rows:
+            if x["person_id"] == str(C) and x["trip_seq"] == "2":
+                out.append(dict(x, trip_seq="2", leg_seq="1", mode="3", car_role="driver",
+                                to_lon=x["from_lon"], to_lat=x["from_lat"], dep_s="46800", arr_s="46800"))
+                x = dict(x, trip_seq="3")
+            out.append(x)
+        return out
+
+    mutate(r, "trips", CITY, add_trip)
+    mutate(r, "legs", CITY, add_leg)
+    assert checks(r) == ["4"]
+
+
+def test_missing_trip_between_two_places_is_check_4(tmp_path):
+    r = build_example(tmp_path)
+    mutate(r, "trips", CITY, drop(B, seq=2))
+    mutate(r, "legs", CITY, drop(B, trip_seq=2))
+    assert checks(r) == ["4"]
+
+
+def test_departure_not_equal_to_stay_end_is_check_4(tmp_path):
+    r = build_example(tmp_path)
+    later = lambda x: dict(x, dep_s=str(int(x["dep_s"]) + 60), arr_s=str(int(x["arr_s"]) + 60))
+    mutate(r, "trips", CITY, lambda rows: [later(x) if (x["person_id"], x["seq"]) == (str(B), "1") else x
+                                           for x in rows])
+    mutate(r, "legs", CITY, lambda rows: [later(x) if (x["person_id"], x["trip_seq"]) == (str(B), "1") else x
+                                          for x in rows])
+    assert checks(r) == ["4"]
+
+
+def test_zero_second_trip_is_check_4(tmp_path):
+    r = build_example(tmp_path)
+    mutate(r, "trips", CITY, where(E, {"arr_s": "28800"}, seq=1))
+    mutate(r, "legs", CITY, where(E, {"arr_s": "28800"}, trip_seq=1))
+    mutate(r, "stays", CITY, where(E, {"start_s": "28800"}, seq=2))
+    assert checks(r) == ["4"]
+
+
+def test_only_the_last_trip_may_pass_midnight(tmp_path):
+    r = build_example(tmp_path)
+    mutate(r, "trips", CITY, where(B, {"arr_s": "90000"}, seq=1))
+    mutate(r, "legs", CITY, where(B, {"arr_s": "90000"}, trip_seq=1, leg_seq=3))
+    mutate(r, "stays", CITY, where(B, {"start_s": "90000", "end_s": "90000"}, seq=2))
+    assert checks(r) == ["4"]
+
+
+def test_time_above_max_time_s_is_check_4(tmp_path):
+    r = build_example(tmp_path)
+    edit_facts(r, lambda facts: facts["settings"].update(max_time_s=87000))  # person D arrives at 87300
+    assert checks(r) == ["4"]
+
+
+def test_n_legs_must_match_the_legs_table(tmp_path):
+    r = build_example(tmp_path)
+    mutate(r, "trips", CITY, where(B, {"n_legs": "2"}, seq=1))
+    assert checks(r) == ["4"]
+
+
+def test_legs_must_start_at_the_stay(tmp_path):
+    r = build_example(tmp_path)
+    mutate(r, "legs", CITY, where(B, {"from_lon": "139.7000000"}, trip_seq=1, leg_seq=1))
+    assert checks(r) == ["4"]
+
+
+def test_a_leg_may_take_no_time_when_its_points_coincide(tmp_path):
+    r = build_example(tmp_path)
+
+    def add_leg(rows):
+        out = []
+        for x in rows:
+            if (x["person_id"], x["trip_seq"]) == (str(B), "1"):
+                if x["leg_seq"] == "1":
+                    out.append(dict(x, leg_seq="1", mode="1", car_role="", to_lon=x["from_lon"],
+                                    to_lat=x["from_lat"], dep_s="27000", arr_s="27000"))
+                x = dict(x, leg_seq=str(int(x["leg_seq"]) + 1))
+            out.append(x)
+        return out
+
+    mutate(r, "legs", CITY, add_leg)
+    mutate(r, "trips", CITY, where(B, {"n_legs": "4"}, seq=1))
+    assert checks(r) == []
+
+
+def test_walk_trip_with_two_legs_is_check_4(tmp_path):
+    r = build_example(tmp_path)
+
+    def split(rows):
+        out = []
+        for x in rows:
+            if (x["person_id"], x["trip_seq"]) == (str(E), "1"):
+                mid_lon = f"{(float(x['from_lon']) + float(x['to_lon'])) / 2:.7f}"
+                mid_lat = f"{(float(x['from_lat']) + float(x['to_lat'])) / 2:.7f}"
+                mid_s = str((int(x["dep_s"]) + int(x["arr_s"])) // 2)
+                out.append(dict(x, leg_seq="1", to_lon=mid_lon, to_lat=mid_lat, arr_s=mid_s))
+                x = dict(x, leg_seq="2", from_lon=mid_lon, from_lat=mid_lat, dep_s=mid_s)
+            out.append(x)
+        return out
+
+    mutate(r, "legs", CITY, split)
+    mutate(r, "trips", CITY, where(E, {"n_legs": "2"}, seq=1))
+    assert checks(r) == ["4"]
+
+
+def test_rail_trip_without_a_rail_leg_is_check_4(tmp_path):
+    r = build_example(tmp_path)
+    mutate(r, "legs", CITY, where(B, {"mode": "1"}, trip_seq=1, leg_seq=2))
+    assert checks(r) == ["4"]
+
+
+def test_straight_m_off_by_more_than_a_metre_is_check_4(tmp_path):
+    r = build_example(tmp_path)
+    mutate(r, "trips", CITY, lambda rows: [dict(x, straight_m=f"{float(x['straight_m']) + 5:.1f}")
+                                           if (x["person_id"], x["seq"]) == (str(C), "1") else x for x in rows])
+    assert checks(r) == ["4"]
+
+
+def test_route_m_on_a_rail_trip_is_check_4(tmp_path):
+    r = build_example(tmp_path)
+    mutate(r, "trips", CITY, where(B, {"route_m": "3000.0"}, seq=1))
+    assert checks(r) == ["4"]
+
+
+def test_merged_stays_rule(tmp_path):
+    # Two home stays in a row at one point: the engine would have merged them into one.
+    r = build_example(tmp_path)
+
+    def split(rows):
+        out = []
+        for x in rows:
+            if x["person_id"] == str(A):
+                out.append(dict(x, seq="1", start_s="0", end_s="40000"))
+                x = dict(x, seq="2", start_s="40000", end_s="86400")
+            out.append(x)
+        return out
+
+    mutate(r, "stays", CITY, split)
+    assert checks(r) == ["4"]
+
+
+def test_work_stay_away_from_the_anchor_is_check_4(tmp_path):
+    r = build_example(tmp_path)
+    mutate(r, "persons", CITY, only(B, anchor_lon="139.7000000"))
+    assert checks(r) == ["4"]
+
+
+def test_place_fallback_on_a_home_stay_is_check_4(tmp_path):
+    r = build_example(tmp_path)
+    mutate(r, "stays", CITY, where(A, {"place_fallback": "1"}, seq=1))
+    assert checks(r) == ["4"]
+
+
+def test_header_only_trips_and_legs_are_valid(tmp_path):
+    r = build_example(tmp_path)
+    drop_persons(r, [B, C, D, E])
+    assert checks(r) == []
+
+
+def offers_of_c(chosen_car="1", chosen_walk="0"):
+    """Two offers rows for person C's trip 1: option 1 car as driver, option 2 walk."""
+    common = {"person_id": str(C), "trip_seq": "1", "fare": "", "n_stations": ""}
+    return [dict(common, option="1", mode="3", car_role="driver", cost="500.0", time_s="1800", chosen=chosen_car),
+            dict(common, option="2", mode="1", car_role="", cost="900.0", time_s="3600", chosen=chosen_walk)]
+
+
+def test_routed_example_with_offers_passes(tmp_path):
+    r = build_example(tmp_path)
+    make_routed(r, offers_of_c())
+    assert checks(r) == []
+
+
+def test_offers_need_exactly_one_chosen_row(tmp_path):
+    r = build_example(tmp_path)
+    make_routed(r, offers_of_c(chosen_car="0", chosen_walk="0"))
+    assert checks(r) == ["4"]
+
+
+def test_chosen_offer_must_match_the_trip(tmp_path):
+    r = build_example(tmp_path)
+    make_routed(r, offers_of_c(chosen_car="0", chosen_walk="1"))
+    assert checks(r) == ["4"]
+
+
+def test_fallback_trip_has_no_offers(tmp_path):
+    r = build_example(tmp_path)
+    make_routed(r, offers_of_c())
+    mutate(r, "trips", CITY, where(C, {"fallback": "1"}, seq=1))
+    assert checks(r) == ["4"]
+
+
+# Added beyond the brief: the global constraints make a missing setting a finding, not a skipped rule.
+def test_missing_max_time_s_is_check_4(tmp_path):
+    r = build_example(tmp_path)
+    edit_facts(r, lambda facts: facts["settings"].pop("max_time_s"))
+    found = chk.check_release(r, "engine")
+    assert [(f.check, f.key) for f in found] == [("4", "run_facts.json")] and "max_time_s" in found[0].message
+
+
+# Added beyond the brief: one case for each check-4 rule that the brief's tests above do not reach. Each
+# asserts that a check-4 finding says what it should, not the exact set of checks, so later checks may add
+# their own findings without editing this test.
+OTHER_CHECK_4_RULES = {
+    "first stay starts at 0": (lambda r: mutate(r, "stays", CITY, where(A, {"start_s": "1"}, seq=1)),
+                               "the first stay starts at 1"),
+    "last stay ends at 86400": (lambda r: mutate(r, "stays", CITY, where(A, {"end_s": "80000"}, seq=1)),
+                                "the last stay ends at 80000"),
+    "stay ends before it starts": (lambda r: mutate(r, "stays", CITY, where(C, {"end_s": "32000"}, seq=2)),
+                                   "end_s 32000 is before start_s 32400"),
+    "no time below 0": (lambda r: mutate(r, "stays", CITY, where(A, {"start_s": "-1"}, seq=1)),
+                        "start_s -1 is outside 0"),
+    "no departure at 86400": (lambda r: (mutate(r, "stays", CITY, where(D, {"end_s": "86400"}, seq=3)),
+                                         mutate(r, "trips", CITY, where(D, {"dep_s": "86400"}, seq=3)),
+                                         mutate(r, "legs", CITY, where(D, {"dep_s": "86400"}, trip_seq=3))),
+                              "dep_s 86400 is at or after 86400"),
+    "purpose home has place_kind home": (
+        lambda r: mutate(r, "stays", CITY, where(A, {"place_kind": "building"}, seq=1)),
+        "purpose 1 (home) with place_kind 'building'"),
+    "place_kind home is at the home point": (
+        lambda r: mutate(r, "stays", CITY, where(D, {"place_kind": "home"}, seq=3)),
+        "not at the household's home point"),
+    "place_kind work needs anchor_type work": (
+        lambda r: mutate(r, "stays", CITY, where(D, {"place_kind": "work"}, seq=2)),
+        "the person's anchor_type is 'school'"),
+    "place_fallback is 0 or 1": (lambda r: mutate(r, "stays", CITY, where(D, {"place_fallback": "2"}, seq=3)),
+                                 "place_fallback 2 is not 0 or 1"),
+    "trip seq has no gap": (lambda r: (mutate(r, "trips", CITY, where(D, {"seq": "4"}, seq=3)),
+                                       mutate(r, "legs", CITY, where(D, {"trip_seq": "4"}, trip_seq=3))),
+                            "trip seq does not run 1..3"),
+    "one trip per from_seq": (lambda r: mutate(r, "trips", CITY, where(D, {"from_seq": "1", "to_seq": "2"}, seq=2)),
+                              "2 trips have from_seq 1"),
+    "to_seq names a stay": (lambda r: mutate(r, "trips", CITY, where(D, {"to_seq": "5"}, seq=3)),
+                            "to_seq 5 is not a stay of this person"),
+    "every trip has a leg": (lambda r: mutate(r, "legs", CITY, drop(E, trip_seq=1)), "the trip has no leg"),
+    "leg_seq has no gap": (lambda r: mutate(r, "legs", CITY, where(B, {"leg_seq": "4"}, trip_seq=1, leg_seq=3)),
+                           "leg_seq does not run 1..3"),
+    "first leg departs with the trip": (
+        lambda r: mutate(r, "legs", CITY, where(B, {"dep_s": "26990"}, trip_seq=1, leg_seq=1)),
+        "the first leg departs at 26990"),
+    "last leg arrives with the trip": (
+        lambda r: mutate(r, "legs", CITY, where(B, {"arr_s": "29410"}, trip_seq=1, leg_seq=3)),
+        "the last leg arrives at 29410"),
+    "a leg does not end before it starts": (
+        lambda r: mutate(r, "legs", CITY, where(B, {"arr_s": "27500"}, trip_seq=1, leg_seq=2)),
+        "arr_s 27500 is before dep_s 27600"),
+    "legs chain in time": (lambda r: mutate(r, "legs", CITY, where(B, {"dep_s": "27700"}, trip_seq=1, leg_seq=2)),
+                           "dep_s 27700 is not the previous leg's arr_s 27600"),
+    "legs chain in space": (
+        lambda r: mutate(r, "legs", CITY, where(B, {"from_lon": "139.7000000"}, trip_seq=1, leg_seq=2)),
+        "not where the previous leg ended"),
+    "route_m is empty on a fallback trip": (
+        lambda r: mutate(r, "trips", CITY, where(C, {"route_m": "2000.0", "fallback": "1"}, seq=1)),
+        "route_m 2000.0 on a fallback trip"),
+    "offers option has no gap": (lambda r: make_routed(r, [dict(row, option="3") if row["option"] == "2" else row
+                                                          for row in offers_of_c()]),
+                                 "option does not run 1..2"),
+    "max_time_s is a whole number": (lambda r: edit_facts(r, lambda facts: facts["settings"].update(max_time_s="x")),
+                                     "settings.max_time_s is 'x'; expected a whole number"),
+}
+
+
+@pytest.mark.parametrize("rule", sorted(OTHER_CHECK_4_RULES))
+def test_other_check_4_rules(tmp_path, rule):
+    edit, says = OTHER_CHECK_4_RULES[rule]
+    r = build_example(tmp_path)
+    edit(r)
+    assert [f for f in chk.check_release(r, "engine") if f.check == "4" and says in f.message]

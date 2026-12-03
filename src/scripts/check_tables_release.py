@@ -3,8 +3,18 @@
 check_tables_release.py -- check a "ppflow_tables_v1" release against the bundled schema and code tables.
 
 USE
-  from check_tables_release import check_release
+  from check_tables_release import check_release, count_time_oddities
   findings = check_release(Path("<release_dir>"), "engine")    # [] means the release passes
+  count_time_oddities(Path("<release_dir>"))                   # converted: departures counted, not failed
+
+  python3 src/scripts/check_tables_release.py <release_dir> --profile engine|converted
+                                              [--same-people-as <dir>] [--json]
+  Exit 0 with no findings, 1 with findings, 2 for a usage error or a missing folder. Text output is one
+  line per finding, "check <n> <table> <city> <key>: <message>" (an empty table, city or key written as
+  "-"), then "PASS" or "FAIL (<k> findings)", then, for the converted profile, the two counts of
+  count_time_oddities. --json prints one object: "findings" (a list of objects with check, table, city,
+  key, message) and, for the converted profile, "time_oddities". --same-people-as (check 8) is a usage
+  error under the converted profile, where check 8 does not run.
 
   Every finding names its check by the numbers of spec 4.4 ("1" to "8"), the table and city it is about
   ("" where it is about the whole release), the row's key or the file's path or line, and what is wrong.
@@ -12,8 +22,8 @@ USE
   (tables_schema.load_schema, load_codes), and the release's copies must equal them.
 
 CHECKS
-  1  Shape. run_facts.json names the layout; schema.json and codes.json equal the bundled ones; each
-     table folder holds only <table>/<pref>/<table>_<city>.csv; households, persons, days, stays, trips
+  1  Shape. run_facts.json names the layout, and has converted_from exactly when the profile is converted;
+     schema.json and codes.json equal the bundled ones (of the profile); each table folder holds only <table>/<pref>/<table>_<city>.csv; households, persons, days, stays, trips
      and legs exist for every city (trips and legs may hold a header alone); offers exists, for every
      city, exactly when trip_step is "routed"; a file that cannot be read is a finding; each file is UTF-8 with LF line ends and no byte-order mark, has the schema's header, and
      every cell parses by its column's type; codes are in codes.json; person_id is in 1 .. 2^53 - 1;
@@ -49,6 +59,8 @@ CHECKS
      trip's mode when it leaves home, after the last when it reaches home); a ride as passenger at the far
      end is allowed and outside the household limit; the own vehicles taken to the home station on a
      round's first trip are those brought back from it on its last, when the round ends at home.
+     Profile converted runs the mode sets only (spec 7.3): a trip's main mode in 1 to 7, 6 (mix) included;
+     a leg's mode in 1, 2, 3, 4, 5, 7. No car_role rule, no limit, no round, and no setting is read.
   6  Each failure count of counts is at most its limit in limits (a reason with no limit is a finding); in
      a routed release, a city with trips has some by rail, bus or community bus, or a reason in
      zero_transit_reasons.
@@ -58,7 +70,12 @@ CHECKS
   8  Only when same_people_as is given: the two releases have one population_seed and sampling_fraction
      (else one finding saying the check does not apply), and the households/ and persons/ lines of their
      manifests (path and sha256) are equal.
-  Checks 5 to 8 run under the engine profile only, for now.
+  Checks 6 to 8 run under the engine profile only; spec 7.3 applies none of them to a converted release.
+
+  Converted releases (profile converted, spec 7.3): the release's schema.json is schema.converted.json,
+  where what the old files never recorded is nullable; a rule that reads such a column skips a row where
+  it is empty (the car_members part of check 2, for one). Negative and out-of-order departures are
+  counted by count_time_oddities and reported, never failed.
 
   A city whose files are missing or cannot be read gets one check-1 finding saying that the later checks
   were skipped for it. Cities are read one at a time. A bad release never raises: a file or folder the
@@ -68,17 +85,19 @@ Pure stdlib.
 """
 from __future__ import annotations  # "Path | None" on the Python 3.9 some machines still run
 
+import argparse
 import hashlib
 import json
 import math
 import os
 import re
+import sys
 from collections import Counter, defaultdict, namedtuple
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import tables_distance
-from tables_schema import LAYOUT, TABLES, load_codes, load_schema, parse_cell
+from tables_schema import LAYOUT, PROFILES, TABLES, load_codes, load_schema, parse_cell
 
 MANIFEST = "MANIFEST.sha256"
 RUN_FACTS = "run_facts.json"
@@ -95,9 +114,11 @@ TRANSIT_MODES = (4, 5, 7)  # train, bus, community bus: at least one leg of the 
 FALLBACK_PLACE_KINDS = ("shop", "restaurant", "hospital", "building")  # place_fallback 1 only on these
 ANCHOR_PLACE_KINDS = ("work", "school")  # at the person's anchor, whose anchor_type is the same word
 STRAIGHT_M_TOLERANCE_M = 1.0
-ENGINE = "engine"  # the profile whose release the engine wrote; "converted" runs only the spec 7.3 part of check 4
+ENGINE = "engine"  # the profile whose release the engine wrote; "converted" runs only the spec 7.3 part
+CONVERTED_FROM = "converted_from"  # the run_facts.json key a converted release has and an engine release lacks
 FLAGS = (0, 1)  # the values of place_fallback, fallback and chosen (spec 4.2)
 MAIN_MODES = (1, 2, 3, 4, 5, 7)  # of trips and legs in an engine release; never 0 or 6 (mix)
+CONVERTED_MAIN_MODES = MAIN_MODES + (6,)  # spec 7.3: old files hold 6 (mix), which GUFM reads as rail
 WALK, BICYCLE, CAR, TRAIN = 1, 2, 3, 4
 # The settings check 5 reads (spec 6.2): name -> whole number (True) or any number (False).
 LIMIT_SETTINGS = {"driving_age": True, "motorbike_age": True, "cycling_age": True, "max_walk_m": False}
@@ -146,14 +167,15 @@ def check_release(release_dir: Path, profile: str, same_people_as: Path | None =
     findings = []
     try:
         facts = _check_run_facts(release_dir, findings)
+        _check_profile(facts, profile, findings)
         _check_bundled_copies(release_dir, {"schema.json": schema, "codes.json": codes}, findings)
         files = _check_table_folders(release_dir, findings)
         required = _required_tables(facts)
         _check_tables_present(files, facts, required, findings)
         _check_manifest(release_dir, findings)
         engine = profile == ENGINE
-        # The converted profile applies no time rule of check 4 (spec 7.3), so it needs no max_time_s.
-        # Checks 5 to 8 run under the engine profile only, for now: Task 7 sets the converted part of check 5.
+        # The converted profile (spec 7.3) applies no time rule of check 4 and no limit of check 5, and runs
+        # no check 6, 7 or 8, so it reads no setting at all.
         max_time_s = _setting(facts, "max_time_s", "4", findings) if engine else None
         limits = _limit_settings(facts, findings) if engine else None
         groups = _population_groups(facts, findings) if engine else None
@@ -171,6 +193,8 @@ def check_release(release_dir: Path, profile: str, same_people_as: Path | None =
                 _check_modes(city, data, limits, findings)
                 _check_transit_trips(city, data, facts, findings)
                 _check_weights(city, data, groups, findings)
+            else:
+                _check_converted_modes(city, data, findings)
         if engine:
             _check_groups_without_a_city(groups, cities, findings)
             if same_people_as is not None:
@@ -235,6 +259,19 @@ def _check_run_facts(release_dir: Path, findings: list):
     if facts.get("layout") != LAYOUT:
         bad(f"layout is {facts.get('layout')!r}; expected {LAYOUT!r}")
     return facts
+
+
+def _check_profile(facts, profile: str, findings: list) -> None:
+    """The profile matches the release: a release with converted_from in run_facts.json is checked with the
+    converted profile, and one without it with the engine profile."""
+    if not isinstance(facts, dict):
+        return  # run_facts.json is unreadable: already a check-1 finding
+    if profile == ENGINE and CONVERTED_FROM in facts:
+        findings.append(Finding("1", "", "", RUN_FACTS, f"run_facts.json has {CONVERTED_FROM}, so this is a "
+                                                        f"converted release; check it with profile 'converted'"))
+    elif profile != ENGINE and CONVERTED_FROM not in facts:
+        findings.append(Finding("1", "", "", RUN_FACTS, f"run_facts.json has no {CONVERTED_FROM}, so this is not "
+                                                        f"a converted release; check it with profile 'engine'"))
 
 
 def _check_bundled_copies(release_dir: Path, bundled: dict, findings: list) -> None:
@@ -939,6 +976,23 @@ def _check_mode_sets(trip, legs: list, bad) -> None:
                                  f"{trip.car_role!r}; the leg carries the trip's")
 
 
+def _check_converted_modes(city: str, data: dict, findings: list) -> None:
+    """Check 5 under the converted profile (spec 7.3): the mode sets only. A trip's main mode is in
+    CONVERTED_MAIN_MODES (6 allowed); a leg's mode is in MAIN_MODES, 6 being allowed as a main mode only.
+    No car_role rule (the converted schema leaves car_role empty), no limit and no round."""
+    def bad(table, key, message):
+        findings.append(Finding("5", table, city, key, message))
+
+    for trip in data["trips"]:
+        if trip.mode not in CONVERTED_MAIN_MODES:
+            bad("trips", _key_text(trip), f"mode {trip.mode} is not a main mode of a converted release "
+                                          f"{CONVERTED_MAIN_MODES}")
+    for leg in data["legs"]:
+        if leg.mode not in MAIN_MODES:
+            bad("legs", _key_text(leg), f"mode {leg.mode} is not a leg mode of a converted release {MAIN_MODES}; "
+                                        f"6 (mix) is allowed as a main mode only")
+
+
 def _role_breaches(mode, car_role, person, home, limits: dict, passenger_exempt: bool = False) -> list:
     """What breaks the limits of driver, passenger, motorbike and bicycle for one trip or leg."""
     out = []
@@ -1209,3 +1263,83 @@ def _check_same_people(release_dir: Path, facts, other_dir: Path, findings: list
             bad(rel, "in the earlier release but not in this one; the same people give the same files")
         elif mine[rel] != theirs[rel]:
             bad(rel, "differs from the earlier release's file (sha256); the same people give the same files")
+
+
+# ---- converted releases: departures counted, not failed (spec 7.3) ---------------------------------------
+
+def count_time_oddities(release_dir: Path) -> dict:
+    """Count, over every stays file of a converted release, the departures spec 7.3 reports and does not
+    fail: "negative_departures", stays other than a person's last whose end_s is below 0, and
+    "out_of_order_departures", stays other than the first and the last whose end_s is below the end_s of
+    the stay before. A file that cannot be read is left out: check_release reports it under check 1."""
+    release_dir = Path(release_dir)
+    spec, codes, scratch = load_schema("converted")["tables"]["stays"], load_codes(), []
+    counts = {"negative_departures": 0, "out_of_order_departures": 0}
+    for city, path in sorted(_check_table_folders(release_dir, scratch).get("stays", {}).items()):
+        of_person = defaultdict(list)
+        for stay in _read_table(path, "stays", city, spec, codes, scratch) or []:
+            of_person[stay.person_id].append(stay)
+        for stays in of_person.values():
+            stays.sort(key=lambda stay: stay.seq)
+            counts["negative_departures"] += sum(1 for stay in stays[:-1] if stay.end_s < 0)
+            counts["out_of_order_departures"] += sum(1 for before, stay in zip(stays, stays[1:-1])
+                                                     if stay.end_s < before.end_s)
+    return counts
+
+
+# ---- command line ----------------------------------------------------------------------------------------
+
+def _finding_line(finding: Finding) -> str:
+    """check <n> <table> <city> <key>: <message>, an empty table, city or key written as '-'."""
+    fields = (finding.table, finding.city, finding.key)
+    return f"check {finding.check} {' '.join(field or '-' for field in fields)}: {finding.message}"
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(prog="check_tables_release.py",
+                                     description="Check a ppflow_tables_v1 release (spec 4.4). Exit 0 with no "
+                                                 "findings, 1 with findings, 2 for a usage error or a missing folder.")
+    parser.add_argument("release_dir", type=Path, help="the release folder to check")
+    parser.add_argument("--profile", required=True, choices=PROFILES,
+                        help="engine: a release the engine wrote; converted: one converted from an older layout")
+    parser.add_argument("--same-people-as", type=Path, metavar="DIR",
+                        help="an earlier release of the same population_seed and sampling_fraction (check 8; "
+                             "engine profile only)")
+    parser.add_argument("--json", action="store_true", help="print one JSON object instead of text lines")
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:  # argparse exits 2 on a usage error and 0 after --help
+        return exc.code if isinstance(exc.code, int) else 2
+    converted = args.profile != ENGINE
+    if converted and args.same_people_as is not None:
+        # Check 8 does not run under the converted profile: a PASS would claim a check that never ran.
+        print("error: --same-people-as applies to the engine profile only", file=sys.stderr)
+        return 2
+    try:
+        findings = check_release(args.release_dir, args.profile, args.same_people_as)
+    except FileNotFoundError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    oddities = None
+    if converted:
+        try:
+            oddities = count_time_oddities(args.release_dir)
+        except OSError as exc:  # the release is unreadable: check_release has said so under check 1
+            print(f"error: departures cannot be counted: {exc}", file=sys.stderr)
+    if args.json:
+        result = {"findings": [asdict(finding) for finding in findings]}
+        if converted:
+            result["time_oddities"] = oddities
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        for finding in findings:
+            print(_finding_line(finding))
+        print(f"FAIL ({len(findings)} findings)" if findings else "PASS")
+        if oddities is not None:
+            print(f"negative departures: {oddities['negative_departures']}")
+            print(f"out-of-order departures: {oddities['out_of_order_departures']}")
+    return 1 if findings else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

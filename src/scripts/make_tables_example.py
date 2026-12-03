@@ -19,11 +19,25 @@ WHAT IT HOLDS
   for two (weight 2.000000, sampling fraction 0.5). The release's schema.json is a copy of the
   bundled schema.engine.json and its codes.json a copy of the bundled codes.json.
 
+THE CONVERTED EXAMPLE (write_converted_example; spec 7.3)
+  <dest>/v3joras-example-converted-s100/: city 13101 and three persons with old-style ids, written as a
+  converter of the old 9-column trip files would write them. Each old row is one stay after the first;
+  a row with a mode is also a trip into that stay with one leg holding the row's own start and end
+  points; no time is changed. Every column the converted schema marks nullable is empty, except
+  stays.start_s of each first stay (0); coordinates have 6 decimals, as the old files have them.
+    7       to the office by train and home by train; the first leg starts 40 m from the home stay
+    10      at home all day: the old single row at time 0 gives two home stays, 0 to 0 and then to 86400
+    241234  by car (car_role empty) to an office, a shop and home, departing at -120, 30000 and 25000:
+            one negative and one out-of-order departure, which the checker counts and does not fail
+  run_facts.json holds layout, trip_step "converted" and converted_from; schema.json is a copy of
+  schema.converted.json. No offers folder.
+
 FORMAT
   CSV with a header row, UTF-8, LF line ends, rows sorted by the table's key columns. Longitude and
-  latitude with 7 decimals, straight_m with 1, weight with 6. straight_m is the engine's straight-line
-  distance between the trip's two stays (tables_distance.straight_m). route_m is empty: a plain release
-  has no road route lengths yet. MANIFEST.sha256 lists "<sha256>  <path>" for every other file.
+  latitude with 7 decimals (6 in the converted example), straight_m with 1, weight with 6. straight_m is
+  the engine's straight-line distance between the trip's two stays (tables_distance.straight_m).
+  route_m is empty: a plain release has no road route lengths yet. MANIFEST.sha256 lists
+  "<sha256>  <path>" for every other file.
 
 Pure stdlib.
 """
@@ -239,6 +253,114 @@ def write_example(dest: Path) -> Path:
         _write_table(release_dir, table, CITY, columns, sorted(rows, key=_sort_key(columns, schema[table]["key"])))
     write_run_facts(release_dir, RUN_FACTS)
     shutil.copyfile(_BUNDLED / "schema.engine.json", release_dir / "schema.json")
+    shutil.copyfile(_BUNDLED / "codes.json", release_dir / "codes.json")
+    write_manifest(release_dir)
+    return release_dir
+
+
+# ---- the converted example (spec 7.3) ------------------------------------------------------------------
+
+CONVERTED_NAME = "v3joras-example-converted-s100"
+
+# Points with 6 decimals, as the old 9-column files write them.
+CV_HOME_7 = (139.741542, 35.682479)
+CV_NEAR_HOME_7 = (139.741542, 35.682839)  # 39.9 m north of CV_HOME_7: the old row's own start point
+CV_OFFICE_7 = (139.775286, 35.687492)
+CV_HOME_10 = (139.745000, 35.685000)
+CV_HOME_241234 = (139.750000, 35.690000)
+CV_OFFICE_241234 = (139.765000, 35.681000)
+CV_SHOP_241234 = (139.770000, 35.699000)
+
+# household_id, home, family_type, members; car_members is empty (spec 7.3)
+CV_HOUSEHOLDS = [
+    ("13101_7", CV_HOME_7, 16, 1),
+    ("13101_10", CV_HOME_10, 16, 1),
+    ("13101_241234", CV_HOME_241234, 16, 1),
+]
+
+# person_id, household_id, age, gender, car_access, labor_today
+CV_PERSONS = [
+    (7, "13101_7", 35, 1, 0, 21),
+    (10, "13101_10", 70, 2, 0, 23),
+    (241234, "13101_241234", 42, 2, 1, 21),
+]
+
+# person_id, seq, purpose, point, end_s; start_s is 0 on the first stay and empty on the others
+CV_STAYS = [
+    (7, 1, 1, CV_HOME_7, 27000),
+    (7, 2, 2, CV_OFFICE_7, 64800),
+    (7, 3, 1, CV_HOME_7, 86400),
+    (10, 1, 1, CV_HOME_10, 0),
+    (10, 2, 1, CV_HOME_10, 86400),
+    (241234, 1, 1, CV_HOME_241234, -120),
+    (241234, 2, 2, CV_OFFICE_241234, 30000),
+    (241234, 3, 100, CV_SHOP_241234, 25000),
+    (241234, 4, 1, CV_HOME_241234, 86400),
+]
+
+# person_id, seq, from_seq, to_seq, dep_s, mode, leg start, leg end; one leg per trip, car_role empty
+CV_TRIPS = [
+    (7, 1, 1, 2, 27000, 4, CV_NEAR_HOME_7, CV_OFFICE_7),
+    (7, 2, 2, 3, 64800, 4, CV_OFFICE_7, CV_HOME_7),
+    (241234, 1, 1, 2, -120, 3, CV_HOME_241234, CV_OFFICE_241234),
+    (241234, 2, 2, 3, 30000, 3, CV_OFFICE_241234, CV_SHOP_241234),
+    (241234, 3, 3, 4, 25000, 3, CV_SHOP_241234, CV_HOME_241234),
+]
+
+CONVERTED_RUN_FACTS = {
+    "layout": LAYOUT,
+    "trip_step": "converted",
+    "converted_from": {"era": "example", "adapter_sha256": "0" * 64},
+}
+
+
+def _deg6(value: float) -> str:
+    return f"{value:.6f}"
+
+
+def _converted_rows() -> dict:
+    """The rows of every table of the converted example, as dicts of text by column name; a column left
+    out is empty."""
+    stay_points = {(pid, seq): point for pid, seq, _, point, _ in CV_STAYS}
+    households = [{"household_id": hid, "gcode": CITY, "home_lon": _deg6(home[0]), "home_lat": _deg6(home[1]),
+                   "family_type": str(family), "members": str(members)}
+                  for hid, home, family, members in CV_HOUSEHOLDS]
+    persons = [{"person_id": str(pid), "household_id": hid, "gcode": CITY, "age": str(age), "gender": str(gender),
+                "car_access": str(car)} for pid, hid, age, gender, car, _ in CV_PERSONS]
+    days = [{"person_id": str(pid), "labor_today": str(labor_today)} for pid, *_, labor_today in CV_PERSONS]
+    stays = [{"person_id": str(pid), "seq": str(seq), "purpose": str(purpose), "lon": _deg6(point[0]),
+              "lat": _deg6(point[1]), "start_s": "0" if seq == 1 else "", "end_s": str(end)}
+             for pid, seq, purpose, point, end in CV_STAYS]
+    trips, legs = [], []
+    for pid, seq, from_seq, to_seq, dep, mode, start, end in CV_TRIPS:
+        (lon1, lat1), (lon2, lat2) = stay_points[pid, from_seq], stay_points[pid, to_seq]
+        trips.append({"person_id": str(pid), "seq": str(seq), "from_seq": str(from_seq), "to_seq": str(to_seq),
+                      "dep_s": str(dep), "mode": str(mode),
+                      "straight_m": f"{straight_m(lon1, lat1, lon2, lat2):.1f}", "fallback": "0", "n_legs": "1"})
+        legs.append({"person_id": str(pid), "trip_seq": str(seq), "leg_seq": "1", "mode": str(mode),
+                     "from_lon": _deg6(start[0]), "from_lat": _deg6(start[1]),
+                     "to_lon": _deg6(end[0]), "to_lat": _deg6(end[1]), "dep_s": str(dep)})
+    return {"households": households, "persons": persons, "days": days, "stays": stays,
+            "trips": trips, "legs": legs}
+
+
+def write_converted_example(dest: Path) -> Path:
+    """Write the converted example release into <dest>/<CONVERTED_NAME>/ and return that folder."""
+    release_dir = Path(dest) / CONVERTED_NAME
+    if release_dir.exists():
+        raise FileExistsError(f"{release_dir} already exists; the example is never overwritten")
+    release_dir.mkdir(parents=True)
+    schema, tables = load_schema("converted")["tables"], _converted_rows()
+    for table, named in tables.items():
+        columns = schema[table]["columns"]
+        names = [c["name"] for c in columns]
+        unknown = {name for row in named for name in row} - set(names)
+        if unknown:
+            raise ValueError(f"{table}: {sorted(unknown)} are not columns of the converted schema")
+        rows = [[row.get(name, "") for name in names] for row in named]
+        _write_table(release_dir, table, CITY, columns, sorted(rows, key=_sort_key(columns, schema[table]["key"])))
+    write_run_facts(release_dir, CONVERTED_RUN_FACTS)
+    shutil.copyfile(_BUNDLED / "schema.converted.json", release_dir / "schema.json")
     shutil.copyfile(_BUNDLED / "codes.json", release_dir / "codes.json")
     write_manifest(release_dir)
     return release_dir

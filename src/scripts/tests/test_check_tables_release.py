@@ -914,3 +914,146 @@ def test_unreadable_earlier_release_is_check_8_not_an_exception(tmp_path, damage
         (r2 / ("run_facts.json" if damage == "no run_facts.json" else "MANIFEST.sha256")).unlink()
     found = chk.check_release(r1, "engine", same_people_as=r2)
     assert len(found) == 1 and found[0].check == "8" and "cannot" in found[0].message
+
+
+# ---- Task 7: the converted profile and the command line ----------------------------------------------------
+
+import csv, json
+import check_tables_release as chk
+import make_tables_example as ex
+from tables_helpers import mutate
+
+def test_converted_example_passes_its_profile(tmp_path):
+    assert chk.check_release(ex.write_converted_example(tmp_path), "converted") == []
+
+def test_converted_ids_are_sorted_as_numbers(tmp_path):
+    r = ex.write_converted_example(tmp_path)
+    with open(r / "persons" / "13" / "persons_13101.csv", newline="", encoding="utf-8") as f:
+        assert [row["person_id"] for row in csv.DictReader(f)] == ["7", "10", "241234"]
+
+def test_converted_example_fails_the_engine_profile_on_check_1(tmp_path):
+    r = ex.write_converted_example(tmp_path)
+    assert "1" in {f.check for f in chk.check_release(r, "engine")}
+
+def test_engine_example_is_refused_under_the_converted_profile(tmp_path):
+    r = ex.write_example(tmp_path)
+    assert "1" in {f.check for f in chk.check_release(r, "converted")}
+
+def test_time_oddities_are_counted_not_failed(tmp_path):
+    r = ex.write_converted_example(tmp_path)
+    assert chk.count_time_oddities(r) == {"negative_departures": 1, "out_of_order_departures": 1}
+
+def test_mode_six_is_allowed_in_a_converted_release(tmp_path):
+    r = ex.write_converted_example(tmp_path)
+    mutate(r, "trips", "13101", lambda rows: [dict(rows[0], mode="6")] + rows[1:])
+    assert chk.check_release(r, "converted") == []
+
+def test_two_trips_from_one_stay_are_check_4_in_a_converted_release(tmp_path):
+    r = ex.write_converted_example(tmp_path)
+    mutate(r, "trips", "13101", lambda rows: [dict(x, from_seq="1", to_seq="2") if x["person_id"] == "7" else x for x in rows])
+    assert "4" in {f.check for f in chk.check_release(r, "converted")}
+
+def test_main_exit_codes_and_json(tmp_path, capsys):
+    r = ex.write_example(tmp_path)
+    assert chk.main([str(r), "--profile", "engine"]) == 0
+    assert "PASS" in capsys.readouterr().out
+    assert chk.main([str(r), "--profile", "engine", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["findings"] == []
+    assert chk.main([str(tmp_path / "nope"), "--profile", "engine"]) == 2
+
+
+# ---- Task 7, added tests: the brief's tests above stay as they are ------------------------------------------
+
+def test_converted_example_leaves_every_nullable_cell_empty_but_the_first_start_s(tmp_path):
+    # Spec 7.3 "What is empty", as the brief writes it: only stays.start_s of each first stay (0) is filled.
+    r = ex.write_converted_example(tmp_path)
+    schema = tables_schema.load_schema("converted")["tables"]
+    filled = []
+    for table in ("households", "persons", "days", "stays", "trips", "legs"):
+        nullable = [c["name"] for c in schema[table]["columns"] if c["nullable"]]
+        with open(r / table / "13" / f"{table}_13101.csv", newline="", encoding="utf-8") as f:
+            for row in csv.DictReader(f):
+                filled += [(table, row["person_id"] if "person_id" in row else row["household_id"], name, row[name])
+                           for name in nullable if row[name] != ""]
+    assert sorted(filled) == [("stays", pid, "start_s", "0") for pid in ("10", "241234", "7")]
+    with open(r / "stays" / "13" / "stays_13101.csv", newline="", encoding="utf-8") as f:
+        assert {row["start_s"] for row in csv.DictReader(f) if row["seq"] == "1"} == {"0"}
+    assert not (r / "offers").exists()
+    assert json.loads((r / "run_facts.json").read_text()) == {
+        "layout": "ppflow_tables_v1", "trip_step": "converted",
+        "converted_from": {"era": "example", "adapter_sha256": "0" * 64}}
+    assert r.name == "v3joras-example-converted-s100"
+
+
+def test_engine_profile_on_a_release_with_converted_from_is_check_1(tmp_path):
+    # The schema copy matches the engine's, so only the profile rule speaks.
+    r = build_example(tmp_path)
+    edit_facts(r, lambda facts: facts.update(converted_from={"era": "example", "adapter_sha256": "0" * 64}))
+    found = chk.check_release(r, "engine")
+    assert [(f.check, f.key) for f in found] == [("1", "run_facts.json")] and "converted_from" in found[0].message
+
+
+def test_converted_profile_on_a_release_without_converted_from_is_check_1(tmp_path):
+    # The schema copy matches the converted one, so only the profile rule speaks under check 1.
+    r = build_example(tmp_path)
+    as_converted(r)
+    edit_facts(r, lambda facts: facts.pop("converted_from"))
+    found = [f for f in chk.check_release(r, "converted") if f.check == "1"]
+    assert [f.key for f in found] == ["run_facts.json"] and "converted_from" in found[0].message
+
+
+def test_mode_six_on_a_leg_is_check_5_in_a_converted_release(tmp_path):
+    # Spec 7.3 and the brief allow 6 as a main mode; a leg's mode keeps the engine's set.
+    r = ex.write_converted_example(tmp_path)
+    mutate(r, "legs", CITY, lambda rows: [dict(rows[0], mode="6")] + rows[1:])
+    found = chk.check_release(r, "converted")
+    assert [(f.check, f.table, f.key) for f in found] == [("5", "legs", "7/1/1")]
+
+
+def test_converted_profile_reads_no_settings_and_applies_no_limit(tmp_path):
+    # Person 241234 drives (mode 3) with car_role empty and its household's car_members empty, and
+    # run_facts.json holds no settings: no car_role, limit, round or settings rule speaks.
+    r = ex.write_converted_example(tmp_path)
+    mutate(r, "persons", CITY, lambda rows: [dict(x, age="10", car_access="0") for x in rows])
+    assert chk.check_release(r, "converted") == []
+
+
+def test_main_prints_findings_and_the_time_oddities_of_a_converted_release(tmp_path, capsys):
+    r = ex.write_converted_example(tmp_path)
+    assert chk.main([str(r), "--profile", "converted"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out == ["PASS", "negative departures: 1", "out-of-order departures: 1"]
+    assert chk.main([str(r), "--profile", "converted", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "findings": [], "time_oddities": {"negative_departures": 1, "out_of_order_departures": 1}}
+    mutate(r, "trips", CITY, lambda rows: [dict(x, from_seq="1", to_seq="2") if x["person_id"] == "7" else x
+                                           for x in rows])
+    assert chk.main([str(r), "--profile", "converted"]) == 1
+    out = capsys.readouterr().out.splitlines()
+    assert out[0].startswith("check 4 trips 13101 7: 2 trips have from_seq 1")
+    assert out[-3:] == ["FAIL (1 findings)", "negative departures: 1", "out-of-order departures: 1"]
+
+
+def test_main_on_a_broken_converted_release_exits_1_without_raising(tmp_path, capsys):
+    r = ex.write_converted_example(tmp_path)
+    (r / "stays" / "13" / "stays_13101.csv").write_bytes(b"not,a,stays,file\n")
+    assert chk.main([str(r), "--profile", "converted", "--json"]) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result["findings"] and result["time_oddities"] == {"negative_departures": 0,
+                                                              "out_of_order_departures": 0}
+
+
+def test_main_renders_an_empty_field_as_a_dash(tmp_path, capsys):
+    r = build_example(tmp_path)
+    edit_facts(r, lambda facts: facts.update(layout="other"))
+    assert chk.main([str(r), "--profile", "engine"]) == 1
+    assert capsys.readouterr().out.splitlines()[0].startswith("check 1 - - run_facts.json: layout is 'other'")
+
+
+@pytest.mark.parametrize("argv", [[], ["{r}"], ["{r}", "--profile", "other"],
+                                  ["{r}", "--profile", "converted", "--same-people-as", "{r}"]])
+def test_main_usage_errors_exit_2(tmp_path, capsys, argv):
+    # --same-people-as under converted is a usage error: check 8 does not run there, so a PASS would claim it.
+    r = ex.write_converted_example(tmp_path)
+    assert chk.main([a.format(r=r) for a in argv]) == 2
+    assert capsys.readouterr().out == ""

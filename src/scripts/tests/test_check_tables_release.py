@@ -1057,3 +1057,161 @@ def test_main_usage_errors_exit_2(tmp_path, capsys, argv):
     r = ex.write_converted_example(tmp_path)
     assert chk.main([a.format(r=r) for a in argv]) == 2
     assert capsys.readouterr().out == ""
+
+
+# ---- final whole-branch review fixes (Important 2, Medium 3-7, the same_people_as ruling) ----------------
+
+import subprocess
+import sys
+from pathlib import Path
+
+
+def test_mode_six_on_a_trip_and_its_one_leg_passes_in_a_converted_release(tmp_path):
+    # Spec 7.3: a converted trip's one leg holds the old row, so a mix row gives trip mode 6 and leg mode 6.
+    r = ex.write_converted_example(tmp_path)
+    mutate(r, "trips", CITY, lambda rows: [dict(x, mode="6") if (x["person_id"], x["seq"]) == ("7", "1") else x
+                                           for x in rows])
+    mutate(r, "legs", CITY, lambda rows: [dict(x, mode="6") if (x["person_id"], x["trip_seq"]) == ("7", "1") else x
+                                          for x in rows])
+    assert chk.check_release(r, "converted") == []
+
+
+def test_mode_six_on_a_trip_and_its_leg_is_still_check_5_in_an_engine_release(tmp_path):
+    r = build_example(tmp_path)
+    mutate(r, "trips", CITY, where(E, {"mode": "6"}, seq=1))
+    mutate(r, "legs", CITY, where(E, {"mode": "6"}, trip_seq=1))
+    found = chk.check_release(r, "engine")
+    assert {(f.table, f.key) for f in found if f.check == "5"} >= {("trips", f"{E}/1"), ("legs", f"{E}/1/1")}
+
+
+@pytest.mark.parametrize("step", ["converted", "other"])
+def test_engine_profile_takes_trip_step_plain_or_routed_only(tmp_path, step):
+    # An engine release relabelled "converted" (no converted_from) would otherwise pass and drop the
+    # plain-step rail-hours rule without a word.
+    r = build_example(tmp_path)
+    edit_facts(r, lambda facts: facts.update(trip_step=step))
+    found = chk.check_release(r, "engine")
+    assert [(f.check, f.key) for f in found] == [("1", "run_facts.json")] and "trip_step" in found[0].message
+
+
+@pytest.mark.parametrize("step", ["plain", "routed"])
+def test_converted_profile_takes_trip_step_converted_only(tmp_path, step):
+    r = ex.write_converted_example(tmp_path)
+    edit_facts(r, lambda facts: facts.update(trip_step=step))
+    found = [f for f in chk.check_release(r, "converted") if (f.check, f.key) == ("1", "run_facts.json")]
+    assert len(found) == 1 and "trip_step" in found[0].message and "converted profile" in found[0].message
+
+
+def test_converted_ids_in_text_order_are_check_1(tmp_path):
+    # Review focus 3 on the checker side: "10" < "241234" < "7" as text, but ids sort as numbers.
+    r = ex.write_converted_example(tmp_path)
+    mutate(r, "persons", CITY, lambda rows: sorted(rows, key=lambda x: x["person_id"]))
+    found = chk.check_release(r, "converted")
+    assert [(f.check, f.table) for f in found] == [("1", "persons")] and "not sorted" in found[0].message
+
+
+def test_a_14_digit_id_beside_short_ids_sorted_as_numbers_passes(tmp_path):
+    # The converted example with person 241234 renamed to a 14-digit id in every table that names it: one
+    # persons file then holds 7, 10 and 13101000000301, sorted as numbers (as text, "10" < "131..." < "7").
+    r = ex.write_converted_example(tmp_path)
+    big = "13101000000301"
+    for table in ("persons", "days", "stays", "trips", "legs"):
+        mutate(r, table, CITY, lambda rows: [dict(x, person_id=big) if x["person_id"] == "241234" else x
+                                             for x in rows])
+    with open(r / "persons" / "13" / "persons_13101.csv", newline="", encoding="utf-8") as f:
+        assert [row["person_id"] for row in csv.DictReader(f)] == ["7", "10", big]
+    assert chk.check_release(r, "converted") == []
+
+
+def offer_of_b(**change):
+    """An unchosen rail offer for person B's trip 1 (mode 4), option 1, beside the chosen one as option 2."""
+    common = {"person_id": str(B), "trip_seq": "1", "car_role": "", "cost": "700.0", "time_s": "2400"}
+    return [dict(dict(common, option="1", mode="4", fare="200.0", n_stations="3", chosen="0"), **change),
+            dict(common, option="2", mode="4", fare="180.0", n_stations="3", chosen="1")]
+
+
+def test_rail_offers_with_fare_and_n_stations_pass(tmp_path):
+    r = build_example(tmp_path)
+    make_routed(r, offer_of_b() + offers_of_c())
+    assert checks(r) == []
+
+
+def test_offer_of_mode_6_is_check_4(tmp_path):
+    r = build_example(tmp_path)
+    make_routed(r, offer_of_b(mode="6") + offers_of_c())
+    found = chk.check_release(r, "engine")
+    assert [(f.check, f.table, f.key) for f in found] == [("4", "offers", f"{B}/1/1")]
+    assert "mode 6" in found[0].message
+
+
+def test_offer_car_role_is_filled_exactly_on_car(tmp_path):
+    r = build_example(tmp_path / "a")
+    make_routed(r, [dict(x, car_role="driver") if x["option"] == "2" else x for x in offers_of_c()])
+    found = chk.check_release(r, "engine")
+    assert [(f.check, f.key) for f in found] == [("4", f"{C}/1/2")] and "car_role" in found[0].message
+    r = build_example(tmp_path / "b")
+    make_routed(r, offers_of_c() + [dict(offers_of_c()[0], option="3", car_role="", chosen="0")])
+    found = chk.check_release(r, "engine")
+    assert [(f.check, f.key) for f in found] == [("4", f"{C}/1/3")] and "car_role" in found[0].message
+
+
+def test_offer_fare_and_n_stations_are_filled_exactly_on_rail_and_bus(tmp_path):
+    for name, change in (("walk-fare", None), ("rail-no-fare", {"fare": ""}), ("rail-no-stations", {"n_stations": ""})):
+        r = build_example(tmp_path / name)
+        if change is None:  # a walk offer with fare and n_stations filled
+            offers = offer_of_b() + [dict(x, fare="100.0", n_stations="2") if x["option"] == "2" else x
+                                     for x in offers_of_c()]
+            key = f"{C}/1/2"
+        else:
+            offers = offer_of_b(**change) + offers_of_c()
+            key = f"{B}/1/1"
+        make_routed(r, offers)
+        found = chk.check_release(r, "engine")
+        assert [(f.check, f.key) for f in found] == [("4", key)], name
+        assert "fare" in found[0].message and "n_stations" in found[0].message, name
+
+
+@pytest.mark.parametrize("column", ["car_access", "bicycle"])
+def test_person_flag_other_than_0_or_1_is_check_1(tmp_path, column):
+    r = build_example(tmp_path)
+    mutate(r, "persons", CITY, only(A, **{column: "2"}))
+    found = chk.check_release(r, "engine")
+    assert [(f.check, f.table, f.key) for f in found] == [("1", "persons", str(A))]
+    assert f"{column} 2 is not 0 or 1" in found[0].message
+
+
+def test_empty_bicycle_in_a_converted_release_is_not_a_finding(tmp_path):
+    # The converted example leaves bicycle empty everywhere (nullable there); car_access 0/1 is filled.
+    r = ex.write_converted_example(tmp_path)
+    assert chk.check_release(r, "converted") == []
+    mutate(r, "persons", CITY, lambda rows: [dict(x, car_access="3") if x["person_id"] == "7" else x for x in rows])
+    found = chk.check_release(r, "converted")
+    assert [(f.check, f.key) for f in found] == [("1", "7")] and "car_access 3" in found[0].message
+
+
+@pytest.mark.parametrize("profile", ["engine", "converted"])
+def test_checker_runs_by_path_from_another_folder(tmp_path, profile):
+    # The way gufm runs it: by path, from its own working folder, without -I (sibling modules are imported
+    # from the script's folder).
+    write = ex.write_example if profile == "engine" else ex.write_converted_example
+    release = write(tmp_path / "releases")
+    script = Path(chk.__file__).resolve()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    done = subprocess.run([sys.executable, "-B", str(script), str(release), "--profile", profile],
+                          cwd=elsewhere, capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr
+    assert "PASS" in done.stdout.splitlines()
+
+
+def test_same_people_as_under_the_converted_profile_is_a_value_error(tmp_path):
+    # A bad argument, not a bad release: check 8 does not apply to converted releases, and silence would
+    # read as a pass.
+    r = ex.write_converted_example(tmp_path)
+    with pytest.raises(ValueError, match="same_people_as"):
+        chk.check_release(r, "converted", same_people_as=r)
+
+
+def test_unknown_profile_is_a_value_error(tmp_path):
+    with pytest.raises(ValueError):
+        chk.check_release(build_example(tmp_path), "routed")

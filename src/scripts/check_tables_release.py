@@ -23,10 +23,12 @@ USE
 
 CHECKS
   1  Shape. run_facts.json names the layout, and has converted_from exactly when the profile is converted;
+     trip_step is "plain" or "routed" under the engine profile and "converted" under the converted one;
      schema.json and codes.json equal the bundled ones (of the profile); each table folder holds only <table>/<pref>/<table>_<city>.csv; households, persons, days, stays, trips
      and legs exist for every city (trips and legs may hold a header alone); offers exists, for every
      city, exactly when trip_step is "routed"; a file that cannot be read is a finding; each file is UTF-8 with LF line ends and no byte-order mark, has the schema's header, and
      every cell parses by its column's type; codes are in codes.json; person_id is in 1 .. 2^53 - 1;
+     persons.car_access and persons.bicycle are 0 or 1 where filled;
      gcode is the file's city; age_class is the class of the age; rows are sorted by key, keys unique;
      MANIFEST.sha256 lists every other file with its true hash.
   2  Ids join inside a city: persons and households, households' member counts, one days row per person,
@@ -42,7 +44,9 @@ CHECKS
      settings.max_time_s. Legs: n_legs of them, numbered 1..n, chained in time and space from the from_seq
      stay's point to the to_seq stay's point; walk, bicycle, car have one leg of that mode, train, bus,
      community bus at least one. Offers: options 1..k, chosen 0/1 with exactly one chosen, matching the
-     trip's mode and car_role; none on a fallback trip. Distances: straight_m within 1 m of the engine's
+     trip's mode and car_role; none on a fallback trip; on every offers row (spec 4.2) the mode is in 1, 2,
+     3, 4, 5, 7 (never 6), car_role is filled exactly on car, and fare and n_stations are filled exactly on
+     train, bus and community bus. Distances: straight_m within 1 m of the engine's
      straight line between the two stays; route_m empty on a rail or bus trip and on a fallback trip.
      Profile converted runs only the part of spec 7.3: at most one trip leaves a stay; from_seq and to_seq
      name stays k and k + 1; n_legs 1 and one legs row per trip; straight_m within 1 m; fallback 0/1. It
@@ -60,7 +64,8 @@ CHECKS
      end is allowed and outside the household limit; the own vehicles taken to the home station on a
      round's first trip are those brought back from it on its last, when the round ends at home.
      Profile converted runs the mode sets only (spec 7.3): a trip's main mode in 1 to 7, 6 (mix) included;
-     a leg's mode in 1, 2, 3, 4, 5, 7. No car_role rule, no limit, no round, and no setting is read.
+     a leg's mode in 1, 2, 3, 4, 5, 7, or 6 when its trip's mode is 6 (a converted trip's one leg holds the
+     old row, so its mode is the row's). No car_role rule, no limit, no round, and no setting is read.
   6  Each failure count of counts is at most its limit in limits (a reason with no limit is a finding); in
      a routed release, a city with trips has some by rail, bus or community bus, or a reason in
      zero_transit_reasons.
@@ -70,7 +75,9 @@ CHECKS
   8  Only when same_people_as is given: the two releases have one population_seed and sampling_fraction
      (else one finding saying the check does not apply), and the households/ and persons/ lines of their
      manifests (path and sha256) are equal.
-  Checks 6 to 8 run under the engine profile only; spec 7.3 applies none of them to a converted release.
+  Checks 6 to 8 run under the engine profile only; spec 7.3 applies none of them to a converted release,
+  so check_release refuses same_people_as with the converted profile (ValueError), as main refuses
+  --same-people-as (exit 2).
 
   Converted releases (profile converted, spec 7.3): the release's schema.json is schema.converted.json,
   where what the old files never recorded is nullable; a rule that reads such a column skips a row where
@@ -105,6 +112,8 @@ BUNDLED_COPIES = ("schema.json", "codes.json")
 REQUIRED_TABLES = ("households", "persons", "days", "stays", "trips", "legs")  # spec 4.1; trips, legs may be header-only
 TRIP_STEPS_WITHOUT_OFFERS = ("plain", "converted")
 TRIP_STEP_WITH_OFFERS = "routed"
+# The trip_step values each profile takes (check 1): tuples, so a malformed value (a JSON list) never raises.
+PROFILE_TRIP_STEPS = {"engine": ("plain", "routed"), "converted": ("converted",)}
 PERSON_ID_LIMIT = 2 ** 53  # person_id must stay below it: tools that read numbers as decimals lose whole numbers above
 HOME_PURPOSE = 1
 OLDEST_AGE_CLASS = 85
@@ -117,8 +126,10 @@ STRAIGHT_M_TOLERANCE_M = 1.0
 ENGINE = "engine"  # the profile whose release the engine wrote; "converted" runs only the spec 7.3 part
 CONVERTED_FROM = "converted_from"  # the run_facts.json key a converted release has and an engine release lacks
 FLAGS = (0, 1)  # the values of place_fallback, fallback and chosen (spec 4.2)
+PERSON_FLAGS = ("car_access", "bicycle")  # persons columns that are 0 or 1 where filled (spec 4.2; check 1)
 MAIN_MODES = (1, 2, 3, 4, 5, 7)  # of trips and legs in an engine release; never 0 or 6 (mix)
-CONVERTED_MAIN_MODES = MAIN_MODES + (6,)  # spec 7.3: old files hold 6 (mix), which GUFM reads as rail
+MIX = 6  # "mix": never in an engine release; a converted release's old rows may hold it (spec 7.3)
+CONVERTED_MAIN_MODES = MAIN_MODES + (MIX,)  # spec 7.3: old files hold 6 (mix), which GUFM reads as rail
 WALK, BICYCLE, CAR, TRAIN = 1, 2, 3, 4
 # The settings check 5 reads (spec 6.2): name -> whole number (True) or any number (False).
 LIMIT_SETTINGS = {"driving_age": True, "motorbike_age": True, "cycling_age": True, "max_walk_m": False}
@@ -158,8 +169,15 @@ class Finding:
 def check_release(release_dir: Path, profile: str, same_people_as: Path | None = None) -> list[Finding]:
     """Check one release; return its findings, an empty list when it passes.
 
-    Never raises for a bad release; raises FileNotFoundError only when release_dir is not a folder.
+    Never raises for a bad release. Raises for bad arguments only: ValueError when profile is not one of
+    PROFILES, or when same_people_as is given with the converted profile (check 8 does not apply to a
+    converted release, and silence would read as a pass); FileNotFoundError when release_dir is not a folder.
     """
+    if profile not in PROFILES:
+        raise ValueError(f"unknown profile {profile!r}; expected one of {PROFILES}")
+    if profile != ENGINE and same_people_as is not None:
+        raise ValueError("same_people_as applies to the engine profile only: check 8 does not apply to a "
+                         "converted release")
     release_dir = Path(release_dir)
     if not release_dir.is_dir():
         raise FileNotFoundError(f"{release_dir} is not a folder")
@@ -263,7 +281,8 @@ def _check_run_facts(release_dir: Path, findings: list):
 
 def _check_profile(facts, profile: str, findings: list) -> None:
     """The profile matches the release: a release with converted_from in run_facts.json is checked with the
-    converted profile, and one without it with the engine profile."""
+    converted profile, and one without it with the engine profile; trip_step is one the profile takes
+    (PROFILE_TRIP_STEPS), so an engine release relabelled "converted" cannot drop the plain-step rules."""
     if not isinstance(facts, dict):
         return  # run_facts.json is unreadable: already a check-1 finding
     if profile == ENGINE and CONVERTED_FROM in facts:
@@ -272,6 +291,11 @@ def _check_profile(facts, profile: str, findings: list) -> None:
     elif profile != ENGINE and CONVERTED_FROM not in facts:
         findings.append(Finding("1", "", "", RUN_FACTS, f"run_facts.json has no {CONVERTED_FROM}, so this is not "
                                                         f"a converted release; check it with profile 'engine'"))
+    allowed = PROFILE_TRIP_STEPS[profile]
+    trip_step = facts.get("trip_step")
+    if trip_step not in allowed:
+        findings.append(Finding("1", "", "", RUN_FACTS, f"trip_step is {trip_step!r}; the {profile} profile takes "
+                                                        f"{' or '.join(map(repr, allowed))}"))
 
 
 def _check_bundled_copies(release_dir: Path, bundled: dict, findings: list) -> None:
@@ -336,7 +360,7 @@ def _check_table_folders(release_dir: Path, findings: list) -> dict:
 
 def _check_tables_present(files: dict, facts, required: tuple, findings: list) -> None:
     """Every required table (see _required_tables) has a file for every city; offers is absent unless
-    trip_step is routed."""
+    trip_step is routed. An unknown trip_step is reported by _check_profile."""
     cities = set().union(*files.values())
     if not cities:
         findings.append(Finding("1", "", "", "", "the release holds no table file"))
@@ -350,15 +374,10 @@ def _check_tables_present(files: dict, facts, required: tuple, findings: list) -
     if facts is None:
         return  # run_facts.json is unreadable, already a finding: the offers rule cannot be applied
     trip_step = facts.get("trip_step")
-    if trip_step in TRIP_STEPS_WITHOUT_OFFERS:
-        if "offers" in files:
-            findings.append(Finding("1", "offers", "", "offers",
-                                    f"an offers folder is present, but trip_step is {trip_step!r}; "
-                                    f"offers come with the {TRIP_STEP_WITH_OFFERS!r} step only"))
-    elif trip_step != TRIP_STEP_WITH_OFFERS:
-        findings.append(Finding("1", "", "", RUN_FACTS,
-                                f"trip_step is {trip_step!r}; expected one of "
-                                f"{TRIP_STEPS_WITHOUT_OFFERS + (TRIP_STEP_WITH_OFFERS,)}"))
+    if trip_step in TRIP_STEPS_WITHOUT_OFFERS and "offers" in files:
+        findings.append(Finding("1", "offers", "", "offers",
+                                f"an offers folder is present, but trip_step is {trip_step!r}; "
+                                f"offers come with the {TRIP_STEP_WITH_OFFERS!r} step only"))
 
 
 def _sha256(path: Path) -> str:
@@ -517,7 +536,8 @@ def _age_class(age: int) -> int:
 
 
 def _check_rows(table: str, city: str, rows: list, codes: dict, bad) -> None:
-    """The row rules of check 1 on one parsed file: codes, person_id range, gcode, age_class, key order."""
+    """The row rules of check 1 on one parsed file: codes, person_id range, gcode, age_class, the 0/1 flags
+    of persons, key order."""
     if not rows:
         return
     fields = type(rows[0])._fields
@@ -535,6 +555,11 @@ def _check_rows(table: str, city: str, rows: list, codes: dict, bad) -> None:
                 and row.age_class != _age_class(row.age):
             bad(_key_text(row), f"age_class {row.age_class} is not the class of age {row.age} "
                                 f"({_age_class(row.age)})")
+        if table == "persons":
+            for name in PERSON_FLAGS:
+                value = getattr(row, name)
+                if value is not None and value not in FLAGS:  # empty where the schema allows it: skipped
+                    bad(_key_text(row), f"{name} {value} is not 0 or 1")
     for key, count in Counter(_key(row) for row in rows).items():
         if count > 1:
             bad("/".join(str(value) for value in key), f"key appears in {count} rows")
@@ -827,13 +852,28 @@ def _check_legs(trip, legs: list, stay_at: dict, bad) -> None:
 
 def _check_offers(trip, offers: list, bad) -> None:
     """A trip's offers rows (sorted by option): none for a fallback trip; otherwise options 1..k and exactly
-    one chosen, with the trip's mode and car_role."""
+    one chosen, with the trip's mode and car_role. Every row follows the offer rules of spec 4.2: chosen
+    0/1, mode a main mode (never 6), car_role filled exactly on car, fare and n_stations filled exactly on
+    train, bus and community bus."""
     if not offers:
         return
     key = _key_text(trip)
     for offer in offers:
+        offer_key = _key_text(offer)
         if offer.chosen not in FLAGS:
-            bad("offers", _key_text(offer), f"chosen {offer.chosen} is not 0 or 1")
+            bad("offers", offer_key, f"chosen {offer.chosen} is not 0 or 1")
+        if offer.mode not in MAIN_MODES:
+            bad("offers", offer_key, f"mode {offer.mode} is not a main mode {MAIN_MODES}; an option is written "
+                                     f"with its own main mode, never as 6 (mix)")
+            continue  # the car_role and fare rules read the mode: one finding for one fault
+        if (offer.car_role is not None) != (offer.mode == CAR):
+            bad("offers", offer_key, f"car_role {offer.car_role!r} on an option of mode {offer.mode}; car_role is "
+                                     f"filled exactly when the mode is {CAR} (car)")
+        transit = offer.mode in TRANSIT_MODES
+        if (offer.fare is not None, offer.n_stations is not None) != (transit, transit):
+            bad("offers", offer_key, f"fare {offer.fare!r} and n_stations {offer.n_stations!r} on an option of "
+                                     f"mode {offer.mode}; both are filled exactly when the mode is one of "
+                                     f"{TRANSIT_MODES} (train, bus, community bus)")
     if trip.fallback == 1:
         bad("offers", key, f"{len(offers)} offers rows for a fallback trip; nothing was compared on it")
         return
@@ -978,19 +1018,24 @@ def _check_mode_sets(trip, legs: list, bad) -> None:
 
 def _check_converted_modes(city: str, data: dict, findings: list) -> None:
     """Check 5 under the converted profile (spec 7.3): the mode sets only. A trip's main mode is in
-    CONVERTED_MAIN_MODES (6 allowed); a leg's mode is in MAIN_MODES, 6 being allowed as a main mode only.
-    No car_role rule (the converted schema leaves car_role empty), no limit and no round."""
+    CONVERTED_MAIN_MODES (6 allowed); a leg's mode is in MAIN_MODES, or 6 when its trip's mode is 6: a
+    converted trip's one leg holds the old row, so a mix row gives a mix leg. A leg of mode 6 under a trip
+    of another mode, or of no listed trip, is a finding. No car_role rule (the converted schema leaves
+    car_role empty), no limit and no round."""
     def bad(table, key, message):
         findings.append(Finding("5", table, city, key, message))
 
+    trip_mode = {}
     for trip in data["trips"]:
+        trip_mode[(trip.person_id, trip.seq)] = trip.mode
         if trip.mode not in CONVERTED_MAIN_MODES:
             bad("trips", _key_text(trip), f"mode {trip.mode} is not a main mode of a converted release "
                                           f"{CONVERTED_MAIN_MODES}")
     for leg in data["legs"]:
-        if leg.mode not in MAIN_MODES:
+        mix_under_mix = leg.mode == MIX and trip_mode.get((leg.person_id, leg.trip_seq)) == MIX
+        if leg.mode not in MAIN_MODES and not mix_under_mix:
             bad("legs", _key_text(leg), f"mode {leg.mode} is not a leg mode of a converted release {MAIN_MODES}; "
-                                        f"6 (mix) is allowed as a main mode only")
+                                        f"6 (mix) is allowed on a leg only under a trip of mode 6")
 
 
 def _role_breaches(mode, car_role, person, home, limits: dict, passenger_exempt: bool = False) -> list:

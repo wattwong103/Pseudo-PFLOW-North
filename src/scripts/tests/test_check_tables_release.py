@@ -82,3 +82,98 @@ def test_first_stay_away_from_home_is_check_3(tmp_path):
     r = build_example(tmp_path)
     mutate(r, "stays", "13101", only(A, lon="139.7000000"))
     assert "3" in checks(r)
+
+
+# ---- fix round 1 (review of 666659c): added tests; the brief's tests above stay as they are ----------------
+
+import os
+import stat
+
+import pytest
+
+import make_tables_example as ex
+from tables_helpers import make_routed
+
+
+def check_1(release, table=None, city=None, key=None):
+    """The check-1 findings, narrowed to a table, city or key where given."""
+    return [f for f in chk.check_release(release, "engine") if f.check == "1"
+            and (table is None or f.table == table) and (city is None or f.city == city)
+            and (key is None or f.key == key)]
+
+
+@pytest.fixture
+def restore_modes():
+    """Give back read permission to every path a test locks, so tmp_path can be cleaned up."""
+    locked = []
+    yield locked
+    for path in reversed(locked):
+        os.chmod(path, stat.S_IRWXU)
+
+
+@pytest.mark.parametrize("name", ["schema.json", "codes.json"])
+def test_edited_bundled_copy_with_a_true_manifest_is_check_1(tmp_path, name):
+    # Review focus 1 without the help of a stale manifest: only the copy differs from the checker's own.
+    r = build_example(tmp_path)
+    p = r / name
+    edited = p.read_text().replace('"nullable": false', '"nullable": true', 1) if name == "schema.json" \
+        else p.read_text().replace('"1"', '"one"', 1)
+    assert edited != p.read_text()
+    p.write_text(edited)
+    ex.write_manifest(r)
+    found = chk.check_release(r, "engine")
+    assert [(f.check, f.key) for f in found] == [("1", name)] and name in found[0].message
+
+
+@pytest.mark.parametrize("name", ["run_facts.json", "schema.json", "codes.json"])
+def test_deeply_nested_json_is_check_1_not_an_exception(tmp_path, name):
+    r = build_example(tmp_path)
+    (r / name).write_text("[" * 200_000)
+    ex.write_manifest(r)
+    assert check_1(r, key=name)
+
+
+def test_unreadable_table_file_is_check_1_and_skips_the_city(tmp_path, restore_modes):
+    r = build_example(tmp_path)
+    f = r / "stays" / "13" / "stays_13101.csv"
+    os.chmod(f, 0)
+    restore_modes.append(f)
+    found = chk.check_release(r, "engine")
+    assert {x.check for x in found} == {"1"}
+    assert [x for x in found if x.table == "stays" and x.city == "13101" and "cannot be read" in x.message]
+    assert [x for x in found if x.city == "13101" and "skipped" in x.message]
+
+
+def test_unreadable_prefecture_folder_is_check_1(tmp_path, restore_modes):
+    r = build_example(tmp_path)
+    d = r / "stays" / "13"
+    os.chmod(d, 0)
+    restore_modes.append(d)
+    found = chk.check_release(r, "engine")
+    assert {x.check for x in found} == {"1"}
+    assert [x for x in found if x.table == "stays" and "cannot be read" in x.message]
+
+
+def test_unreadable_release_folder_is_check_1_not_an_exception(tmp_path, restore_modes):
+    r = build_example(tmp_path)
+    os.chmod(r, 0)
+    restore_modes.append(r)
+    found = chk.check_release(r, "engine")
+    assert found and {x.check for x in found} == {"1"}
+
+
+@pytest.mark.parametrize("table", ["trips", "legs"])
+def test_missing_trips_or_legs_file_is_check_1(tmp_path, table):
+    r = build_example(tmp_path)
+    (r / table / "13" / f"{table}_13101.csv").unlink()
+    ex.write_manifest(r)
+    assert check_1(r, table=table, city="13101")
+
+
+def test_routed_release_without_its_offers_file_is_check_1(tmp_path):
+    r = build_example(tmp_path)
+    make_routed(r)
+    assert chk.check_release(r, "engine") == []
+    (r / "offers" / "13" / "offers_13101.csv").unlink()
+    ex.write_manifest(r)
+    assert check_1(r, table="offers", city="13101")

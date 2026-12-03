@@ -13,9 +13,9 @@ USE
 
 CHECKS WRITTEN SO FAR
   1  Shape. run_facts.json names the layout; schema.json and codes.json equal the bundled ones; each
-     table folder holds only <table>/<pref>/<table>_<city>.csv; households, persons, days and stays exist
-     for every city (trips and legs may hold a header alone); offers exists exactly when trip_step is
-     "routed"; each file is UTF-8 with LF line ends and no byte-order mark, has the schema's header, and
+     table folder holds only <table>/<pref>/<table>_<city>.csv; households, persons, days, stays, trips
+     and legs exist for every city (trips and legs may hold a header alone); offers exists, for every
+     city, exactly when trip_step is "routed"; a file that cannot be read is a finding; each file is UTF-8 with LF line ends and no byte-order mark, has the schema's header, and
      every cell parses by its column's type; codes are in codes.json; person_id is in 1 .. 2^53 - 1;
      gcode is the file's city; age_class is the class of the age; rows are sorted by key, keys unique;
      MANIFEST.sha256 lists every other file with its true hash.
@@ -24,7 +24,8 @@ CHECKS WRITTEN SO FAR
   3  Every person has stays numbered 1..n; the first is home (purpose 1) at the household's home point.
 
   A city whose files are missing or cannot be read gets one check-1 finding saying that the later checks
-  were skipped for it. Cities are read one at a time.
+  were skipped for it. Cities are read one at a time. A bad release never raises: a file or folder the
+  checker cannot read (OSError) or JSON nested too deep to parse (RecursionError) is a check-1 finding.
 
 Pure stdlib.
 """
@@ -32,6 +33,7 @@ from __future__ import annotations  # "Path | None" on the Python 3.9 some machi
 
 import hashlib
 import json
+import os
 import re
 from collections import Counter, defaultdict, namedtuple
 from dataclasses import dataclass
@@ -42,7 +44,7 @@ from tables_schema import LAYOUT, TABLES, load_codes, load_schema, parse_cell
 MANIFEST = "MANIFEST.sha256"
 RUN_FACTS = "run_facts.json"
 BUNDLED_COPIES = ("schema.json", "codes.json")
-REQUIRED_TABLES = ("households", "persons", "days", "stays")
+REQUIRED_TABLES = ("households", "persons", "days", "stays", "trips", "legs")  # spec 4.1; trips, legs may be header-only
 TRIP_STEPS_WITHOUT_OFFERS = ("plain", "converted")
 TRIP_STEP_WITH_OFFERS = "routed"
 PERSON_ID_LIMIT = 2 ** 53  # person_id must stay below it: tools that read numbers as decimals lose whole numbers above
@@ -89,18 +91,31 @@ def check_release(release_dir: Path, profile: str, same_people_as: Path | None =
         raise NotImplementedError("check 8 (same_people_as) is not written yet")
     schema, codes = load_schema(profile), load_codes()
     findings = []
-    facts = _check_run_facts(release_dir, findings)
-    _check_bundled_copies(release_dir, {"schema.json": schema, "codes.json": codes}, findings)
-    files = _check_table_folders(release_dir, findings)
-    _check_tables_present(files, facts, findings)
-    _check_manifest(release_dir, findings)
-    for city in sorted(set().union(*files.values())):
-        data = _read_city(city, files, schema["tables"], codes, findings)
-        if data is None:
-            continue
-        _check_ids_join(city, data, findings)
-        _check_first_stay(city, data, findings)
+    try:
+        facts = _check_run_facts(release_dir, findings)
+        _check_bundled_copies(release_dir, {"schema.json": schema, "codes.json": codes}, findings)
+        files = _check_table_folders(release_dir, findings)
+        required = _required_tables(facts)
+        _check_tables_present(files, facts, required, findings)
+        _check_manifest(release_dir, findings)
+        for city in sorted(set().union(*files.values())):
+            data = _read_city(city, files, required, schema["tables"], codes, findings)
+            if data is None:
+                continue
+            _check_ids_join(city, data, findings)
+            _check_first_stay(city, data, findings)
+    except OSError as exc:
+        # The targeted handlers below cover the reads of files and folders; this catches what is left
+        # (a stat refused on an unreadable release folder, say), so a bad release still never raises.
+        findings.append(Finding("1", "", "", "", f"the release cannot be read: {exc}; later checks skipped"))
     return findings
+
+
+def _required_tables(facts) -> tuple:
+    """The tables every city must have a file of: offers too when trip_step is routed."""
+    if isinstance(facts, dict) and facts.get("trip_step") == TRIP_STEP_WITH_OFFERS:
+        return REQUIRED_TABLES + ("offers",)
+    return REQUIRED_TABLES
 
 
 # ---- check 1: the release as a whole ------------------------------------------------------------------
@@ -116,7 +131,10 @@ def _check_run_facts(release_dir: Path, findings: list):
         return None
     try:
         facts = json.loads(path.read_bytes().decode("utf-8"))
-    except (UnicodeDecodeError, ValueError) as exc:
+    except OSError as exc:
+        bad(f"run_facts.json cannot be read: {exc}")
+        return None
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
         bad(f"run_facts.json is not JSON: {exc}")
         return None
     if not isinstance(facts, dict):
@@ -136,7 +154,10 @@ def _check_bundled_copies(release_dir: Path, bundled: dict, findings: list) -> N
             continue
         try:
             copy = json.loads(path.read_bytes().decode("utf-8"))
-        except (UnicodeDecodeError, ValueError) as exc:
+        except OSError as exc:
+            findings.append(Finding("1", "", "", name, f"{name} cannot be read: {exc}"))
+            continue
+        except (UnicodeDecodeError, ValueError, RecursionError) as exc:
             findings.append(Finding("1", "", "", name, f"{name} is not JSON: {exc}"))
             continue
         if copy != reference:
@@ -158,12 +179,22 @@ def _check_table_folders(release_dir: Path, findings: list) -> dict:
             continue
         name = re.compile(rf"{table}_([0-9]{{5}})\.csv")
         found = {}
-        for pref_dir in sorted(folder.iterdir()):
+        try:
+            pref_dirs = sorted(folder.iterdir())
+        except OSError as exc:
+            findings.append(Finding("1", table, "", table, f"the {table} folder cannot be read: {exc}"))
+            continue
+        for pref_dir in pref_dirs:
             rel = pref_dir.relative_to(release_dir).as_posix()
             if not (pref_dir.is_dir() and _PREF.fullmatch(pref_dir.name)):
                 findings.append(Finding("1", table, "", rel, "not a two-digit prefecture folder"))
                 continue
-            for path in sorted(pref_dir.iterdir()):
+            try:
+                paths = sorted(pref_dir.iterdir())
+            except OSError as exc:
+                findings.append(Finding("1", table, "", rel, f"folder cannot be read: {exc}"))
+                continue
+            for path in paths:
                 match = name.fullmatch(path.name)
                 if not (path.is_file() and match and match.group(1)[:2] == pref_dir.name):
                     findings.append(Finding("1", table, "", path.relative_to(release_dir).as_posix(),
@@ -174,17 +205,19 @@ def _check_table_folders(release_dir: Path, findings: list) -> dict:
     return files
 
 
-def _check_tables_present(files: dict, facts, findings: list) -> None:
-    """households, persons, days and stays exist for every city; offers exactly when trip_step is routed."""
+def _check_tables_present(files: dict, facts, required: tuple, findings: list) -> None:
+    """Every required table (see _required_tables) has a file for every city; offers is absent unless
+    trip_step is routed."""
     cities = set().union(*files.values())
     if not cities:
         findings.append(Finding("1", "", "", "", "the release holds no table file"))
-    for table in REQUIRED_TABLES:
+    for table in required:
+        why = f", but trip_step is {TRIP_STEP_WITH_OFFERS!r}" if table == "offers" else ""
         if table not in files:
-            findings.append(Finding("1", table, "", table, f"the {table} folder is missing"))
+            findings.append(Finding("1", table, "", table, f"the {table} folder is missing{why}"))
             continue
         for city in sorted(cities - files[table].keys()):
-            findings.append(Finding("1", table, city, "", f"{table}_{city}.csv is missing"))
+            findings.append(Finding("1", table, city, "", f"{table}_{city}.csv is missing{why}"))
     if facts is None:
         return  # run_facts.json is unreadable, already a finding: the offers rule cannot be applied
     trip_step = facts.get("trip_step")
@@ -193,11 +226,7 @@ def _check_tables_present(files: dict, facts, findings: list) -> None:
             findings.append(Finding("1", "offers", "", "offers",
                                     f"an offers folder is present, but trip_step is {trip_step!r}; "
                                     f"offers come with the {TRIP_STEP_WITH_OFFERS!r} step only"))
-    elif trip_step == TRIP_STEP_WITH_OFFERS:
-        if "offers" not in files:
-            findings.append(Finding("1", "offers", "", "offers",
-                                    f"the offers folder is missing, but trip_step is {trip_step!r}"))
-    else:
+    elif trip_step != TRIP_STEP_WITH_OFFERS:
         findings.append(Finding("1", "", "", RUN_FACTS,
                                 f"trip_step is {trip_step!r}; expected one of "
                                 f"{TRIP_STEPS_WITHOUT_OFFERS + (TRIP_STEP_WITH_OFFERS,)}"))
@@ -222,6 +251,9 @@ def _check_manifest(release_dir: Path, findings: list) -> None:
         return
     try:
         text = path.read_bytes().decode("utf-8")
+    except OSError as exc:
+        bad(MANIFEST, f"MANIFEST.sha256 cannot be read: {exc}")
+        return
     except UnicodeDecodeError as exc:
         bad(MANIFEST, f"MANIFEST.sha256 is not UTF-8: {exc}")
         return
@@ -239,28 +271,41 @@ def _check_manifest(release_dir: Path, findings: list) -> None:
             bad(rel, "listed twice in MANIFEST.sha256")
             continue
         listed[rel] = digest
-    actual = {p.relative_to(release_dir).as_posix(): p for p in release_dir.rglob("*") if p.is_file()}
-    del actual[MANIFEST]
+    actual = {}
+    def unreadable(exc):  # os.walk would otherwise pass over a folder it cannot list without a word
+        bad(Path(exc.filename or release_dir).relative_to(release_dir).as_posix(), f"folder cannot be read: {exc}")
+
+    for folder, _, names in os.walk(release_dir, onerror=unreadable):
+        for name in names:
+            p = Path(folder) / name
+            if p.is_file():
+                actual[p.relative_to(release_dir).as_posix()] = p
+    actual.pop(MANIFEST, None)
     for rel in sorted(listed.keys() - actual.keys()):
         bad(rel, "MANIFEST.sha256 lists itself" if rel == MANIFEST
             else "listed in MANIFEST.sha256 but not a file of the release")
     for rel in sorted(actual.keys() - listed.keys()):
         bad(rel, "not listed in MANIFEST.sha256")
     for rel in sorted(actual.keys() & listed.keys()):
-        if _sha256(actual[rel]) != listed[rel]:
+        try:
+            digest = _sha256(actual[rel])
+        except OSError as exc:
+            bad(rel, f"cannot be read to check its sha256: {exc}")
+            continue
+        if digest != listed[rel]:
             bad(rel, "sha256 differs from the one MANIFEST.sha256 lists")
 
 
 # ---- check 1: the files of one city -------------------------------------------------------------------
 
-def _read_city(city: str, files: dict, tables: dict, codes: dict, findings: list):
+def _read_city(city: str, files: dict, required: tuple, tables: dict, codes: dict, findings: list):
     """Read and check (check 1) every table file of one city; return {table: rows}, or None when a
     required file is missing or a file cannot be read, in which case the later checks skip the city."""
     data, readable = {}, True
     for table in TABLES:
         path = files.get(table, {}).get(city)
         if path is None:
-            readable = readable and table not in REQUIRED_TABLES
+            readable = readable and table not in required
             data[table] = []
             continue
         rows = _read_table(path, table, city, tables[table], codes, findings)
@@ -279,7 +324,11 @@ def _read_table(path: Path, table: str, city: str, spec: dict, codes: dict, find
     def bad(key, message):
         findings.append(Finding("1", table, city, key, message))
 
-    raw = path.read_bytes()
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        bad("", f"file cannot be read: {exc}")
+        return None
     readable = True
     if raw.startswith(_BOM):
         bad("", "byte-order mark at the start of the file; write UTF-8 without one")

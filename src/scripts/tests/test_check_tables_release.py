@@ -504,3 +504,12 @@ def test_other_check_4_rules(tmp_path, rule):
     r = build_example(tmp_path)
     edit(r)
     assert [f for f in chk.check_release(r, "engine") if f.check == "4" and says in f.message]
+
+
+# Added beyond the brief: a bad release never raises, even where straight_m cannot be computed.
+def test_straight_m_of_points_out_of_range_is_check_4_not_an_exception(tmp_path):
+    r = build_example(tmp_path)
+    mutate(r, "stays", CITY, where(B, {"lat": "1e308"}, seq=1))
+    mutate(r, "stays", CITY, where(B, {"lat": "1e308"}, seq=2))  # the latitudes' sum overflows
+    found = chk.check_release(r, "engine")
+    assert [f for f in found if f.check == "4" and f.key == f"{B}/1" and "cannot be computed" in f.message]

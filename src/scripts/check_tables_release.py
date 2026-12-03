@@ -734,10 +734,16 @@ def _check_distances(trip, stay_at: dict, bad) -> None:
     key = _key_text(trip)
     start, end = stay_at.get(trip.from_seq), stay_at.get(trip.to_seq)
     if start is not None and end is not None:
-        expected = tables_distance.straight_m(start.lon, start.lat, end.lon, end.lat)
-        if abs(trip.straight_m - expected) > STRAIGHT_M_TOLERANCE_M:
-            bad("trips", key, f"straight_m {trip.straight_m} is not {expected:.1f} (within "
-                              f"{STRAIGHT_M_TOLERANCE_M} m), the distance between stays {start.seq} and {end.seq}")
+        try:
+            expected = tables_distance.straight_m(start.lon, start.lat, end.lon, end.lat)
+        except (ValueError, OverflowError) as exc:  # points far outside lon/lat range; never raise
+            bad("trips", key, f"straight_m cannot be computed between stays {start.seq} and {end.seq} "
+                              f"(({start.lon}, {start.lat}) and ({end.lon}, {end.lat})): {exc}")
+        else:
+            if not abs(trip.straight_m - expected) <= STRAIGHT_M_TOLERANCE_M:  # "not <=": an inf or nan fails too
+                bad("trips", key, f"straight_m {trip.straight_m} is not {expected:.1f} (within "
+                                  f"{STRAIGHT_M_TOLERANCE_M} m), the distance between stays {start.seq} and "
+                                  f"{end.seq}")
     if trip.route_m is not None:
         if trip.mode in TRANSIT_MODES:
             bad("trips", key, f"route_m {trip.route_m} on a trip of mode {trip.mode}; a rail or bus trip "

@@ -1065,7 +1065,7 @@ def _check_transit_trips(city: str, data: dict, facts, findings: list) -> None:
         return
     reasons = facts.get("zero_transit_reasons")
     reason = reasons.get(city) if isinstance(reasons, dict) else None
-    if not (isinstance(reason, str) and reason.strip()):
+    if not (isinstance(reason, str) and reason != ""):
         findings.append(Finding("6", "trips", city, "", f"{len(data['trips'])} trips, none of mode "
                                                         f"{', '.join(map(str, TRANSIT_MODES))}, and "
                                                         f"zero_transit_reasons names no reason for the city"))
@@ -1087,11 +1087,14 @@ def _population_groups(facts, findings: list):
     groups = {}
     for number, entry in enumerate(population):
         key = f"{RUN_FACTS} population[{number}]"
+        # population and kept below 2^53, as person_id: a JSON number above it is not read exactly by every
+        # tool, and population / kept stays a float the weight rule can compare.
         if not (isinstance(entry, dict) and isinstance(entry.get("gcode"), str) and _is_count(entry.get("labor"))
-                and _is_count(entry.get("population")) and _is_count(entry.get("kept"))
+                and all(_is_count(entry.get(name)) and 0 <= entry[name] < PERSON_ID_LIMIT
+                        for name in ("population", "kept"))
                 and isinstance(entry.get("simulated"), bool)):
-            bad(key, f"{entry!r} is not a group: expected gcode (text), labor, population and kept (whole "
-                     f"numbers) and simulated (true or false)")
+            bad(key, f"{entry!r} is not a group: expected gcode (text), labor (a whole number), population and "
+                     f"kept (whole numbers in 0 .. 2^53 - 1) and simulated (true or false)")
             continue
         group = (entry["gcode"], entry["labor"])
         if group in groups:

@@ -852,3 +852,49 @@ def test_same_people_says_so_when_the_fraction_differs(tmp_path):
     edit_facts(r2, lambda facts: facts.update(sampling_fraction=0.25))
     found = chk.check_release(r1, "engine", same_people_as=r2)
     assert len(found) == 1 and found[0].check == "8" and "does not apply" in found[0].message
+
+
+# Added beyond the brief: the finding paths of checks 5 to 8 for a malformed run_facts.json or an
+# unreadable earlier release, each a finding of its check and never an exception.
+def _first_group(change):
+    return lambda facts: facts["population"][0].update(change)
+
+
+MALFORMED_FACTS = {
+    "a setting that is not a number": ("5", lambda facts: facts["settings"].update(max_walk_m="far"),
+                                       "settings.max_walk_m is 'far'; expected a number"),
+    "counts not an object": ("6", lambda facts: facts.update(counts=[1]), "both must be JSON objects"),
+    "failures not an object": ("6", lambda facts: facts.update(counts={CITY: 3}),
+                               f"counts.{CITY}.failures is None"),
+    "a limit that is not a whole number": (
+        "6", lambda facts: facts.update(counts={CITY: {"failures": {"x": 1}}}, limits={"x": "2"}),
+        "is not a whole number"),
+    "population not a list": ("7", lambda facts: facts.update(population=5), "population is 5"),
+    "a population entry that is not a group": ("7", lambda facts: facts["population"].append({"gcode": 13101}),
+                                               "is not a group"),
+    "a population too large to divide": ("7", _first_group({"population": 10 ** 400}), "is not a group"),
+    "a group listed twice": ("7", lambda facts: facts["population"].append(dict(facts["population"][0])),
+                             "is listed twice"),
+    "a simulated group of a city with no file": (
+        "7", lambda facts: facts["population"].append(
+            {"gcode": "13102", "labor": 21, "population": 3, "kept": 1, "simulated": True}),
+        "has no file of city 13102"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(MALFORMED_FACTS))
+def test_malformed_run_facts_is_a_finding_of_its_check(tmp_path, case):
+    check, edit, says = MALFORMED_FACTS[case]
+    r = build_example(tmp_path)
+    edit_facts(r, edit)
+    assert [f for f in chk.check_release(r, "engine") if f.check == check and says in f.message]
+
+
+@pytest.mark.parametrize("damage", ["no folder", "no run_facts.json", "no manifest"])
+def test_unreadable_earlier_release_is_check_8_not_an_exception(tmp_path, damage):
+    r1 = build_example(tmp_path / "a")
+    r2 = tmp_path / "missing" if damage == "no folder" else build_example(tmp_path / "b")
+    if damage != "no folder":
+        (r2 / ("run_facts.json" if damage == "no run_facts.json" else "MANIFEST.sha256")).unlink()
+    found = chk.check_release(r1, "engine", same_people_as=r2)
+    assert len(found) == 1 and found[0].check == "8" and "cannot" in found[0].message

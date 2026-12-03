@@ -523,10 +523,12 @@ import tables_schema
 
 
 def as_converted(r):
-    """Make the engine example look converted only as far as check 4 needs: the converted schema.json and
-    trip_step "converted". Task 7 writes a true converted example."""
+    """Make the engine example look converted only as far as check 4 needs: the converted schema.json,
+    trip_step "converted" and converted_from (as Task 7's brief writes it). Task 7 writes a true converted
+    example."""
     shutil.copyfile(tables_schema._DIR / "schema.converted.json", r / "schema.json")
-    edit_facts(r, lambda facts: facts.update(trip_step="converted"))
+    edit_facts(r, lambda facts: facts.update(trip_step="converted",
+                                             converted_from={"era": "example", "adapter_sha256": "0" * 64}))
 
 
 def test_converted_profile_runs_only_the_spec_7_3_part_of_check_4_and_never_raises(tmp_path):
@@ -539,7 +541,8 @@ def test_converted_profile_runs_only_the_spec_7_3_part_of_check_4_and_never_rais
     edit_facts(r, lambda facts: facts["settings"].pop("max_time_s"))
     found = chk.check_release(r, "converted")
     # Of the spec 7.3 subset, only "each trip has one leg" breaks: person B's trips have three legs each.
-    assert sorted({(f.check, f.key) for f in found}) == [("4", f"{B}/1"), ("4", f"{B}/2")]
+    # Only check 4 is asserted, so later checks may add their own findings without editing this test.
+    assert sorted({f.key for f in found if f.check == "4"}) == [f"{B}/1", f"{B}/2"]
 
 
 def test_converted_profile_keeps_the_trip_join_rules(tmp_path):
@@ -548,6 +551,15 @@ def test_converted_profile_keeps_the_trip_join_rules(tmp_path):
     mutate(r, "trips", CITY, where(D, {"from_seq": "1", "to_seq": "2"}, seq=2))
     found = chk.check_release(r, "converted")
     assert [f for f in found if f.check == "4" and "2 trips have from_seq 1" in f.message]
+
+
+def test_converted_profile_keeps_the_straight_m_rule(tmp_path):
+    r = build_example(tmp_path)
+    as_converted(r)
+    mutate(r, "trips", CITY, lambda rows: [dict(x, straight_m=f"{float(x['straight_m']) + 5:.1f}")
+                                           if (x["person_id"], x["seq"]) == (str(C), "1") else x for x in rows])
+    found = chk.check_release(r, "converted")
+    assert [f for f in found if (f.check, f.key) == ("4", f"{C}/1") and "within 1.0 m" in f.message]
 
 
 def renumber_b_trips_against_day_order(rows, column, *sort_by):

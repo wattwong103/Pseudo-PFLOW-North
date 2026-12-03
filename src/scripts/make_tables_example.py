@@ -4,7 +4,9 @@ make_tables_example.py -- write a small hand-made "ppflow_tables_v1" release, fo
 
 USAGE
   python3 src/scripts/make_tables_example.py <dest>
-  writes <dest>/v3.3-plain-20270101-example-s50/ and refuses a folder that already exists.
+  writes both examples, <dest>/v3.3-plain-20270101-example-s50/ and <dest>/v3joras-example-converted-s100/,
+  and prints their paths, one per line. If either folder already exists it writes neither, says so on
+  stderr and exits 1; otherwise it exits 0.
 
 WHAT IT HOLDS
   One city, 13101, and five persons written out by hand (nothing is drawn at random), each showing one
@@ -367,15 +369,24 @@ def write_converted_example(dest: Path) -> Path:
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description="Write the hand-made ppflow_tables_v1 example release(s).")
-    parser.add_argument("dest", type=Path, help="folder to write the example release into")
+    """Write both examples into dest and print their paths; exit 1, writing neither, if either exists."""
+    parser = argparse.ArgumentParser(description="Write the hand-made ppflow_tables_v1 example releases: the "
+                                                 "plain-step one and the converted one.")
+    parser.add_argument("dest", type=Path, help="folder to write the two example releases into")
     args = parser.parse_args(argv)
+    # Both folders are looked at before either is written, so a refusal leaves nothing half done.
+    existing = [args.dest / name for name in (EXAMPLE_NAME, CONVERTED_NAME) if (args.dest / name).exists()]
+    for path in existing:
+        print(f"error: {path} already exists; the example is never overwritten", file=sys.stderr)
+    if existing:
+        return 1
     try:
-        path = write_example(args.dest)
-    except FileExistsError as exc:
+        paths = [write_example(args.dest), write_converted_example(args.dest)]
+    except FileExistsError as exc:  # made by someone else between the look and the write
         print(f"error: {exc}", file=sys.stderr)
         return 1
-    print(path)
+    for path in paths:
+        print(path)
     return 0
 
 

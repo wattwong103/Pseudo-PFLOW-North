@@ -48,3 +48,26 @@ def test_two_builds_have_the_same_manifest(tmp_path):
 def test_files_use_lf_and_no_bom(tmp_path):
     data = (build_example(tmp_path) / "persons" / "13" / "persons_13101.csv").read_bytes()
     assert b"\r" not in data and not data.startswith(b"\xef\xbb\xbf")
+
+
+# ---- final review, Important 1: the command line writes both examples ----------------------------------------
+
+def test_main_writes_both_examples_and_prints_both_paths(tmp_path, capsys):
+    assert ex.main([str(tmp_path)]) == 0
+    plain, converted = tmp_path / ex.EXAMPLE_NAME, tmp_path / ex.CONVERTED_NAME
+    assert (plain / "MANIFEST.sha256").is_file() and (converted / "MANIFEST.sha256").is_file()
+    assert capsys.readouterr().out.splitlines() == [str(plain), str(converted)]
+
+
+def test_main_refuses_when_either_example_exists_and_writes_neither(tmp_path, capsys):
+    for name, other in ((ex.EXAMPLE_NAME, ex.CONVERTED_NAME), (ex.CONVERTED_NAME, ex.EXAMPLE_NAME)):
+        dest = tmp_path / name
+        (dest / name).mkdir(parents=True)
+        assert ex.main([str(dest)]) == 1
+        captured = capsys.readouterr()
+        assert captured.out == "" and "error:" in captured.err and name in captured.err
+        assert not (dest / other).exists() and list((dest / name).iterdir()) == []
+    assert ex.main([str(tmp_path / "again")]) == 0
+    capsys.readouterr()
+    assert ex.main([str(tmp_path / "again")]) == 1
+    assert "error:" in capsys.readouterr().err

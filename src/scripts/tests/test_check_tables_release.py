@@ -605,3 +605,250 @@ def test_only_the_last_trip_may_pass_midnight_says_so(tmp_path):
     found = chk.check_release(r, "engine")
     assert [f for f in found if (f.check, f.table, f.key) == ("4", "trips", f"{B}/1")
             and "arr_s 90000 is after 86400; only the last trip" in f.message]
+
+
+# ---- checks 5 to 8 -----------------------------------------------------------------------------------------
+
+def household(hid, **change):
+    """An edit for mutate on households: apply change to household hid."""
+    return lambda rows: [dict(x, **change) if x["household_id"] == hid else x for x in rows]
+
+
+def set_settings(**values):
+    return lambda r: edit_facts(r, lambda facts: facts["settings"].update(values))
+
+
+def give_b_a_car(r):
+    """Person B gets car_access 1, and household 13101_2 one car member, so that B may drive."""
+    mutate(r, "persons", CITY, only(B, car_access="1"))
+    mutate(r, "households", CITY, household("13101_2", car_members="1"))
+
+
+def b_leg(r, trip_seq, leg_seq, **change):
+    mutate(r, "legs", CITY, where(B, change, trip_seq=trip_seq, leg_seq=leg_seq))
+
+
+def test_mode_zero_is_refused_as_an_unknown_code(tmp_path):
+    r = build_example(tmp_path)
+    mutate(r, "trips", CITY, where(B, {"mode": "0"}, seq=1))
+    assert "1" in checks(r)
+
+
+def test_mode_six_is_check_5_in_an_engine_release(tmp_path):
+    r = build_example(tmp_path)
+    mutate(r, "trips", CITY, where(B, {"mode": "6"}, seq=1))
+    assert "5" in checks(r)
+
+
+def test_car_role_must_be_filled_exactly_for_car(tmp_path):
+    r = build_example(tmp_path / "a")
+    mutate(r, "trips", CITY, where(B, {"car_role": "driver"}, seq=1))
+    assert checks(r) == ["5"]
+    r = build_example(tmp_path / "b")
+    mutate(r, "trips", CITY, where(C, {"car_role": ""}, seq=1))
+    assert checks(r) == ["5"]
+
+
+def test_driver_without_car_access_is_check_5(tmp_path):
+    r = build_example(tmp_path)
+    mutate(r, "persons", CITY, only(C, car_access="0"))
+    assert checks(r) == ["5"]
+
+
+def test_driver_under_18_is_check_5(tmp_path):
+    r = build_example(tmp_path)
+    mutate(r, "persons", CITY, only(C, age="17", age_class="15"))
+    assert checks(r) == ["5"]
+
+
+def test_passenger_needs_another_member_with_a_car(tmp_path):
+    r = build_example(tmp_path)
+    mutate(r, "households", CITY, household("13101_5", car_members="0"))
+    assert checks(r) == ["5"]
+
+
+def test_cycling_under_the_cycling_age_is_check_5(tmp_path):
+    r = build_example(tmp_path)
+    set_settings(cycling_age=21)(r)  # person D is 20
+    assert checks(r) == ["5"]
+
+
+def test_walk_over_the_cap_is_check_5(tmp_path):
+    r = build_example(tmp_path)
+    set_settings(max_walk_m=10.0)(r)
+    assert checks(r) == ["5"]
+
+
+def test_fallback_trip_is_exempt_from_the_walking_cap(tmp_path):
+    r = build_example(tmp_path)
+    set_settings(max_walk_m=10.0)(r)
+    mutate(r, "trips", CITY, where(E, {"fallback": "1"}, seq=1))
+    assert checks(r) == []
+
+
+def test_own_vehicle_is_used_on_the_whole_round(tmp_path):
+    r = build_example(tmp_path)
+    mutate(r, "trips", CITY, where(D, {"mode": "1"}, seq=2))
+    mutate(r, "legs", CITY, where(D, {"mode": "1"}, trip_seq=2))
+    assert checks(r) == ["5"]
+
+
+def test_own_vehicle_at_the_far_station_is_check_5(tmp_path):
+    r = build_example(tmp_path)
+    b_leg(r, 1, 3, mode="2")
+    assert checks(r) == ["5"]
+
+
+def test_bicycle_ridden_to_the_station_is_ridden_home_from_it(tmp_path):
+    r = build_example(tmp_path)
+    b_leg(r, 1, 1, mode="2")
+    assert checks(r) == ["5"]
+    b_leg(r, 2, 3, mode="2")
+    assert checks(r) == []
+
+
+def test_bicycle_from_the_station_needs_one_ridden_to_it(tmp_path):
+    r = build_example(tmp_path)
+    b_leg(r, 2, 3, mode="2")
+    assert checks(r) == ["5"]
+
+
+def test_leg_car_role_must_be_filled_exactly_for_car_legs(tmp_path):
+    r = build_example(tmp_path / "a")
+    mutate(r, "legs", CITY, where(C, {"car_role": ""}, trip_seq=1))
+    assert checks(r) == ["5"]
+    r = build_example(tmp_path / "b")
+    b_leg(r, 1, 1, car_role="driver")  # its mode stays 1
+    assert checks(r) == ["5"]
+
+
+def test_the_leg_of_a_car_trip_carries_the_trips_role(tmp_path):
+    r = build_example(tmp_path)
+    mutate(r, "legs", CITY, where(C, {"car_role": "passenger"}, trip_seq=1))
+    assert checks(r) == ["5"]
+
+
+def test_driver_leg_to_the_station_needs_car_access(tmp_path):
+    r = build_example(tmp_path)
+    b_leg(r, 1, 1, mode="3", car_role="driver")
+    b_leg(r, 2, 3, mode="3", car_role="driver")
+    assert checks(r) == ["5"]
+    give_b_a_car(r)
+    assert checks(r) == []
+
+
+def test_car_driven_to_the_station_is_driven_home_from_it(tmp_path):
+    r = build_example(tmp_path)
+    give_b_a_car(r)
+    b_leg(r, 1, 1, mode="3", car_role="driver")
+    assert checks(r) == ["5"]
+
+
+def test_passenger_leg_to_the_station_needs_another_members_car(tmp_path):
+    r = build_example(tmp_path)
+    b_leg(r, 1, 1, mode="3", car_role="passenger")
+    assert checks(r) == ["5"]
+
+
+def test_motorbike_legs_need_only_the_motorbike_age(tmp_path):
+    r = build_example(tmp_path)
+    b_leg(r, 1, 1, mode="3", car_role="motorbike")
+    b_leg(r, 2, 3, mode="3", car_role="motorbike")
+    assert checks(r) == []
+    set_settings(motorbike_age=40)(r)
+    assert checks(r) == ["5"]
+
+
+def test_driver_leg_at_the_far_station_is_check_5(tmp_path):
+    r = build_example(tmp_path)
+    give_b_a_car(r)
+    b_leg(r, 1, 3, mode="3", car_role="driver")
+    assert checks(r) == ["5"]
+
+
+def test_passenger_leg_at_the_far_station_is_not_refused(tmp_path):
+    r = build_example(tmp_path)
+    b_leg(r, 1, 3, mode="3", car_role="passenger")
+    assert checks(r) == []
+
+
+def test_rail_before_the_first_train_is_check_5_on_the_plain_step_only(tmp_path):
+    r = build_example(tmp_path)
+    set_settings(train_service_start_s=30000)(r)  # person B departs at 27000
+    assert checks(r) == ["5"]
+    make_routed(r)
+    assert checks(r) == []
+
+
+def test_missing_limit_setting_is_check_5(tmp_path):
+    r = build_example(tmp_path)
+    edit_facts(r, lambda facts: facts["settings"].pop("max_walk_m"))
+    assert checks(r) == ["5"]
+
+
+def test_failure_count_over_its_limit_is_check_6(tmp_path):
+    r = build_example(tmp_path)
+    edit_facts(r, lambda facts: facts.update(counts={CITY: {"failures": {"no_destination": 3}}},
+                                             limits={"no_destination": 2}))
+    assert checks(r) == ["6"]
+
+
+def test_failure_reason_without_a_limit_is_check_6(tmp_path):
+    r = build_example(tmp_path)
+    edit_facts(r, lambda facts: facts.update(counts={CITY: {"failures": {"no_destination": 3}}}, limits={}))
+    assert checks(r) == ["6"]
+
+
+def test_routed_city_with_no_rail_or_bus_is_check_6_unless_a_reason_is_given(tmp_path):
+    r = build_example(tmp_path)
+    make_routed(r)
+    drop_persons(r, [B])
+    assert checks(r) == ["6"]
+    edit_facts(r, lambda facts: facts.update(zero_transit_reasons={CITY: "no rail in this test city"}))
+    assert checks(r) == []
+
+
+def test_weight_must_be_population_over_kept(tmp_path):
+    r = build_example(tmp_path)
+    mutate(r, "persons", CITY, only(A, weight="3.000000"))
+    assert checks(r) == ["7"]
+
+
+def test_kept_count_must_equal_rows(tmp_path):
+    r = build_example(tmp_path)
+
+    def one_more_kept(facts):
+        facts["population"][0]["kept"] += 1
+
+    edit_facts(r, one_more_kept)
+    assert checks(r) == ["7"]
+
+
+def test_person_of_an_unsimulated_group_is_check_7(tmp_path):
+    r = build_example(tmp_path)
+
+    def unsimulate_labor_23(facts):
+        for entry in facts["population"]:
+            if entry["labor"] == 23:
+                entry["simulated"] = False
+
+    edit_facts(r, unsimulate_labor_23)
+    assert checks(r) == ["7"]
+
+
+def test_same_people_passes_for_two_copies(tmp_path):
+    r1, r2 = build_example(tmp_path / "a"), build_example(tmp_path / "b")
+    assert checks(r1, same_people_as=r2) == []
+
+
+def test_same_people_fails_when_a_person_file_differs(tmp_path):
+    r1, r2 = build_example(tmp_path / "a"), build_example(tmp_path / "b")
+    mutate(r2, "persons", CITY, only(B, age="36"))
+    assert "8" in checks(r1, same_people_as=r2)
+
+
+def test_same_people_says_so_when_the_fraction_differs(tmp_path):
+    r1, r2 = build_example(tmp_path / "a"), build_example(tmp_path / "b")
+    edit_facts(r2, lambda facts: facts.update(sampling_fraction=0.25))
+    found = chk.check_release(r1, "engine", same_people_as=r2)
+    assert len(found) == 1 and found[0].check == "8" and "does not apply" in found[0].message

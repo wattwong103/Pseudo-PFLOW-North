@@ -11,7 +11,7 @@ USE
   The release's own schema.json and codes.json are never trusted: every rule reads the bundled copies
   (tables_schema.load_schema, load_codes), and the release's copies must equal them.
 
-CHECKS WRITTEN SO FAR
+CHECKS
   1  Shape. run_facts.json names the layout; schema.json and codes.json equal the bundled ones; each
      table folder holds only <table>/<pref>/<table>_<city>.csv; households, persons, days, stays, trips
      and legs exist for every city (trips and legs may hold a header alone); offers exists, for every
@@ -37,6 +37,28 @@ CHECKS WRITTEN SO FAR
      Profile converted runs only the part of spec 7.3: at most one trip leaves a stay; from_seq and to_seq
      name stays k and k + 1; n_legs 1 and one legs row per trip; straight_m within 1 m; fallback 0/1. It
      reads no settings.max_time_s.
+  5  Modes and the hard limits of spec 6.2, read from settings (driving_age, motorbike_age, cycling_age,
+     max_walk_m; train_service_start_s on the plain step), a missing one being a finding. Trip and leg
+     modes are in 1, 2, 3, 4, 5, 7; car_role is filled exactly on car, and a car trip's leg carries the
+     trip's. On a trip that is not a fallback, and on its legs: driver needs car_access 1 and the driving
+     age; passenger needs another member of the household with a car; motorbike the motorbike age; bicycle
+     the cycling age; a walk trip's straight_m is at most max_walk_m; a plain-step rail trip departs no
+     earlier than the first train. A round (trips from one home stay to the next; fallback trips left out)
+     that uses an own vehicle (bicycle, car as driver, motorbike) as main mode uses it on every trip. On a
+     rail or bus trip, an own vehicle is used on the home side only (the legs before the first leg of the
+     trip's mode when it leaves home, after the last when it reaches home); a ride as passenger at the far
+     end is allowed and outside the household limit; the own vehicles taken to the home station on a
+     round's first trip are those brought back from it on its last, when the round ends at home.
+  6  Each failure count of counts is at most its limit in limits (a reason with no limit is a finding); in
+     a routed release, a city with trips has some by rail, bus or community bus, or a reason in
+     zero_transit_reasons.
+  7  Weights: for every simulated group of population with a population, at least one person kept, kept
+     equal to the group's persons rows, and every weight population / kept within one part in a million;
+     a person of a group missing from population or not simulated is a finding.
+  8  Only when same_people_as is given: the two releases have one population_seed and sampling_fraction
+     (else one finding saying the check does not apply), and the households/ and persons/ lines of their
+     manifests (path and sha256) are equal.
+  Checks 5 to 8 run under the engine profile only, for now.
 
   A city whose files are missing or cannot be read gets one check-1 finding saying that the later checks
   were skipped for it. Cities are read one at a time. A bad release never raises: a file or folder the
@@ -48,6 +70,7 @@ from __future__ import annotations  # "Path | None" on the Python 3.9 some machi
 
 import hashlib
 import json
+import math
 import os
 import re
 from collections import Counter, defaultdict, namedtuple
@@ -74,6 +97,14 @@ ANCHOR_PLACE_KINDS = ("work", "school")  # at the person's anchor, whose anchor_
 STRAIGHT_M_TOLERANCE_M = 1.0
 ENGINE = "engine"  # the profile whose release the engine wrote; "converted" runs only the spec 7.3 part of check 4
 FLAGS = (0, 1)  # the values of place_fallback, fallback and chosen (spec 4.2)
+MAIN_MODES = (1, 2, 3, 4, 5, 7)  # of trips and legs in an engine release; never 0 or 6 (mix)
+WALK, BICYCLE, CAR, TRAIN = 1, 2, 3, 4
+# The settings check 5 reads (spec 6.2): name -> whole number (True) or any number (False).
+LIMIT_SETTINGS = {"driving_age": True, "motorbike_age": True, "cycling_age": True, "max_walk_m": False}
+TRAIN_START_SETTING = "train_service_start_s"  # read on the plain step only: the routed step has timetables
+PLAIN_STEP = "plain"
+MANIFEST_PEOPLE_LINE = re.compile(r"[0-9a-f]{64}  ((?:households|persons)/.+)")  # the lines check 8 compares
+WEIGHT_TOLERANCE = 1e-6  # one part in a million (spec 4.4, check 7)
 
 # Which code table of codes.json each coded column takes its values from.
 CODED_COLUMNS = {
@@ -111,8 +142,6 @@ def check_release(release_dir: Path, profile: str, same_people_as: Path | None =
     release_dir = Path(release_dir)
     if not release_dir.is_dir():
         raise FileNotFoundError(f"{release_dir} is not a folder")
-    if same_people_as is not None:
-        raise NotImplementedError("check 8 (same_people_as) is not written yet")
     schema, codes = load_schema(profile), load_codes()
     findings = []
     try:
@@ -122,15 +151,30 @@ def check_release(release_dir: Path, profile: str, same_people_as: Path | None =
         required = _required_tables(facts)
         _check_tables_present(files, facts, required, findings)
         _check_manifest(release_dir, findings)
+        engine = profile == ENGINE
         # The converted profile applies no time rule of check 4 (spec 7.3), so it needs no max_time_s.
-        max_time_s = _int_setting(facts, "max_time_s", "4", findings) if profile == ENGINE else None
-        for city in sorted(set().union(*files.values())):
+        # Checks 5 to 8 run under the engine profile only, for now: Task 7 sets the converted part of check 5.
+        max_time_s = _setting(facts, "max_time_s", "4", findings) if engine else None
+        limits = _limit_settings(facts, findings) if engine else None
+        groups = _population_groups(facts, findings) if engine else None
+        if engine:
+            _check_failure_counts(facts, findings)
+        cities = sorted(set().union(*files.values()))
+        for city in cities:
             data = _read_city(city, files, required, schema["tables"], codes, findings)
             if data is None:
                 continue
             _check_ids_join(city, data, findings)
             _check_first_stay(city, data, findings)
             _check_days(city, data, profile, max_time_s, findings)
+            if engine:
+                _check_modes(city, data, limits, findings)
+                _check_transit_trips(city, data, facts, findings)
+                _check_weights(city, data, groups, findings)
+        if engine:
+            _check_groups_without_a_city(groups, cities, findings)
+            if same_people_as is not None:
+                _check_same_people(release_dir, facts, Path(same_people_as), findings)
     except OSError as exc:
         # The targeted handlers below cover the reads of files and folders; this catches what is left
         # (a stat refused on an unreadable release folder, say), so a bad release still never raises.
@@ -145,10 +189,10 @@ def _required_tables(facts) -> tuple:
     return REQUIRED_TABLES
 
 
-def _int_setting(facts, name: str, check: str, findings: list):
-    """settings[name] of run_facts.json, a whole number; None when it cannot be had. A missing or malformed
-    setting is a finding of the check whose rule reads it; when run_facts.json itself is unreadable, check 1
-    has already said so and no further finding is added."""
+def _setting(facts, name: str, check: str, findings: list, whole: bool = True):
+    """settings[name] of run_facts.json, a whole number (any number when whole is False); None when it cannot
+    be had. A missing or malformed setting is a finding of the check whose rule reads it; when run_facts.json
+    itself is unreadable, check 1 has already said so and no further finding is added."""
     if not isinstance(facts, dict):
         return None
     settings = facts.get("settings")
@@ -157,8 +201,11 @@ def _int_setting(facts, name: str, check: str, findings: list):
                                                           f"the rule that reads it cannot be applied"))
         return None
     value = settings[name]
-    if isinstance(value, bool) or not isinstance(value, int):
-        findings.append(Finding(check, "", "", RUN_FACTS, f"settings.{name} is {value!r}; expected a whole number"))
+    kinds = int if whole else (int, float)
+    if isinstance(value, bool) or not isinstance(value, kinds) or (isinstance(value, float)
+                                                                   and not math.isfinite(value)):
+        expected = "a whole number" if whole else "a number"
+        findings.append(Finding(check, "", "", RUN_FACTS, f"settings.{name} is {value!r}; expected {expected}"))
         return None
     return value
 
@@ -800,3 +847,358 @@ def _check_route_m(trip, bad) -> None:
                               f"uses no road route")
         elif trip.fallback == 1:
             bad("trips", key, f"route_m {trip.route_m} on a fallback trip; it uses no road route")
+
+
+# ---- check 5: modes and the hard limits of spec 6.2 ----------------------------------------------------
+
+def _limit_settings(facts, findings: list) -> dict:
+    """The settings check 5 reads, by name; a value is None where the setting is missing or malformed
+    (already a check-5 finding), and the rule that reads it is then not applied."""
+    limits = {name: _setting(facts, name, "5", findings, whole)
+              for name, whole in LIMIT_SETTINGS.items()}
+    plain = isinstance(facts, dict) and facts.get("trip_step") == PLAIN_STEP
+    limits[TRAIN_START_SETTING] = _setting(facts, TRAIN_START_SETTING, "5", findings) if plain else None
+    return limits
+
+
+def _vehicle(mode, car_role):
+    """The person's own vehicle a trip or leg uses: 'bicycle', 'driver' or 'motorbike'; None for any other
+    mode, and for a ride as passenger, which is not the person's vehicle."""
+    if mode == BICYCLE:
+        return "bicycle"
+    if mode == CAR and car_role in ("driver", "motorbike"):
+        return car_role
+    return None
+
+
+def _is_home(stay) -> bool:
+    return stay is not None and stay.place_kind == "home"
+
+
+def _home_side(trip, legs: list, stay_at: dict):
+    """The positions in legs of the home-side legs of a rail or bus trip: those before its first leg of the
+    trip's own mode when it leaves a home stay, and those after its last such leg when it reaches one. An
+    empty set for a trip of another mode; None when a rail or bus trip has no leg of its own mode (check 4
+    says so), as its sides cannot be told."""
+    if trip.mode not in TRANSIT_MODES:
+        return set()
+    own = [i for i, leg in enumerate(legs) if leg.mode == trip.mode]
+    if not own:
+        return None
+    side = set()
+    if _is_home(stay_at.get(trip.from_seq)):
+        side.update(range(own[0]))
+    if _is_home(stay_at.get(trip.to_seq)):
+        side.update(range(own[-1] + 1, len(legs)))
+    return side
+
+
+def _check_modes(city: str, data: dict, limits: dict, findings: list) -> None:
+    """Check 5 for every listed person: mode sets and car_role filling on every trip and leg; the hard
+    limits of spec 6.2 on every trip that is not a fallback (fallback = 1) and on its legs."""
+    def bad(table, key, message):
+        findings.append(Finding("5", table, city, key, message))
+
+    households = {h.household_id: h for h in data["households"]}
+    of_person = {table: defaultdict(list) for table in ("stays", "trips", "legs")}
+    for table, groups in of_person.items():
+        for row in data[table]:
+            groups[row.person_id].append(row)
+    for person in data["persons"]:
+        trips = sorted(of_person["trips"].get(person.person_id, []), key=lambda trip: trip.seq)
+        stay_at = {stay.seq: stay for stay in of_person["stays"].get(person.person_id, [])}
+        legs = defaultdict(list)
+        for leg in sorted(of_person["legs"].get(person.person_id, []), key=lambda leg: leg.leg_seq):
+            legs[leg.trip_seq].append(leg)
+        home = households.get(person.household_id)
+        for trip in trips:
+            _check_mode_sets(trip, legs.get(trip.seq, []), bad)
+            if trip.fallback != 1:
+                _check_trip_limits(trip, legs.get(trip.seq, []), stay_at, person, home, limits, bad)
+        _check_rounds(person.person_id, trips, legs, stay_at, bad)
+
+
+def _check_mode_sets(trip, legs: list, bad) -> None:
+    """Main and leg modes are in MAIN_MODES; car_role is filled exactly on car; a car trip's leg of mode car
+    carries the trip's car_role. These hold on a fallback trip too."""
+    key = _key_text(trip)
+    if trip.mode not in MAIN_MODES:
+        bad("trips", key, f"mode {trip.mode} is not a main mode of an engine release {MAIN_MODES}")
+    if (trip.car_role is not None) != (trip.mode == CAR):
+        bad("trips", key, f"car_role {trip.car_role!r} on a trip of mode {trip.mode}; car_role is filled "
+                          f"exactly when the mode is {CAR} (car)")
+    for leg in legs:
+        leg_key = _key_text(leg)
+        if leg.mode not in MAIN_MODES:
+            bad("legs", leg_key, f"mode {leg.mode} is not a mode of an engine release {MAIN_MODES}")
+        if (leg.car_role is not None) != (leg.mode == CAR):
+            bad("legs", leg_key, f"car_role {leg.car_role!r} on a leg of mode {leg.mode}; car_role is filled "
+                                 f"exactly when the mode is {CAR} (car)")
+        if trip.mode == CAR and leg.mode == CAR and leg.car_role != trip.car_role:
+            bad("legs", leg_key, f"car_role {leg.car_role!r} on the leg of a car trip whose car_role is "
+                                 f"{trip.car_role!r}; the leg carries the trip's")
+
+
+def _role_breaches(mode, car_role, person, home, limits: dict, passenger_exempt: bool = False) -> list:
+    """What breaks the limits of driver, passenger, motorbike and bicycle for one trip or leg."""
+    out = []
+    driving_age, motorbike_age, cycling_age = (limits["driving_age"], limits["motorbike_age"],
+                                               limits["cycling_age"])
+    if mode == CAR and car_role == "driver":
+        if person.car_access != 1:
+            out.append(f"car as driver, but the person's car_access is {person.car_access}")
+        if driving_age is not None and person.age < driving_age:
+            out.append(f"car as driver at age {person.age}, below settings.driving_age {driving_age}")
+    if mode == CAR and car_role == "passenger" and not passenger_exempt and home is not None:
+        others = home.car_members - person.car_access
+        if others < 1:
+            out.append(f"car as passenger, but no other member of household {home.household_id} has a car "
+                       f"(car_members {home.car_members}, the person's own car_access {person.car_access})")
+    if mode == CAR and car_role == "motorbike" and motorbike_age is not None and person.age < motorbike_age:
+        out.append(f"motorbike at age {person.age}, below settings.motorbike_age {motorbike_age}")
+    if mode == BICYCLE and cycling_age is not None and person.age < cycling_age:
+        out.append(f"bicycle at age {person.age}, below settings.cycling_age {cycling_age}")
+    return out
+
+
+def _check_trip_limits(trip, legs: list, stay_at: dict, person, home, limits: dict, bad) -> None:
+    """The hard limits on one trip that is not a fallback, and on its legs; on a rail or bus trip, no own
+    vehicle at the far end, where a ride as passenger is allowed and outside the household's limit."""
+    key = _key_text(trip)
+    for message in _role_breaches(trip.mode, trip.car_role, person, home, limits):
+        bad("trips", key, message)
+    max_walk_m = limits["max_walk_m"]
+    if trip.mode == WALK and max_walk_m is not None and not trip.straight_m <= max_walk_m:
+        bad("trips", key, f"a walk of straight_m {trip.straight_m}, over settings.max_walk_m {max_walk_m}")
+    train_start = limits[TRAIN_START_SETTING]
+    if trip.mode == TRAIN and train_start is not None and trip.dep_s < train_start:
+        bad("trips", key, f"rail departing at {trip.dep_s}, before settings.{TRAIN_START_SETTING} "
+                          f"{train_start}, on the plain step")
+    home_side = _home_side(trip, legs, stay_at)
+    for i, leg in enumerate(legs):
+        far = home_side is not None and trip.mode in TRANSIT_MODES and leg.mode != trip.mode \
+            and i not in home_side
+        for message in _role_breaches(leg.mode, leg.car_role, person, home, limits, passenger_exempt=far):
+            bad("legs", _key_text(leg), message)
+        vehicle = _vehicle(leg.mode, leg.car_role)
+        if far and vehicle is not None:
+            bad("legs", _key_text(leg), f"own vehicle ({vehicle}) at the far end of a trip of mode {trip.mode}; "
+                                        f"a person's own vehicle is on the home side only")
+
+
+def _check_rounds(person_id: int, trips: list, legs: dict, stay_at: dict, bad) -> None:
+    """A vehicle stays with its person. A round runs from a trip that leaves a home stay to the next such
+    trip; fallback trips are left out of it. A round that uses an own vehicle as main mode uses it on every
+    trip; a vehicle taken to the home station on the round's first trip comes back from it on the last."""
+    rounds = []
+    for trip in trips:  # sorted by seq
+        if not rounds or _is_home(stay_at.get(trip.from_seq)):
+            rounds.append([])
+        rounds[-1].append(trip)
+    for members in rounds:
+        kept = [trip for trip in members if trip.fallback != 1]
+        if not kept:
+            continue
+        seqs = ", ".join(str(trip.seq) for trip in kept)
+        vehicles = {_vehicle(trip.mode, trip.car_role) for trip in kept}
+        if len(vehicles) > 1 and vehicles - {None}:
+            used = sorted(vehicle for vehicle in vehicles if vehicle is not None)
+            bad("trips", str(person_id), f"the round of trips {seqs} uses {', '.join(used)} on some trips only; "
+                                         f"an own vehicle taken from home is used on every trip of the round")
+        first, last = kept[0], kept[-1]
+        if not _is_home(stay_at.get(last.to_seq)):
+            continue  # the round does not end at home: not tested
+        out_side = _home_side(first, legs.get(first.seq, []), stay_at)
+        back_side = _home_side(last, legs.get(last.seq, []), stay_at)
+        if out_side is None or back_side is None:
+            continue  # a rail or bus trip with no leg of its own mode: check 4 says so
+        out = {_vehicle(leg.mode, leg.car_role) for i, leg in enumerate(legs.get(first.seq, []))
+               if i in out_side} - {None}
+        back = {_vehicle(leg.mode, leg.car_role) for i, leg in enumerate(legs.get(last.seq, []))
+                if i in back_side} - {None}
+        if out != back:
+            bad("trips", str(person_id), f"the round of trips {seqs} takes {sorted(out) or 'no own vehicle'} to "
+                                         f"the home station and brings {sorted(back) or 'no own vehicle'} "
+                                         f"back from it; a vehicle left there is the one that brings the "
+                                         f"person home")
+
+
+# ---- check 6: failure counts and rail-and-bus trips ----------------------------------------------------
+
+def _is_count(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _check_failure_counts(facts, findings: list) -> None:
+    """Every failure count of run_facts.json's counts is at most its limit in limits; a reason with no
+    limit is a finding."""
+    def bad(city, key, message):
+        findings.append(Finding("6", "", city, key, message))
+
+    if not isinstance(facts, dict):
+        return  # run_facts.json is unreadable: already a check-1 finding
+    counts, limits = facts.get("counts"), facts.get("limits")
+    if not isinstance(counts, dict) or not isinstance(limits, dict):
+        bad("", RUN_FACTS, f"counts is {counts!r} and limits is {limits!r}; both must be JSON objects")
+        return
+    for city in sorted(counts):
+        failures = counts[city].get("failures") if isinstance(counts[city], dict) else None
+        if not isinstance(failures, dict):
+            bad(city, RUN_FACTS, f"counts.{city}.failures is {failures!r}; expected a JSON object")
+            continue
+        for reason, count in sorted(failures.items()):
+            if reason not in limits:
+                bad(city, reason, f"{count} failures of reason {reason!r}, which has no limit in limits")
+            elif not (_is_count(count) and _is_count(limits[reason])):
+                bad(city, reason, f"count {count!r} or limit {limits[reason]!r} of reason {reason!r} is not "
+                                  f"a whole number")
+            elif count > limits[reason]:
+                bad(city, reason, f"{count} failures of reason {reason!r}, over its limit {limits[reason]}")
+
+
+def _check_transit_trips(city: str, data: dict, facts, findings: list) -> None:
+    """In a routed release, a city with trips has some of rail, bus or community bus, unless
+    zero_transit_reasons names why not."""
+    if not isinstance(facts, dict) or facts.get("trip_step") != TRIP_STEP_WITH_OFFERS:
+        return
+    if not data["trips"] or any(trip.mode in TRANSIT_MODES for trip in data["trips"]):
+        return
+    reasons = facts.get("zero_transit_reasons")
+    reason = reasons.get(city) if isinstance(reasons, dict) else None
+    if not (isinstance(reason, str) and reason.strip()):
+        findings.append(Finding("6", "trips", city, "", f"{len(data['trips'])} trips, none of mode "
+                                                        f"{', '.join(map(str, TRANSIT_MODES))}, and "
+                                                        f"zero_transit_reasons names no reason for the city"))
+
+
+# ---- check 7: weights ------------------------------------------------------------------------------------
+
+def _population_groups(facts, findings: list):
+    """run_facts.json's population as {(gcode, labor): entry}; None when it cannot be had (a finding)."""
+    def bad(key, message):
+        findings.append(Finding("7", "", "", key, message))
+
+    if not isinstance(facts, dict):
+        return None  # run_facts.json is unreadable: already a check-1 finding
+    population = facts.get("population")
+    if not isinstance(population, list):
+        bad(RUN_FACTS, f"population is {population!r}; expected a list of groups")
+        return None
+    groups = {}
+    for number, entry in enumerate(population):
+        key = f"{RUN_FACTS} population[{number}]"
+        if not (isinstance(entry, dict) and isinstance(entry.get("gcode"), str) and _is_count(entry.get("labor"))
+                and _is_count(entry.get("population")) and _is_count(entry.get("kept"))
+                and isinstance(entry.get("simulated"), bool)):
+            bad(key, f"{entry!r} is not a group: expected gcode (text), labor, population and kept (whole "
+                     f"numbers) and simulated (true or false)")
+            continue
+        group = (entry["gcode"], entry["labor"])
+        if group in groups:
+            bad(key, f"group gcode {group[0]} labor {group[1]} is listed twice")
+            continue
+        groups[group] = entry
+    return groups
+
+
+def _check_weights(city: str, data: dict, groups, findings: list) -> None:
+    """For every simulated group of this city with a population: at least one person kept, as many persons
+    rows as kept, and every weight population / kept within one part in a million. A person of a group
+    missing from population or not simulated is a finding."""
+    def bad(table, key, message):
+        findings.append(Finding("7", table, city, key, message))
+
+    if groups is None:
+        return
+    rows = Counter()
+    for person in data["persons"]:
+        entry = groups.get((city, person.labor))
+        if entry is None or not entry["simulated"]:
+            why = "is not in run_facts.json's population" if entry is None else "is not simulated"
+            bad("persons", _key_text(person), f"the person's group (gcode {city}, labor {person.labor}) {why}")
+            continue
+        rows[person.labor] += 1
+        if entry["population"] > 0 and entry["kept"] >= 1:
+            expected = entry["population"] / entry["kept"]
+            if not abs(person.weight - expected) <= WEIGHT_TOLERANCE * expected:
+                bad("persons", _key_text(person), f"weight {person.weight} is not population / kept = "
+                                                  f"{entry['population']} / {entry['kept']} = {expected:.6f}")
+    for (gcode, labor), entry in sorted(groups.items()):
+        if gcode != city or not entry["simulated"] or entry["population"] <= 0:
+            continue
+        key = f"labor {labor}"
+        if entry["kept"] < 1:
+            bad("", key, f"population {entry['population']}, but kept is {entry['kept']}; a simulated group "
+                         f"keeps at least one person")
+        if entry["kept"] != rows[labor]:
+            bad("persons", key, f"kept is {entry['kept']} in run_facts.json, but persons_{city}.csv has "
+                                f"{rows[labor]} persons of the group")
+
+
+def _check_groups_without_a_city(groups, cities: list, findings: list) -> None:
+    """A simulated group with a population whose city has no table file at all keeps no one."""
+    if groups is None:
+        return
+    for (gcode, labor), entry in sorted(groups.items()):
+        if gcode not in cities and entry["simulated"] and entry["population"] > 0:
+            findings.append(Finding("7", "persons", gcode, f"labor {labor}",
+                                    f"a simulated group of population {entry['population']}, but the release "
+                                    f"has no file of city {gcode}"))
+
+
+# ---- check 8: the same people as an earlier release ------------------------------------------------------
+
+def _people_manifest(release_dir: Path):
+    """The households/ and persons/ lines of a release's MANIFEST.sha256 as {path: sha256}; or the reason
+    they cannot be read, as text. Lines of another shape are left out (check 1 reports them)."""
+    try:
+        text = (release_dir / MANIFEST).read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        return f"{release_dir / MANIFEST} cannot be read: {exc}"
+    entries = {}
+    for line in text.split("\n"):
+        match = MANIFEST_PEOPLE_LINE.fullmatch(line)
+        if match:
+            entries[match.group(1)] = line[:64]
+    return entries
+
+
+def _check_same_people(release_dir: Path, facts, other_dir: Path, findings: list) -> None:
+    """Releases of one population_seed and sampling_fraction have identical households and persons files:
+    their manifests' households/ and persons/ lines (path and sha256) are equal. This release's manifest is
+    verified by check 1; the earlier release's is taken as it stands."""
+    def bad(key, message):
+        findings.append(Finding("8", "", "", key, message))
+
+    if not isinstance(facts, dict):
+        bad(RUN_FACTS, "this release's run_facts.json cannot be read; check 8 cannot be applied")
+        return
+    try:
+        other = json.loads((other_dir / RUN_FACTS).read_bytes().decode("utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError) as exc:
+        bad(str(other_dir), f"the earlier release's run_facts.json cannot be read ({exc}); check 8 cannot be "
+                            f"applied")
+        return
+    if not isinstance(other, dict):
+        bad(str(other_dir), "the earlier release's run_facts.json is not a JSON object; check 8 cannot be applied")
+        return
+    differ = [f"{name} {facts.get(name)!r} here and {other.get(name)!r} there"
+              for name in ("population_seed", "sampling_fraction")
+              if facts.get(name) is None or facts.get(name) != other.get(name)]
+    if differ:
+        bad(RUN_FACTS, f"check 8 does not apply to this pair: it compares releases of one population_seed and "
+                       f"sampling_fraction, and these have {'; '.join(differ)}")
+        return
+    mine, theirs = _people_manifest(release_dir), _people_manifest(other_dir)
+    for entries in (mine, theirs):
+        if isinstance(entries, str):
+            bad(MANIFEST, f"{entries}; check 8 cannot be applied")
+    if isinstance(mine, str) or isinstance(theirs, str):
+        return
+    for rel in sorted(mine.keys() | theirs.keys()):
+        if rel not in theirs:
+            bad(rel, "in this release but not in the earlier one; the same people give the same files")
+        elif rel not in mine:
+            bad(rel, "in the earlier release but not in this one; the same people give the same files")
+        elif mine[rel] != theirs[rel]:
+            bad(rel, "differs from the earlier release's file (sha256); the same people give the same files")

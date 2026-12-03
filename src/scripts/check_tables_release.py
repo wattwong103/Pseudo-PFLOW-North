@@ -40,16 +40,19 @@ CHECKS
      that type. Trips: seq 1..m in day order (from_seq rises with seq); each joins stays k and k + 1; a pair at
      two points has exactly one trip, a pair at one point none and touches in time; fallback is 0/1. Times: they chain from 0 through stays and trips to 86400
      (or the last stay's later start); a trip takes at least a second and departs before 86400; only the
-     last trip's arr_s, its legs and the last stay pass 86400; nothing is below 0 or above
-     settings.max_time_s. Legs: n_legs of them, numbered 1..n, chained in time and space from the from_seq
-     stay's point to the to_seq stay's point; walk, bicycle, car have one leg of that mode, train, bus,
+     last trip's arr_s, its legs and the last stay pass 86400, and a trip arriving after 86400 reaches a
+     stay of purpose 1 (home; spec 6.2: only the trip home arrives after midnight); nothing is below 0 or
+     above settings.max_time_s, offers' time_s included. Legs: n_legs of them, numbered 1..n, chained in
+     time and space from the from_seq stay's point to the to_seq stay's point; a leg takes no time only
+     where its two points are equal; walk, bicycle, car have one leg of that mode, train, bus,
      community bus at least one. Offers: options 1..k, chosen 0/1 with exactly one chosen, matching the
      trip's mode and car_role; none on a fallback trip; on every offers row (spec 4.2) the mode is in 1, 2,
      3, 4, 5, 7 (never 6), car_role is filled exactly on car, and fare and n_stations are filled exactly on
      train, bus and community bus. Distances: straight_m within 1 m of the engine's
      straight line between the two stays; route_m empty on a rail or bus trip and on a fallback trip.
      Profile converted runs only the part of spec 7.3: at most one trip leaves a stay; from_seq and to_seq
-     name stays k and k + 1; n_legs 1 and one legs row per trip; straight_m within 1 m; fallback 0/1. It
+     name stays k and k + 1; n_legs 1 and one legs row per trip; straight_m within 1 m; fallback 0 (a
+     value other than 0 or 1 is reported as such, 1 as a fallback a converted release cannot hold). It
      reads no settings.max_time_s.
   5  Modes and the hard limits of spec 6.2, read from settings (driving_age, motorbike_age, cycling_age,
      max_walk_m; train_service_start_s on the plain step), a missing one being a finding. Trip and leg
@@ -66,9 +69,10 @@ CHECKS
      Profile converted runs the mode sets only (spec 7.3): a trip's main mode in 1 to 7, 6 (mix) included;
      a leg's mode in 1, 2, 3, 4, 5, 7, or 6 when its trip's mode is 6 (a converted trip's one leg holds the
      old row, so its mode is the row's). No car_role rule, no limit, no round, and no setting is read.
-  6  Each failure count of counts is at most its limit in limits (a reason with no limit is a finding); in
-     a routed release, a city with trips has some by rail, bus or community bus, or a reason in
-     zero_transit_reasons.
+  6  Every city with a persons file has counts.<city>.failures, a JSON object; every failure count and every
+     limit of limits is a whole number of 0 or more; each failure count is at most its limit (a reason with
+     no limit is a finding); in a routed release, a city with trips has some by rail, bus or community bus,
+     or a reason in zero_transit_reasons.
   7  Weights: for every simulated group of population with a population, at least one person kept, kept
      equal to the group's persons rows, and every weight population / kept within one part in a million;
      a person of a group missing from population, not simulated, or of population 0 is a finding.
@@ -86,7 +90,9 @@ CHECKS
 
   A city whose files are missing or cannot be read gets one check-1 finding saying that the later checks
   were skipped for it. Cities are read one at a time. A bad release never raises: a file or folder the
-  checker cannot read (OSError) or JSON nested too deep to parse (RecursionError) is a check-1 finding.
+  checker cannot read (OSError), the release folder itself included when its stat is refused, or JSON
+  nested too deep to parse (RecursionError) is a check-1 finding. FileNotFoundError is raised only when
+  the release folder does not exist or is not a folder.
 
 Pure stdlib.
 """
@@ -98,6 +104,7 @@ import json
 import math
 import os
 import re
+import stat
 import sys
 from collections import Counter, defaultdict, namedtuple
 from dataclasses import asdict, dataclass
@@ -171,7 +178,8 @@ def check_release(release_dir: Path, profile: str, same_people_as: Path | None =
 
     Never raises for a bad release. Raises for bad arguments only: ValueError when profile is not one of
     PROFILES, or when same_people_as is given with the converted profile (check 8 does not apply to a
-    converted release, and silence would read as a pass); FileNotFoundError when release_dir is not a folder.
+    converted release, and silence would read as a pass); FileNotFoundError when release_dir does not exist
+    or is not a folder. A release folder whose stat is refused for another reason is a check-1 finding.
     """
     if profile not in PROFILES:
         raise ValueError(f"unknown profile {profile!r}; expected one of {PROFILES}")
@@ -179,7 +187,16 @@ def check_release(release_dir: Path, profile: str, same_people_as: Path | None =
         raise ValueError("same_people_as applies to the engine profile only: check 8 does not apply to a "
                          "converted release")
     release_dir = Path(release_dir)
-    if not release_dir.is_dir():
+    # One stat, read here rather than through is_dir(), whose handling of errors differs by Python version:
+    # a path that does not exist (or is not a folder) is a bad argument; any other refusal (an unreadable
+    # parent folder, say) is a bad release, so a check-1 finding.
+    try:
+        mode = release_dir.stat().st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        raise FileNotFoundError(f"{release_dir} is not a folder") from None
+    except OSError as exc:
+        return [Finding("1", "", "", "", f"the release folder cannot be read: {exc}; later checks skipped")]
+    if not stat.S_ISDIR(mode):
         raise FileNotFoundError(f"{release_dir} is not a folder")
     schema, codes = load_schema(profile), load_codes()
     findings = []
@@ -198,7 +215,7 @@ def check_release(release_dir: Path, profile: str, same_people_as: Path | None =
         limits = _limit_settings(facts, findings) if engine else None
         groups = _population_groups(facts, findings) if engine else None
         if engine:
-            _check_failure_counts(facts, findings)
+            _check_failure_counts(facts, files.get("persons", {}), findings)
         cities = sorted(set().union(*files.values()))
         for city in cities:
             data = _read_city(city, files, required, schema["tables"], codes, findings)
@@ -687,9 +704,12 @@ def _check_days(city: str, data: dict, profile: str, max_time_s, findings: list)
         for trip in trips:
             if trip.fallback not in FLAGS:
                 bad("trips", _key_text(trip), f"fallback {trip.fallback} is not 0 or 1")
+            elif profile != ENGINE and trip.fallback != 0:
+                bad("trips", _key_text(trip), f"fallback {trip.fallback} in a converted release; spec 7.3 has "
+                                              f"fallback 0 on every converted trip")
             if profile == ENGINE:
                 _check_legs(trip, legs.get(trip.seq, []), stay_at, bad)
-                _check_offers(trip, offers.get(trip.seq, []), bad)
+                _check_offers(trip, offers.get(trip.seq, []), max_time_s, bad)
                 _check_route_m(trip, bad)
             else:
                 _check_one_leg(trip, legs.get(trip.seq, []), bad)
@@ -767,7 +787,8 @@ def _check_trip_pairs(person_id: int, stays: list, trips: list, stay_at: dict, b
 
 def _check_times(stays: list, trips: list, legs: dict, stay_at: dict, max_time_s, bad) -> None:
     """Times chain from 0 to 86400 through stays and trips; only the last trip, its legs and the last stay
-    pass midnight; every time lies in 0 .. max_time_s."""
+    pass midnight, and a trip arriving after midnight reaches a home stay; every time lies in 0 ..
+    max_time_s."""
     first, last = stays[0], stays[-1]
     if first.start_s != 0:
         bad("stays", _key_text(first), f"the first stay starts at {first.start_s}; expected 0")
@@ -790,6 +811,11 @@ def _check_times(stays: list, trips: list, legs: dict, stay_at: dict, max_time_s
                               f"a move between two places takes at least one second")
         if trip.dep_s >= DAY_S:
             bad("trips", key, f"dep_s {trip.dep_s} is at or after {DAY_S}; no trip departs then")
+        # Spec 6.2: only the trip home keeps an arrival after midnight (a fallback trip is a trip home, 6.1).
+        if trip.arr_s > DAY_S and after is not None and after.purpose != HOME_PURPOSE:
+            bad("trips", key, f"arr_s {trip.arr_s} is after {DAY_S}, but the trip reaches stay {after.seq} of "
+                              f"purpose {after.purpose}; only the trip home (purpose {HOME_PURPOSE}) may arrive "
+                              f"after midnight")
     last_trip = trips[-1].seq if trips else None
     # (table, row, column, may pass midnight); a trip's dep_s has its own rule above.
     times = [("stays", stay, name, i == len(stays) - 1)
@@ -828,6 +854,10 @@ def _check_legs(trip, legs: list, stay_at: dict, bad) -> None:
     for leg in legs:
         if leg.arr_s < leg.dep_s:
             bad("legs", _key_text(leg), f"arr_s {leg.arr_s} is before dep_s {leg.dep_s}")
+        elif leg.arr_s == leg.dep_s and (leg.from_lon, leg.from_lat) != (leg.to_lon, leg.to_lat):
+            bad("legs", _key_text(leg), f"the leg takes no time (dep_s = arr_s = {leg.dep_s}) between two points, "
+                                        f"({leg.from_lon}, {leg.from_lat}) and ({leg.to_lon}, {leg.to_lat}); a leg "
+                                        f"may take no time only where its two points are the same")
     for before, leg in zip(legs, legs[1:]):
         if leg.dep_s != before.arr_s:
             bad("legs", _key_text(leg), f"dep_s {leg.dep_s} is not the previous leg's arr_s {before.arr_s}")
@@ -850,16 +880,19 @@ def _check_legs(trip, legs: list, stay_at: dict, bad) -> None:
                           f"modes {modes}")
 
 
-def _check_offers(trip, offers: list, bad) -> None:
+def _check_offers(trip, offers: list, max_time_s, bad) -> None:
     """A trip's offers rows (sorted by option): none for a fallback trip; otherwise options 1..k and exactly
     one chosen, with the trip's mode and car_role. Every row follows the offer rules of spec 4.2: chosen
     0/1, mode a main mode (never 6), car_role filled exactly on car, fare and n_stations filled exactly on
-    train, bus and community bus."""
+    train, bus and community bus; time_s in 0 .. settings.max_time_s (spec 4.4 item 4: the bound applies to
+    every row; with max_time_s None, already a finding, only the lower bound)."""
     if not offers:
         return
     key = _key_text(trip)
     for offer in offers:
         offer_key = _key_text(offer)
+        if offer.time_s < 0 or (max_time_s is not None and offer.time_s > max_time_s):
+            bad("offers", offer_key, f"time_s {offer.time_s} is outside 0 .. settings.max_time_s ({max_time_s})")
         if offer.chosen not in FLAGS:
             bad("offers", offer_key, f"chosen {offer.chosen} is not 0 or 1")
         if offer.mode not in MAIN_MODES:
@@ -1128,9 +1161,15 @@ def _is_count(value) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def _check_failure_counts(facts, findings: list) -> None:
-    """Every failure count of run_facts.json's counts is at most its limit in limits; a reason with no
-    limit is a finding."""
+def _is_tally(value) -> bool:
+    """A whole number of 0 or more: what a failure count and a limit are."""
+    return _is_count(value) and value >= 0
+
+
+def _check_failure_counts(facts, cities, findings: list) -> None:
+    """Every city with a persons file (cities) has counts.<city>.failures, a JSON object; every failure count
+    and every limit of limits is a whole number of 0 or more; every count is at most its limit; a reason
+    with no limit is a finding."""
     def bad(city, key, message):
         findings.append(Finding("6", "", city, key, message))
 
@@ -1140,18 +1179,22 @@ def _check_failure_counts(facts, findings: list) -> None:
     if not isinstance(counts, dict) or not isinstance(limits, dict):
         bad("", RUN_FACTS, f"counts is {counts!r} and limits is {limits!r}; both must be JSON objects")
         return
-    for city in sorted(counts):
-        failures = counts[city].get("failures") if isinstance(counts[city], dict) else None
+    for reason, limit in sorted(limits.items()):
+        if not _is_tally(limit):
+            bad("", reason, f"limit {limit!r} of reason {reason!r} is not a whole number of 0 or more")
+    for city in sorted(set(counts) | set(cities)):
+        entry = counts.get(city)
+        failures = entry.get("failures") if isinstance(entry, dict) else None
         if not isinstance(failures, dict):
-            bad(city, RUN_FACTS, f"counts.{city}.failures is {failures!r}; expected a JSON object")
+            bad(city, RUN_FACTS, f"counts.{city}.failures is {failures!r}; expected a JSON object (every city "
+                                 f"with a persons file has its failure counts)")
             continue
         for reason, count in sorted(failures.items()):
-            if reason not in limits:
+            if not _is_tally(count):
+                bad(city, reason, f"count {count!r} of reason {reason!r} is not a whole number of 0 or more")
+            elif reason not in limits:
                 bad(city, reason, f"{count} failures of reason {reason!r}, which has no limit in limits")
-            elif not (_is_count(count) and _is_count(limits[reason])):
-                bad(city, reason, f"count {count!r} or limit {limits[reason]!r} of reason {reason!r} is not "
-                                  f"a whole number")
-            elif count > limits[reason]:
+            elif _is_tally(limits[reason]) and count > limits[reason]:
                 bad(city, reason, f"{count} failures of reason {reason!r}, over its limit {limits[reason]}")
 
 

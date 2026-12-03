@@ -1215,3 +1215,109 @@ def test_same_people_as_under_the_converted_profile_is_a_value_error(tmp_path):
 def test_unknown_profile_is_a_value_error(tmp_path):
     with pytest.raises(ValueError):
         chk.check_release(build_example(tmp_path), "routed")
+
+
+# ---- cross-harness review (Codex) fixes: C1a, C2, C3, C4, C5, C6, C10 -------------------------------------
+
+def test_fallback_1_is_check_4_in_a_converted_release(tmp_path):
+    # C1a, spec 7.3: a converted release has fallback 0 on every trip.
+    r = ex.write_converted_example(tmp_path)
+    mutate(r, "trips", CITY, lambda rows: [dict(x, fallback="1") if (x["person_id"], x["seq"]) == ("7", "1") else x
+                                           for x in rows])
+    found = chk.check_release(r, "converted")
+    assert [(f.check, f.table, f.key) for f in found] == [("4", "trips", "7/1")]
+    assert "fallback 1" in found[0].message and "converted" in found[0].message
+
+
+def test_a_trip_after_midnight_must_reach_home(tmp_path):
+    # C2, spec 6.2: only the trip home may arrive after midnight. Person D's last trip (shop -> home, arriving
+    # at 87300) is sent to D's school instead: stay 4 becomes purpose 3, place_kind school at D's anchor; the
+    # trip's leg ends there and its straight_m is the shop-to-school distance (732.5 m, as D's trip 2). The
+    # round then no longer ends at home, so no rule of check 5 reads it, and only the new rule speaks.
+    r = build_example(tmp_path)
+    school = {"lon": "139.7620000", "lat": "35.7000000"}
+    mutate(r, "stays", CITY, where(D, dict(school, purpose="3", place_kind="school"), seq=4))
+    mutate(r, "legs", CITY, where(D, {"to_lon": school["lon"], "to_lat": school["lat"]}, trip_seq=3))
+    mutate(r, "trips", CITY, where(D, {"straight_m": "732.5"}, seq=3))
+    found = chk.check_release(r, "engine")
+    assert [(f.check, f.table, f.key) for f in found] == [("4", "trips", f"{D}/3")]
+    assert "arr_s 87300" in found[0].message and "home" in found[0].message
+
+
+def test_no_failure_counts_is_check_6(tmp_path):
+    # C3: every city with a persons file has its failure counts.
+    r = build_example(tmp_path)
+    edit_facts(r, lambda facts: facts.update(counts={}))
+    assert checks(r) == ["6"]
+
+
+def test_negative_failure_count_is_check_6(tmp_path):
+    r = build_example(tmp_path)
+    edit_facts(r, lambda facts: facts.update(counts={CITY: {"failures": {"no_destination": -1}}},
+                                             limits={"no_destination": 2}))
+    assert checks(r) == ["6"]
+
+
+def test_negative_limit_is_check_6(tmp_path):
+    # A limit with no count of its reason: every limit is a whole number of 0 or more on its own.
+    r = build_example(tmp_path)
+    edit_facts(r, lambda facts: facts.update(limits={"no_destination": -1}))
+    assert checks(r) == ["6"]
+
+
+def test_release_folder_that_cannot_be_stat_is_check_1_not_an_exception(tmp_path, monkeypatch):
+    # C4: a folder whose stat is refused (an unreadable parent, say) is a check-1 finding; FileNotFoundError
+    # is kept for a path that does not exist.
+    r = build_example(tmp_path)
+    real_stat, real_is_dir = Path.stat, Path.is_dir
+
+    def refused(name, real):
+        def patched(self, *args, **kwargs):
+            if self == r:
+                raise PermissionError(13, "Permission denied", str(self))
+            return real(self, *args, **kwargs)
+        return patched
+
+    monkeypatch.setattr(Path, "stat", refused("stat", real_stat))
+    monkeypatch.setattr(Path, "is_dir", refused("is_dir", real_is_dir))
+    found = chk.check_release(r, "engine")
+    assert [(f.check, f.key) for f in found] == [("1", "")] and "Permission denied" in found[0].message
+    with pytest.raises(FileNotFoundError):
+        chk.check_release(tmp_path / "nope", "engine")
+
+
+@pytest.mark.parametrize("time_s", ["-1", "108001"])  # max_time_s is 108000 in the example
+def test_offer_time_s_outside_0_to_max_time_s_is_check_4(tmp_path, time_s):
+    # C5: the time bound applies to every row, offers' time_s included.
+    r = build_example(tmp_path)
+    make_routed(r, [dict(x, time_s=time_s) if x["option"] == "2" else x for x in offers_of_c()])
+    found = chk.check_release(r, "engine")
+    assert [(f.check, f.table, f.key) for f in found] == [("4", "offers", f"{C}/1/2")]
+    assert f"time_s {time_s}" in found[0].message
+
+
+def test_a_leg_between_two_points_takes_time(tmp_path):
+    # C6, spec 4.2: a leg may take no time only where its two points are the same.
+    r = build_example(tmp_path)
+    b_leg(r, 1, 1, arr_s="27000")
+    b_leg(r, 1, 2, dep_s="27000")
+    found = chk.check_release(r, "engine")
+    assert [(f.check, f.table, f.key) for f in found] == [("4", "legs", f"{B}/1/1")]
+    assert "no time" in found[0].message
+
+
+def test_the_leg_of_a_car_trip_carries_the_trips_role_says_so(tmp_path):
+    # C10 (a): only the trip/leg car_role equality rule speaks. Person C (42, car_access 1) drives; the leg
+    # says motorbike, which C may ride (motorbike_age 16), so no limit or round rule fires.
+    r = build_example(tmp_path)
+    mutate(r, "legs", CITY, where(C, {"car_role": "motorbike"}, trip_seq=1))
+    found = chk.check_release(r, "engine")
+    assert [(f.check, f.table, f.key) for f in found] == [("5", "legs", f"{C}/1/1")]
+    assert "the leg carries the trip's" in found[0].message
+
+
+def test_same_people_fails_when_a_household_file_differs(tmp_path):
+    # C10 (b), review focus 5: check 8 compares the households files too.
+    r1, r2 = build_example(tmp_path / "a"), build_example(tmp_path / "b")
+    mutate(r2, "households", CITY, household("13101_1", family_type="3"))
+    assert "8" in checks(r1, same_people_as=r2)

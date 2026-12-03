@@ -513,3 +513,83 @@ def test_straight_m_of_points_out_of_range_is_check_4_not_an_exception(tmp_path)
     mutate(r, "stays", CITY, where(B, {"lat": "1e308"}, seq=2))  # the latitudes' sum overflows
     found = chk.check_release(r, "engine")
     assert [f for f in found if f.check == "4" and f.key == f"{B}/1" and "cannot be computed" in f.message]
+
+
+# ---- check 4, fix round 1 (controller rulings on the Task 5 review) ------------------------------------
+
+import shutil
+
+import tables_schema
+
+
+def as_converted(r):
+    """Make the engine example look converted only as far as check 4 needs: the converted schema.json and
+    trip_step "converted". Task 7 writes a true converted example."""
+    shutil.copyfile(tables_schema._DIR / "schema.converted.json", r / "schema.json")
+    edit_facts(r, lambda facts: facts.update(trip_step="converted"))
+
+
+def test_converted_profile_runs_only_the_spec_7_3_part_of_check_4_and_never_raises(tmp_path):
+    # A blank start_s on a stay after the first is allowed by the converted schema; under the converted
+    # profile check 4 applies none of the time, merge, place, leg-point or max_time_s rules, so it neither
+    # raises on the blank nor asks for settings.max_time_s.
+    r = build_example(tmp_path)
+    as_converted(r)
+    mutate(r, "stays", CITY, where(C, {"start_s": ""}, seq=3))
+    edit_facts(r, lambda facts: facts["settings"].pop("max_time_s"))
+    found = chk.check_release(r, "converted")
+    # Of the spec 7.3 subset, only "each trip has one leg" breaks: person B's trips have three legs each.
+    assert sorted({(f.check, f.key) for f in found}) == [("4", f"{B}/1"), ("4", f"{B}/2")]
+
+
+def test_converted_profile_keeps_the_trip_join_rules(tmp_path):
+    r = build_example(tmp_path)
+    as_converted(r)
+    mutate(r, "trips", CITY, where(D, {"from_seq": "1", "to_seq": "2"}, seq=2))
+    found = chk.check_release(r, "converted")
+    assert [f for f in found if f.check == "4" and "2 trips have from_seq 1" in f.message]
+
+
+def renumber_b_trips_against_day_order(rows, column, *sort_by):
+    """Swap person B's trip numbers 1 and 2 in column, then re-sort the rows by their key."""
+    swap = {"1": "2", "2": "1"}
+    out = [dict(x, **{column: swap[x[column]]}) if x["person_id"] == str(B) else x for x in rows]
+    return sorted(out, key=lambda x: tuple(int(x[k]) for k in ("person_id", column) + sort_by))
+
+
+def test_trips_numbered_against_day_order_are_check_4(tmp_path):
+    r = build_example(tmp_path)
+    mutate(r, "trips", CITY, lambda rows: renumber_b_trips_against_day_order(rows, "seq"))
+    mutate(r, "legs", CITY, lambda rows: renumber_b_trips_against_day_order(rows, "trip_seq", "leg_seq"))
+    assert checks(r) == ["4"]
+
+
+def test_offer_chosen_other_than_0_or_1_is_check_4(tmp_path):
+    r = build_example(tmp_path)
+    make_routed(r, offers_of_c(chosen_walk="2"))
+    assert checks(r) == ["4"]
+
+
+def test_trip_fallback_other_than_0_or_1_is_check_4(tmp_path):
+    r = build_example(tmp_path)
+    mutate(r, "trips", CITY, where(C, {"fallback": "2"}, seq=1))
+    assert checks(r) == ["4"]
+
+
+def test_trip_fallback_other_than_0_or_1_is_check_4_under_converted_too(tmp_path):
+    r = build_example(tmp_path)
+    as_converted(r)
+    mutate(r, "trips", CITY, where(C, {"fallback": "2"}, seq=1))
+    found = chk.check_release(r, "converted")
+    assert [f for f in found if (f.check, f.key) == ("4", f"{C}/1") and "fallback 2 is not 0 or 1" in f.message]
+
+
+def test_only_the_last_trip_may_pass_midnight_says_so(tmp_path):
+    # The edit of test_only_the_last_trip_may_pass_midnight; this one pins the midnight rule's own finding.
+    r = build_example(tmp_path)
+    mutate(r, "trips", CITY, where(B, {"arr_s": "90000"}, seq=1))
+    mutate(r, "legs", CITY, where(B, {"arr_s": "90000"}, trip_seq=1, leg_seq=3))
+    mutate(r, "stays", CITY, where(B, {"start_s": "90000", "end_s": "90000"}, seq=2))
+    found = chk.check_release(r, "engine")
+    assert [f for f in found if (f.check, f.table, f.key) == ("4", "trips", f"{B}/1")
+            and "arr_s 90000 is after 86400; only the last trip" in f.message]

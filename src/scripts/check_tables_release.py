@@ -25,15 +25,18 @@ CHECKS WRITTEN SO FAR
   4  The day rules of spec 4.2, for every listed person with a stay. Stays: two in a row differ in point or
      purpose; place_fallback is 0/1, and 1 only on shop, restaurant, hospital, building; purpose home is
      place_kind home, which is at the household's home point; work and school are at the person's anchor of
-     that type. Trips: seq 1..m; each joins stays k and k + 1; a pair at two points has exactly one trip, a
-     pair at one point none and touches in time. Times: they chain from 0 through stays and trips to 86400
+     that type. Trips: seq 1..m in day order (from_seq rises with seq); each joins stays k and k + 1; a pair at
+     two points has exactly one trip, a pair at one point none and touches in time; fallback is 0/1. Times: they chain from 0 through stays and trips to 86400
      (or the last stay's later start); a trip takes at least a second and departs before 86400; only the
      last trip's arr_s, its legs and the last stay pass 86400; nothing is below 0 or above
      settings.max_time_s. Legs: n_legs of them, numbered 1..n, chained in time and space from the from_seq
      stay's point to the to_seq stay's point; walk, bicycle, car have one leg of that mode, train, bus,
-     community bus at least one. Offers: options 1..k, exactly one chosen, matching the trip's mode and
-     car_role; none on a fallback trip. Distances: straight_m within 1 m of the engine's straight line
-     between the two stays; route_m empty on a rail or bus trip and on a fallback trip.
+     community bus at least one. Offers: options 1..k, chosen 0/1 with exactly one chosen, matching the
+     trip's mode and car_role; none on a fallback trip. Distances: straight_m within 1 m of the engine's
+     straight line between the two stays; route_m empty on a rail or bus trip and on a fallback trip.
+     Profile converted runs only the part of spec 7.3: at most one trip leaves a stay; from_seq and to_seq
+     name stays k and k + 1; n_legs 1 and one legs row per trip; straight_m within 1 m; fallback 0/1. It
+     reads no settings.max_time_s.
 
   A city whose files are missing or cannot be read gets one check-1 finding saying that the later checks
   were skipped for it. Cities are read one at a time. A bad release never raises: a file or folder the
@@ -69,6 +72,8 @@ TRANSIT_MODES = (4, 5, 7)  # train, bus, community bus: at least one leg of the 
 FALLBACK_PLACE_KINDS = ("shop", "restaurant", "hospital", "building")  # place_fallback 1 only on these
 ANCHOR_PLACE_KINDS = ("work", "school")  # at the person's anchor, whose anchor_type is the same word
 STRAIGHT_M_TOLERANCE_M = 1.0
+ENGINE = "engine"  # the profile whose release the engine wrote; "converted" runs only the spec 7.3 part of check 4
+FLAGS = (0, 1)  # the values of place_fallback, fallback and chosen (spec 4.2)
 
 # Which code table of codes.json each coded column takes its values from.
 CODED_COLUMNS = {
@@ -117,14 +122,15 @@ def check_release(release_dir: Path, profile: str, same_people_as: Path | None =
         required = _required_tables(facts)
         _check_tables_present(files, facts, required, findings)
         _check_manifest(release_dir, findings)
-        max_time_s = _int_setting(facts, "max_time_s", "4", findings)
+        # The converted profile applies no time rule of check 4 (spec 7.3), so it needs no max_time_s.
+        max_time_s = _int_setting(facts, "max_time_s", "4", findings) if profile == ENGINE else None
         for city in sorted(set().union(*files.values())):
             data = _read_city(city, files, required, schema["tables"], codes, findings)
             if data is None:
                 continue
             _check_ids_join(city, data, findings)
             _check_first_stay(city, data, findings)
-            _check_days(city, data, max_time_s, findings)
+            _check_days(city, data, profile, max_time_s, findings)
     except OSError as exc:
         # The targeted handlers below cover the reads of files and folders; this catches what is left
         # (a stat refused on an unreadable release folder, say), so a bad release still never raises.
@@ -532,12 +538,17 @@ def _point(stay) -> tuple:
     return (stay.lon, stay.lat)
 
 
-def _check_days(city: str, data: dict, max_time_s, findings: list) -> None:
+def _check_days(city: str, data: dict, profile: str, max_time_s, findings: list) -> None:
     """Check 4 for every listed person with at least one stay (check 3 reports a person with none).
 
     Rows are indexed by their seq, never by position, so a day that already broke checks 2 or 3 is still
     read without raising. max_time_s is None when the setting is missing (already a finding): the upper
     time bound is then not applied.
+
+    Under the converted profile only the part of spec 7.3 runs: at most one trip leaves a stay, from_seq
+    and to_seq name two consecutive stays, each trip has n_legs 1 and one legs row, straight_m is within
+    1 m, fallback is 0 or 1. No time, merge, place, leg-point or offers rule runs there, so the columns the
+    converted schema leaves empty (stays.start_s, trips.arr_s, legs.arr_s, place_kind, ...) are never read.
     """
     def bad(table, key, message):
         findings.append(Finding("4", table, city, key, message))
@@ -558,13 +569,22 @@ def _check_days(city: str, data: dict, max_time_s, findings: list) -> None:
             legs[leg.trip_seq].append(leg)
         for offer in sorted(of_person["offers"].get(person.person_id, []), key=lambda offer: offer.option):
             offers[offer.trip_seq].append(offer)
-        _check_stays(person, stays, households.get(person.household_id), bad)
-        _check_trip_pairs(person.person_id, stays, trips, stay_at, bad)
-        _check_times(stays, trips, legs, stay_at, max_time_s, bad)
+        if profile == ENGINE:
+            _check_stays(person, stays, households.get(person.household_id), bad)
+            _check_trip_pairs(person.person_id, stays, trips, stay_at, bad)
+            _check_times(stays, trips, legs, stay_at, max_time_s, bad)
+        else:
+            _check_trip_joins(person.person_id, trips, stay_at, bad)
         for trip in trips:
-            _check_legs(trip, legs.get(trip.seq, []), stay_at, bad)
-            _check_offers(trip, offers.get(trip.seq, []), bad)
-            _check_distances(trip, stay_at, bad)
+            if trip.fallback not in FLAGS:
+                bad("trips", _key_text(trip), f"fallback {trip.fallback} is not 0 or 1")
+            if profile == ENGINE:
+                _check_legs(trip, legs.get(trip.seq, []), stay_at, bad)
+                _check_offers(trip, offers.get(trip.seq, []), bad)
+                _check_route_m(trip, bad)
+            else:
+                _check_one_leg(trip, legs.get(trip.seq, []), bad)
+            _check_straight_m(trip, stay_at, bad)
 
 
 def _check_stays(person, stays: list, home, bad) -> None:
@@ -575,7 +595,7 @@ def _check_stays(person, stays: list, home, bad) -> None:
                                           f"the engine merges such stays into one")
     for stay in stays:
         key = _key_text(stay)
-        if stay.place_fallback not in (0, 1):
+        if stay.place_fallback not in FLAGS:
             bad("stays", key, f"place_fallback {stay.place_fallback} is not 0 or 1")
         elif stay.place_fallback == 1 and stay.place_kind not in FALLBACK_PLACE_KINDS:
             bad("stays", key, f"place_fallback 1 on a {stay.place_kind!r} stay; only a stay of place_kind "
@@ -594,11 +614,9 @@ def _check_stays(person, stays: list, home, bad) -> None:
                                   f"person's anchor ({person.anchor_lon}, {person.anchor_lat})")
 
 
-def _check_trip_pairs(person_id: int, stays: list, trips: list, stay_at: dict, bad) -> None:
-    """Trips run 1..m and each joins two consecutive stays; a pair of stays at two points has exactly one
-    trip, a pair at one point has none and touches in time."""
-    if [trip.seq for trip in trips] != list(range(1, len(trips) + 1)):
-        bad("trips", str(person_id), f"trip seq does not run 1..{len(trips)} without a gap")
+def _check_trip_joins(person_id: int, trips: list, stay_at: dict, bad) -> Counter:
+    """Both profiles: each trip joins two consecutive stays of the person, and at most one trip leaves a
+    stay. Return how many trips leave each stay."""
     leaving = Counter(trip.from_seq for trip in trips)
     for trip in trips:
         key = _key_text(trip)
@@ -610,6 +628,21 @@ def _check_trip_pairs(person_id: int, stays: list, trips: list, stay_at: dict, b
     for seq, count in sorted(leaving.items()):
         if count > 1:
             bad("trips", str(person_id), f"{count} trips have from_seq {seq}; at most one trip leaves a stay")
+    return leaving
+
+
+def _check_trip_pairs(person_id: int, stays: list, trips: list, stay_at: dict, bad) -> None:
+    """Trips (sorted by seq) run 1..m in day order and each joins two consecutive stays; a pair of stays
+    at two points has exactly one trip, a pair at one point has none and touches in time."""
+    if [trip.seq for trip in trips] != list(range(1, len(trips) + 1)):
+        bad("trips", str(person_id), f"trip seq does not run 1..{len(trips)} without a gap")
+    # Spec 6.2: trips are in time order, and 4.2 takes the last trip from that order; with the time chain
+    # of _check_times, a from_seq rising with seq makes seq order the day's order.
+    for before, trip in zip(trips, trips[1:]):
+        if trip.from_seq <= before.from_seq:
+            bad("trips", _key_text(trip), f"trip {trip.seq} leaves stay {trip.from_seq}, but trip {before.seq} "
+                                          f"leaves stay {before.from_seq}; trips are numbered in day order")
+    leaving = _check_trip_joins(person_id, trips, stay_at, bad)
     for before, stay in zip(stays, stays[1:]):
         if _point(before) == _point(stay):
             if leaving[before.seq]:
@@ -714,6 +747,9 @@ def _check_offers(trip, offers: list, bad) -> None:
     if not offers:
         return
     key = _key_text(trip)
+    for offer in offers:
+        if offer.chosen not in FLAGS:
+            bad("offers", _key_text(offer), f"chosen {offer.chosen} is not 0 or 1")
     if trip.fallback == 1:
         bad("offers", key, f"{len(offers)} offers rows for a fallback trip; nothing was compared on it")
         return
@@ -728,9 +764,17 @@ def _check_offers(trip, offers: list, bad) -> None:
                                             f"car_role {trip.car_role!r}")
 
 
-def _check_distances(trip, stay_at: dict, bad) -> None:
-    """straight_m is the engine's straight-line distance between the trip's two stays, within 1 m; route_m
-    is empty on a rail or bus trip and on a fallback trip. No bound on a filled route_m yet (stage S3)."""
+def _check_one_leg(trip, legs: list, bad) -> None:
+    """Converted profile (spec 7.3): each trip has n_legs 1 and exactly one legs row."""
+    key = _key_text(trip)
+    if trip.n_legs != 1:
+        bad("trips", key, f"n_legs is {trip.n_legs}; a trip of a converted release has one leg")
+    if len(legs) != 1:
+        bad("trips", key, f"the trip has {len(legs)} legs rows; a trip of a converted release has exactly one")
+
+
+def _check_straight_m(trip, stay_at: dict, bad) -> None:
+    """straight_m is the engine's straight-line distance between the trip's two stays, within 1 m."""
     key = _key_text(trip)
     start, end = stay_at.get(trip.from_seq), stay_at.get(trip.to_seq)
     if start is not None and end is not None:
@@ -744,6 +788,12 @@ def _check_distances(trip, stay_at: dict, bad) -> None:
                 bad("trips", key, f"straight_m {trip.straight_m} is not {expected:.1f} (within "
                                   f"{STRAIGHT_M_TOLERANCE_M} m), the distance between stays {start.seq} and "
                                   f"{end.seq}")
+
+
+def _check_route_m(trip, bad) -> None:
+    """route_m is empty on a rail or bus trip and on a fallback trip. No bound on a filled route_m yet
+    (stage S3)."""
+    key = _key_text(trip)
     if trip.route_m is not None:
         if trip.mode in TRANSIT_MODES:
             bad("trips", key, f"route_m {trip.route_m} on a trip of mode {trip.mode}; a rail or bus trip "

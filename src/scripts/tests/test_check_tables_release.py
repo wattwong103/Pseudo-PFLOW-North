@@ -836,6 +836,22 @@ def test_person_of_an_unsimulated_group_is_check_7(tmp_path):
     assert checks(r) == ["7"]
 
 
+# Added in review (I1): spec 4.4 item 7 defines a simulated group as one with at least one person in the
+# population, so a group of population 0 is not simulated whatever its flag says, and a person of it is a finding.
+def test_person_of_a_group_with_population_0_is_check_7(tmp_path):
+    r = build_example(tmp_path)
+
+    def empty_labor_23(facts):
+        for entry in facts["population"]:
+            if entry["labor"] == 23:
+                entry.update(population=0, kept=0, simulated=True)
+
+    edit_facts(r, empty_labor_23)
+    assert checks(r) == ["7"]
+    found = chk.check_release(r, "engine")
+    assert "population 0" in found[0].message
+
+
 def test_same_people_passes_for_two_copies(tmp_path):
     r1, r2 = build_example(tmp_path / "a"), build_example(tmp_path / "b")
     assert checks(r1, same_people_as=r2) == []

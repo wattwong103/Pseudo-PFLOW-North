@@ -54,7 +54,7 @@ CHECKS
      zero_transit_reasons.
   7  Weights: for every simulated group of population with a population, at least one person kept, kept
      equal to the group's persons rows, and every weight population / kept within one part in a million;
-     a person of a group missing from population or not simulated is a finding.
+     a person of a group missing from population, not simulated, or of population 0 is a finding.
   8  Only when same_people_as is given: the two releases have one population_seed and sampling_fraction
      (else one finding saying the check does not apply), and the households/ and persons/ lines of their
      manifests (path and sha256) are equal.
@@ -1107,7 +1107,7 @@ def _population_groups(facts, findings: list):
 def _check_weights(city: str, data: dict, groups, findings: list) -> None:
     """For every simulated group of this city with a population: at least one person kept, as many persons
     rows as kept, and every weight population / kept within one part in a million. A person of a group
-    missing from population or not simulated is a finding."""
+    missing from population, not simulated, or of population 0 is a finding."""
     def bad(table, key, message):
         findings.append(Finding("7", table, city, key, message))
 
@@ -1116,12 +1116,16 @@ def _check_weights(city: str, data: dict, groups, findings: list) -> None:
     rows = Counter()
     for person in data["persons"]:
         entry = groups.get((city, person.labor))
-        if entry is None or not entry["simulated"]:
-            why = "is not in run_facts.json's population" if entry is None else "is not simulated"
+        # Spec 4.4 item 7: a simulated group has at least one person in the population, so a group of
+        # population 0 is not simulated whatever its flag says, and no one can be kept from it.
+        if entry is None or not entry["simulated"] or entry["population"] <= 0:
+            why = ("is not in run_facts.json's population" if entry is None
+                   else "is not simulated" if not entry["simulated"]
+                   else "has population 0, so no one can be kept from it")
             bad("persons", _key_text(person), f"the person's group (gcode {city}, labor {person.labor}) {why}")
             continue
         rows[person.labor] += 1
-        if entry["population"] > 0 and entry["kept"] >= 1:
+        if entry["kept"] >= 1:
             expected = entry["population"] / entry["kept"]
             if not abs(person.weight - expected) <= WEIGHT_TOLERANCE * expected:
                 bad("persons", _key_text(person), f"weight {person.weight} is not population / kept = "

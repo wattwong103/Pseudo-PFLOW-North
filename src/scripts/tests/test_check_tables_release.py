@@ -152,6 +152,23 @@ def test_unreadable_prefecture_folder_is_check_1(tmp_path, restore_modes):
     found = chk.check_release(r, "engine")
     assert {x.check for x in found} == {"1"}
     assert [x for x in found if x.table == "stays" and "cannot be read" in x.message]
+    # The manifest's walk of the release says so too, rather than passing over the folder.
+    assert [x for x in found if x.table == "" and x.key == "stays/13" and "cannot be read" in x.message]
+
+
+@pytest.mark.parametrize("name", ["run_facts.json", "schema.json", "codes.json", "MANIFEST.sha256"])
+def test_unreadable_release_file_is_check_1_keyed_by_its_name(tmp_path, restore_modes, name):
+    r = build_example(tmp_path)
+    os.chmod(r / name, 0)
+    restore_modes.append(r / name)
+    assert [x for x in check_1(r, key=name) if "cannot be read" in x.message]
+
+
+def test_unreadable_table_folder_is_check_1(tmp_path, restore_modes):
+    r = build_example(tmp_path)
+    os.chmod(r / "stays", 0)
+    restore_modes.append(r / "stays")
+    assert [x for x in check_1(r, table="stays", key="stays") if "cannot be read" in x.message]
 
 
 def test_unreadable_release_folder_is_check_1_not_an_exception(tmp_path, restore_modes):

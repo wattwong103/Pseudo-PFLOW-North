@@ -1,6 +1,7 @@
 {
   "layout": "ppflow_tables_v1",
   "profile": "converted",
+  "straight_m_formula": "Hubeny's formula on the WGS84 ellipsoid (a = 6378137.0 m, e2 = 0.006694379990197585), as in the engine's jp.ac.ut.csis.pflow.geom2.DistanceUtils.distance: with dy and dx the latitude and longitude differences in radians and cy the mean latitude in radians, W = sqrt(1 - e2 sin^2 cy), M = a (1 - e2) / W^3, N = a / W, and straight_m = sqrt((dy M)^2 + (dx N cos cy)^2) metres.",
   "tables": {
     "households": {
       "key": ["household_id"],

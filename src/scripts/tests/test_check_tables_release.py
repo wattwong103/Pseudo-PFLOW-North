@@ -1443,6 +1443,22 @@ def test_plain_two_leg_bus_trip_is_check_4(tmp_path):
     assert "[1, 5]" in b_shape_findings(r)
 
 
+def test_train_trip_whose_last_leg_is_rail_is_check_4(tmp_path):
+    r = build_example(tmp_path)
+    b_leg(r, 1, 3, mode="4")
+    assert "[1, 4, 4]" in b_shape_findings(r)
+
+
+def test_community_bus_trip_takes_the_bus_shape(tmp_path):
+    # B2 names mode 7 with mode 5: one leg on the plain step, or access, community bus and egress.
+    r = build_example(tmp_path / "a")
+    b_trip_1_legs(r, 7, (7,) + ONE_LEG[0])
+    assert checks(r) == []
+    r = build_example(tmp_path / "b")
+    b_trip_1_legs(r, 7, (1,) + TWO_LEGS[0], (7,) + TWO_LEGS[1])
+    assert "[1, 7]" in b_shape_findings(r)
+
+
 def test_one_leg_rail_fallback_trip_home_passes(tmp_path):
     # Spec 6.1 (binding where the ruling is silent): a fallback trip has one leg, of the round's main mode, so a
     # rail fallback home has no access or egress leg. B's trip 2 (office -> home) becomes one rail leg.

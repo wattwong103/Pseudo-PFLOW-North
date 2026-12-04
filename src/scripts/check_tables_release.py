@@ -12,9 +12,9 @@ USE
   Exit 0 with no findings, 1 with findings, 2 for a usage error or a missing folder. Text output is one
   line per finding, "check <n> <table> <city> <key>: <message>" (an empty table, city or key written as
   "-"), then "PASS" or "FAIL (<k> findings)", then, for the converted profile, the two counts of
-  count_time_oddities (left out when the release holds a symbolic link, which is not read). --json prints
-  one object: "findings" (a list of objects with check, table, city, key, message) and, for the converted
-  profile, "time_oddities" (null in that case). --same-people-as (check 8) is a usage
+  count_time_oddities (left out when the release holds a symbolic link or junction or cannot be listed, as it
+  is then not read). --json prints one object: "findings" (a list of objects with check, table, city, key,
+  message) and, for the converted profile, "time_oddities" (null in that case). --same-people-as (check 8) is a usage
   error under the converted profile, where check 8 does not run.
 
   Every finding names its check by the numbers of spec 4.4 ("1" to "8"), the table and city it is about

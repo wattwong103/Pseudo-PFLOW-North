@@ -88,6 +88,7 @@ def test_first_stay_away_from_home_is_check_3(tmp_path):
 
 import os
 import stat
+import types
 
 import pytest
 
@@ -1569,3 +1570,120 @@ def test_routed_release_reads_no_road_routes_used(tmp_path):
     make_routed(r)
     mutate(r, "trips", CITY, where(C, {"route_m": "2100.0"}, seq=1))
     assert checks(r) == []
+
+
+# ---- symbolic links: a release holds none (gufm S1 reader review, 2026-12-05) ------------------------------
+# A linked folder escaped the manifest's walk (os.walk does not enter it) while the table reads followed it,
+# so a table from outside the release, left out of MANIFEST.sha256, passed. Now any link inside the release is
+# a check-1 finding and the later checks are skipped, so nothing outside the release is read.
+
+def _drop_from_manifest(release_dir, prefix):
+    m = release_dir / chk.MANIFEST
+    m.write_text("".join(line + "\n" for line in m.read_text().splitlines() if not line[66:].startswith(prefix)))
+
+
+def test_linked_prefecture_folder_outside_the_manifest_is_check_1(tmp_path):
+    r = build_example(tmp_path / "release")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (r / "stays" / "13").rename(outside / "13")
+    (r / "stays" / "13").symlink_to(outside / "13", target_is_directory=True)
+    _drop_from_manifest(r, "stays/")
+    (outside / "13" / "stays_13101.csv").write_text("garbage\n")  # read through the link, it would be a finding
+    found = chk.check_release(r, "engine")
+    assert [(f.check, f.key) for f in found] == [("1", "stays/13")], found
+    assert "symbolic link" in found[0].message
+
+
+@pytest.mark.parametrize("rel", ["stays/13/stays_13101.csv", "run_facts.json", "MANIFEST.sha256"])
+def test_linked_file_is_check_1_even_with_a_true_manifest(tmp_path, rel):
+    r = build_example(tmp_path / "release")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (r / rel).rename(outside / "copy")
+    (r / rel).symlink_to(outside / "copy")
+    found = chk.check_release(r, "engine")
+    assert [(f.check, f.key) for f in found] == [("1", rel)], found
+    assert "symbolic link" in found[0].message
+
+
+def test_linked_table_folder_and_dangling_link_are_each_check_1(tmp_path):
+    r = build_example(tmp_path / "release")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (r / "stays").rename(outside / "stays")
+    (r / "stays").symlink_to(outside / "stays", target_is_directory=True)
+    (r / "trips" / "13" / "trips_13102.csv").symlink_to(tmp_path / "nowhere.csv")
+    found = chk.check_release(r, "engine")
+    assert sorted((f.check, f.key) for f in found) == [("1", "stays"), ("1", "trips/13/trips_13102.csv")], found
+
+
+def test_release_folder_given_through_a_link_is_checked_as_usual(tmp_path):
+    # Only links inside the release are refused; the path the caller passes may itself be a link.
+    r = build_example(tmp_path / "release")
+    alias = tmp_path / "current"
+    alias.symlink_to(r, target_is_directory=True)
+    assert chk.check_release(alias, "engine") == []
+
+
+def test_converted_release_with_a_link_is_refused_and_its_departures_not_counted(tmp_path, capsys):
+    r = ex.write_converted_example(tmp_path / "release")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (r / "stays" / "13").rename(outside / "13")
+    (r / "stays" / "13").symlink_to(outside / "13", target_is_directory=True)
+    assert [(f.check, f.key) for f in chk.check_release(r, "converted")] == [("1", "stays/13")]
+    assert chk.count_time_oddities(r) is None  # counted through the link, these would be 1 and 1
+    assert chk.main([str(r), "--profile", "converted", "--json"]) == 1
+    assert json.loads(capsys.readouterr().out)["time_oddities"] is None
+
+
+def test_junction_is_check_1_and_not_walked_into(tmp_path, monkeypatch):
+    # A Windows junction is not a symbolic link to os.path.islink; it is faked here, as macOS and Linux have none.
+    r = build_example(tmp_path / "release")
+    junction = r / "stays" / "13"
+    inside = junction / "stays_13101.csv"  # faked as a junction too: seen only if the scan walks into stays/13
+    real_isjunction = getattr(chk.os.path, "isjunction", lambda _: False)
+    monkeypatch.setattr(chk.os.path, "isjunction", lambda p: Path(p) in (junction, inside) or real_isjunction(p),
+                        raising=False)
+    found = chk.check_release(r, "engine")
+    assert [(f.check, f.key) for f in found] == [("1", "stays/13")], found
+    assert "junction" in found[0].message
+
+
+def test_junction_is_found_without_isjunction_by_its_reparse_tag(tmp_path, monkeypatch):
+    # Python before 3.12 on Windows: no os.path.isjunction; a junction's lstat carries the mount-point tag.
+    r = build_example(tmp_path / "release")
+    junction = r / "stays" / "13"
+    monkeypatch.delattr(chk.os.path, "isjunction", raising=False)
+    real_lstat = chk.os.lstat
+
+    def lstat(p, *args, **kw):
+        if Path(p) == junction:
+            return types.SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_reparse_tag=0xA0000003)
+        return real_lstat(p, *args, **kw)
+
+    monkeypatch.setattr(chk.os, "lstat", lstat)
+    assert [(f.check, f.key) for f in chk.check_release(r, "engine")] == [("1", "stays/13")]
+
+
+def test_release_folder_that_cannot_be_listed_is_refused_before_any_read(tmp_path, restore_modes):
+    # Agy review of a32c700: a release folder one may enter but not list hid its links from the scan, while the
+    # reads open run_facts.json, the table folders and the manifest by name.
+    r = build_example(tmp_path / "release")
+    (r / "run_facts.json").rename(tmp_path / "outside.json")
+    (r / "run_facts.json").symlink_to(tmp_path / "outside.json")
+    os.chmod(r, stat.S_IXUSR)
+    restore_modes.append(r)
+    found = chk.check_release(r, "engine")
+    assert len(found) == 1 and found[0].check == "1" and "cannot be listed" in found[0].message, found
+    assert chk.count_time_oddities(r) is None
+
+
+def test_converted_release_with_a_link_prints_no_counts(tmp_path, capsys):
+    r = ex.write_converted_example(tmp_path / "release")
+    (r / "stays" / "13" / "stays_13101.csv").rename(tmp_path / "outside.csv")
+    (r / "stays" / "13" / "stays_13101.csv").symlink_to(tmp_path / "outside.csv")
+    assert chk.main([str(r), "--profile", "converted"]) == 1
+    out = capsys.readouterr().out
+    assert "FAIL (1 findings)" in out and "departures" not in out

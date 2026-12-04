@@ -12,8 +12,9 @@ USE
   Exit 0 with no findings, 1 with findings, 2 for a usage error or a missing folder. Text output is one
   line per finding, "check <n> <table> <city> <key>: <message>" (an empty table, city or key written as
   "-"), then "PASS" or "FAIL (<k> findings)", then, for the converted profile, the two counts of
-  count_time_oddities. --json prints one object: "findings" (a list of objects with check, table, city,
-  key, message) and, for the converted profile, "time_oddities". --same-people-as (check 8) is a usage
+  count_time_oddities (left out when the release holds a symbolic link or junction or cannot be listed, as it
+  is then not read). --json prints one object: "findings" (a list of objects with check, table, city, key,
+  message) and, for the converted profile, "time_oddities" (null in that case). --same-people-as (check 8) is a usage
   error under the converted profile, where check 8 does not run.
 
   Every finding names its check by the numbers of spec 4.4 ("1" to "8"), the table and city it is about
@@ -22,7 +23,10 @@ USE
   (tables_schema.load_schema, load_codes), and the release's copies must equal them.
 
 CHECKS
-  1  Shape. run_facts.json names the layout, and has converted_from exactly when the profile is converted;
+  1  Shape. The release folder can be listed and holds no symbolic link or junction, to a file or a folder
+     (each one, or the unlistable folder, is a finding and the later checks are skipped, so nothing outside the
+     release is read; the release folder itself may be a link);
+     run_facts.json names the layout, and has converted_from exactly when the profile is converted;
      trip_step is "plain" or "routed" under the engine profile and "converted" under the converted one;
      schema.json and codes.json equal the bundled ones (of the profile); each table folder holds only <table>/<pref>/<table>_<city>.csv; households, persons, days, stays, trips
      and legs exist for every city (trips and legs may hold a header alone); offers exists, for every
@@ -88,7 +92,8 @@ CHECKS
      a person of a group missing from population, not simulated, or of population 0 is a finding.
   8  Only when same_people_as is given: the two releases have one population_seed and sampling_fraction
      (else one finding saying the check does not apply), and the households/ and persons/ lines of their
-     manifests (path and sha256) are equal.
+     manifests (path and sha256) are equal. Of the other release only run_facts.json and MANIFEST.sha256 are
+     read, and it is not scanned for links: the caller names it, and its tables are compared by hash only.
   Checks 6 to 8 run under the engine profile only; spec 7.3 applies none of them to a converted release,
   so check_release refuses same_people_as with the converted profile (ValueError), as main refuses
   --same-people-as (exit 2).
@@ -210,6 +215,9 @@ def check_release(release_dir: Path, profile: str, same_people_as: Path | None =
         return [Finding("1", "", "", "", f"the release folder cannot be read: {exc}; later checks skipped")]
     if not stat.S_ISDIR(mode):
         raise FileNotFoundError(f"{release_dir} is not a folder")
+    refused = _refuse_links(release_dir)
+    if refused:  # nothing more is read: a link could lead any later read outside the release
+        return refused
     schema, codes = load_schema(profile), load_codes()
     findings = []
     try:
@@ -434,6 +442,53 @@ def _sha256(path: Path) -> str:
         for chunk in iter(lambda: f.read(1 << 20), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+_IO_REPARSE_TAG_MOUNT_POINT = 0xA0000003  # a Windows junction's reparse tag (stat names it on Windows only)
+
+
+def _is_link(path: Path) -> bool:
+    """A symbolic link, or a Windows junction, for which os.path.islink is False: os.path.isjunction where it
+    exists (Python 3.12+), else the mount-point reparse tag of its lstat (Windows, Python 3.8+)."""
+    if os.path.islink(path):
+        return True
+    isjunction = getattr(os.path, "isjunction", None)
+    if isjunction is not None:
+        return isjunction(path)
+    try:
+        return getattr(os.lstat(path), "st_reparse_tag", 0) == _IO_REPARSE_TAG_MOUNT_POINT
+    except OSError:
+        return False
+
+
+def _refuse_links(release_dir: Path) -> list[Finding]:
+    """The check-1 findings that stop a release from being read at all: the release folder cannot be listed
+    (its links cannot be seen, while the later reads open run_facts.json, the table folders and the manifest by
+    name), or it holds symbolic links or junctions (_links_in). Empty when the release may be read."""
+    try:
+        os.listdir(release_dir)
+    except OSError as exc:
+        return [Finding("1", "", "", "", f"the release folder cannot be listed, so it cannot be checked for "
+                                         f"symbolic links: {exc}; later checks skipped")]
+    return [Finding("1", "", "", rel, "is a symbolic link or junction; a release holds none, so later checks are "
+                                      "skipped") for rel in _links_in(release_dir)]
+
+
+def _links_in(release_dir: Path) -> list[str]:
+    """The release-relative paths of every symbolic link or junction inside the release, to a file or a folder,
+    broken or not, sorted. A linked folder is listed by os.walk and pruned from it before it is entered, so each
+    link is seen once and nothing outside is walked. A folder below the release folder that cannot be listed is
+    passed over here (the manifest's walk reports it under check 1): every later read lists such a folder before
+    it opens what is in it, so none reaches a link there. Only the release folder's own entries are opened by
+    name, so _refuse_links refuses a release folder that cannot be listed. The scan runs once, before the reads;
+    a link made between the two is not seen (a release is a finished folder, not one being written). The
+    release folder itself may be a link."""
+    links = []
+    for folder, dirs, names in os.walk(release_dir, onerror=lambda exc: None):
+        found = [n for n in dirs + names if _is_link(Path(folder) / n)]
+        dirs[:] = [n for n in dirs if n not in found]
+        links += [(Path(folder) / n).relative_to(release_dir).as_posix() for n in found]
+    return sorted(links)
 
 
 def _check_manifest(release_dir: Path, findings: list) -> None:
@@ -1439,12 +1494,16 @@ def _check_same_people(release_dir: Path, facts, other_dir: Path, findings: list
 
 # ---- converted releases: departures counted, not failed (spec 7.3) ---------------------------------------
 
-def count_time_oddities(release_dir: Path) -> dict:
+def count_time_oddities(release_dir: Path) -> dict | None:
     """Count, over every stays file of a converted release, the departures spec 7.3 reports and does not
     fail: "negative_departures", stays other than a person's last whose end_s is below 0, and
     "out_of_order_departures", stays other than the first and the last whose end_s is below the end_s of
-    the stay before. A file that cannot be read is left out: check_release reports it under check 1."""
+    the stay before. A file that cannot be read is left out: check_release reports it under check 1.
+    None, with nothing read, when the release holds a symbolic link or junction or cannot be listed:
+    check_release refuses it under check 1."""
     release_dir = Path(release_dir)
+    if _refuse_links(release_dir):
+        return None
     spec, codes, scratch = load_schema("converted")["tables"]["stays"], load_codes(), []
     counts = {"negative_departures": 0, "out_of_order_departures": 0}
     for city, path in sorted(_check_table_folders(release_dir, scratch).get("stays", {}).items()):

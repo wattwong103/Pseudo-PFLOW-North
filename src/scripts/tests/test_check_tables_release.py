@@ -774,9 +774,16 @@ def test_driver_leg_at_the_far_station_is_check_5(tmp_path):
     assert checks(r) == ["5"]
 
 
-def test_passenger_leg_at_the_far_station_is_not_refused(tmp_path):
+def test_passenger_leg_at_the_far_station_needs_another_members_car(tmp_path):
+    # B3 (plan owner's ruling after the S0 review; spec 4.4 item 5, "the same limits hold for a leg"): the
+    # far-end exemption is withdrawn. Household 13101_2 has no car member, so B's ride from the far station
+    # is check 5; with one car member (B keeps car_access 0) another member has the car and it passes.
     r = build_example(tmp_path)
     b_leg(r, 1, 3, mode="3", car_role="passenger")
+    found = chk.check_release(r, "engine")
+    assert [(f.check, f.table, f.key) for f in found] == [("5", "legs", f"{B}/1/3")]
+    assert "no other member of household 13101_2 has a car" in found[0].message
+    mutate(r, "households", CITY, household("13101_2", car_members="1"))
     assert checks(r) == []
 
 

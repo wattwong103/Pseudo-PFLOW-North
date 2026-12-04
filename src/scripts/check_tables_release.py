@@ -67,9 +67,10 @@ CHECKS
      earlier than the first train. A round (trips from one home stay to the next; fallback trips left out)
      that uses an own vehicle (bicycle, car as driver, motorbike) as main mode uses it on every trip. On a
      rail or bus trip, an own vehicle is used on the home side only (the legs before the first leg of the
-     trip's mode when it leaves home, after the last when it reaches home); a ride as passenger at the far
-     end is allowed and outside the household limit; the own vehicles taken to the home station on a
-     round's first trip are those brought back from it on its last, when the round ends at home.
+     trip's mode when it leaves home, after the last when it reaches home); a ride as passenger is held to
+     the household limit wherever the leg lies, the far end included (spec 4.4 item 5); the own vehicles
+     taken to the home station on a round's first trip are those brought back from it on its last, when
+     the round ends at home.
      Profile converted runs the mode sets only (spec 7.3): a trip's main mode in 1 to 7, 6 (mix) included;
      a leg's mode in 1, 2, 3, 4, 5, 7, or 6 when its trip's mode is 6 (a converted trip's one leg holds the
      old row, so its mode is the row's). No car_role rule, no limit, no round, and no setting is read.
@@ -1114,8 +1115,9 @@ def _check_converted_modes(city: str, data: dict, findings: list) -> None:
                                         f"6 (mix) is allowed on a leg only under a trip of mode 6")
 
 
-def _role_breaches(mode, car_role, person, home, limits: dict, passenger_exempt: bool = False) -> list:
-    """What breaks the limits of driver, passenger, motorbike and bicycle for one trip or leg."""
+def _role_breaches(mode, car_role, person, home, limits: dict) -> list:
+    """What breaks the limits of driver, passenger, motorbike and bicycle for one trip or leg, wherever the leg
+    lies (spec 4.4 item 5)."""
     out = []
     driving_age, motorbike_age, cycling_age = (limits["driving_age"], limits["motorbike_age"],
                                                limits["cycling_age"])
@@ -1124,7 +1126,7 @@ def _role_breaches(mode, car_role, person, home, limits: dict, passenger_exempt:
             out.append(f"car as driver, but the person's car_access is {person.car_access}")
         if driving_age is not None and person.age < driving_age:
             out.append(f"car as driver at age {person.age}, below settings.driving_age {driving_age}")
-    if mode == CAR and car_role == "passenger" and not passenger_exempt and home is not None:
+    if mode == CAR and car_role == "passenger" and home is not None:
         others = home.car_members - person.car_access
         if others < 1:
             out.append(f"car as passenger, but no other member of household {home.household_id} has a car "
@@ -1137,8 +1139,8 @@ def _role_breaches(mode, car_role, person, home, limits: dict, passenger_exempt:
 
 
 def _check_trip_limits(trip, legs: list, stay_at: dict, person, home, limits: dict, bad) -> None:
-    """The hard limits on one trip that is not a fallback, and on its legs; on a rail or bus trip, no own
-    vehicle at the far end, where a ride as passenger is allowed and outside the household's limit."""
+    """The hard limits on one trip that is not a fallback, and on every one of its legs; on a rail or bus trip,
+    no own vehicle at the far end (a ride as passenger there is held to the household's limit like any other)."""
     key = _key_text(trip)
     for message in _role_breaches(trip.mode, trip.car_role, person, home, limits):
         bad("trips", key, message)
@@ -1153,7 +1155,7 @@ def _check_trip_limits(trip, legs: list, stay_at: dict, person, home, limits: di
     for i, leg in enumerate(legs):
         far = home_side is not None and trip.mode in TRANSIT_MODES and leg.mode != trip.mode \
             and i not in home_side
-        for message in _role_breaches(leg.mode, leg.car_role, person, home, limits, passenger_exempt=far):
+        for message in _role_breaches(leg.mode, leg.car_role, person, home, limits):
             bad("legs", _key_text(leg), message)
         vehicle = _vehicle(leg.mode, leg.car_role)
         if far and vehicle is not None:

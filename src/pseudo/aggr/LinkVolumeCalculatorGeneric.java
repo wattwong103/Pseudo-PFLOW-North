@@ -17,13 +17,13 @@ import java.util.Map;
  * Examples:
  *   # Truck (link in col 10, time in col 2, header present)
  *   mvn exec:java -Dexec.mainClass=pseudo.aggr.LinkVolumeCalculatorGeneric \
- *     -Dexec.args="/mnt/free/north/output/trajectory/truck \
- *                  /mnt/free/north/output/link_volume/truck/link_volume.csv 10"
+ *     -Dexec.args="&lt;trajectoryDir&gt;/truck \
+ *                  &lt;outputDir&gt;/truck/link_volume.csv 10"
  *
  *   # Taxi (link in col 11)
  *   mvn exec:java -Dexec.mainClass=pseudo.aggr.LinkVolumeCalculatorGeneric \
- *     -Dexec.args="/mnt/free/north/output/trajectory/taxi/tokyo \
- *                  /mnt/free/north/output/link_volume/taxi/tokyo/link_volume.csv 11"
+ *     -Dexec.args="&lt;trajectoryDir&gt;/taxi/tokyo \
+ *                  &lt;outputDir&gt;/taxi/tokyo/link_volume.csv 11"
  *
  * Output format: one row per link_id, columns are
  *   link_id, vol_hour_00, vol_hour_01, ..., vol_hour_23

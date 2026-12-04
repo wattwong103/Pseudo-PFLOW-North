@@ -277,13 +277,21 @@ def process_city(args):
             "sec": round(time.time() - t0, 1)}
 
 
+def _env_path(name: str) -> Path | None:
+    value = (os.environ.get(name) or "").strip()
+    return Path(value) if value else None
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--pref", type=int, required=True, help="prefecture code 1-47")
-    ap.add_argument("--root", type=Path, default=Path("/mnt/free/Pseudo-PFLOW-ver3"))
+    ap.add_argument("--root", type=Path,
+                    default=_env_path("PFLOW_V3_OUTPUT_ROOT"),
+                    help="Ver3 output root holding pref_NN/ (or set PFLOW_V3_OUTPUT_ROOT)")
     ap.add_argument("--drm-dir", type=Path,
-                    default=Path("/mnt/large/data/PseudoPFLOW/processing/network"))
+                    default=_env_path("PFLOW_DRM_DIR"),
+                    help="directory of drm_NN.tsv files (or set PFLOW_DRM_DIR)")
     ap.add_argument("--out-root", type=Path, required=True)
     ap.add_argument("--cities", nargs="*", help="restrict to these city codes")
     ap.add_argument("--base-date", default="2020-10-01")
@@ -291,6 +299,10 @@ def main() -> int:
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
+    if a.root is None:
+        ap.error("--root or the PFLOW_V3_OUTPUT_ROOT environment variable is required")
+    if a.drm_dir is None:
+        ap.error("--drm-dir or the PFLOW_DRM_DIR environment variable is required")
 
     pdir = a.root / f"pref_{a.pref:02d}"
     tdir = next((d for d in pdir.rglob("trip") if d.is_dir()), None)

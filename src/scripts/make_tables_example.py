@@ -38,7 +38,8 @@ FORMAT
   CSV with a header row, UTF-8, LF line ends, rows sorted by the table's key columns. Longitude and
   latitude with 7 decimals (6 in the converted example), straight_m with 1, weight with 6. straight_m is
   the engine's straight-line distance between the trip's two stays (tables_distance.straight_m).
-  route_m is empty: a plain release has no road route lengths yet. MANIFEST.sha256 lists
+  route_m is empty: a plain release has no road route lengths yet, and its run_facts.json says so with
+  settings.road_routes_used false. MANIFEST.sha256 lists
   "<sha256>  <path>" for every other file.
 
 Pure stdlib.
@@ -154,7 +155,7 @@ RUN_FACTS = {
     "run_number": 1,
     "sampling_fraction": 0.5,
     "settings": {"max_time_s": 108000, "driving_age": 18, "motorbike_age": 16, "cycling_age": 6,
-                 "max_walk_m": 3000.0, "train_service_start_s": 18000},
+                 "max_walk_m": 3000.0, "train_service_start_s": 18000, "road_routes_used": False},
     "population": [
         {"gcode": CITY, "labor": 12, "population": 2, "kept": 1, "simulated": True},
         {"gcode": CITY, "labor": 15, "population": 2, "kept": 1, "simulated": True},

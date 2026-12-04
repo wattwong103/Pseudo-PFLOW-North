@@ -1461,3 +1461,49 @@ def test_one_leg_rail_fallback_trip_home_passes(tmp_path):
     assert [(f.check, f.table, f.key) for f in found] == [("4", "trips", f"{B}/2")] and "[4]" in found[0].message
     mutate(r, "trips", CITY, where(B, {"fallback": "1"}, seq=2))
     assert checks(r) == []
+
+
+def test_missing_road_routes_used_is_check_5(tmp_path):
+    # B4: read on the plain step, as train_service_start_s; a missing setting is a finding, and the route_m rule
+    # that reads it is then not applied.
+    r = build_example(tmp_path)
+    edit_facts(r, lambda facts: facts["settings"].pop("road_routes_used"))
+    mutate(r, "trips", CITY, where(C, {"route_m": "2100.0"}, seq=1))
+    found = chk.check_release(r, "engine")
+    assert [(f.check, f.key) for f in found] == [("5", "run_facts.json")] and "road_routes_used" in found[0].message
+
+
+@pytest.mark.parametrize("value", ["false", 0, 1, None])
+def test_road_routes_used_that_is_not_true_or_false_is_check_5(tmp_path, value):
+    r = build_example(tmp_path)
+    set_settings(road_routes_used=value)(r)
+    found = chk.check_release(r, "engine")
+    assert [(f.check, f.key) for f in found] == [("5", "run_facts.json")]
+    assert f"settings.road_routes_used is {value!r}; expected true or false" in found[0].message
+
+
+def test_route_m_in_a_plain_release_needs_road_routes_used(tmp_path):
+    # B4, spec 4.2 Distances: route_m is empty in plain releases until enhancement 8 is in.
+    r = build_example(tmp_path)
+    mutate(r, "trips", CITY, where(C, {"route_m": "2100.0"}, seq=1))
+    found = chk.check_release(r, "engine")
+    assert [(f.check, f.table, f.key) for f in found] == [("4", "trips", f"{C}/1")]
+    assert "route_m 2100.0" in found[0].message and "settings.road_routes_used" in found[0].message
+    set_settings(road_routes_used=True)(r)
+    assert checks(r) == []
+
+
+def test_road_routes_used_true_keeps_the_rail_and_fallback_rules(tmp_path):
+    r = build_example(tmp_path)
+    set_settings(road_routes_used=True)(r)
+    mutate(r, "trips", CITY, where(B, {"route_m": "3000.0"}, seq=1))
+    found = chk.check_release(r, "engine")
+    assert [(f.check, f.key) for f in found] == [("4", f"{B}/1")] and "uses no road route" in found[0].message
+
+
+def test_routed_release_reads_no_road_routes_used(tmp_path):
+    r = build_example(tmp_path)
+    edit_facts(r, lambda facts: facts["settings"].pop("road_routes_used"))
+    make_routed(r)
+    mutate(r, "trips", CITY, where(C, {"route_m": "2100.0"}, seq=1))
+    assert checks(r) == []

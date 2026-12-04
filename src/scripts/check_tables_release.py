@@ -39,27 +39,31 @@ CHECKS
      place_kind home, which is at the household's home point; work and school are at the person's anchor of
      that type. Trips: seq 1..m in day order (from_seq rises with seq); each joins stays k and k + 1; a pair at
      two points has exactly one trip, a pair at one point none and touches in time; fallback is 0/1, and 1
-     only on a trip home, whose to_seq stay has place_kind home (spec 4.2, 6.1). Times: they chain from 0 through stays and trips to 86400
-     (or the last stay's later start); a trip takes at least a second and departs before 86400; only the
-     last trip's arr_s, its legs and the last stay pass 86400, and a trip arriving after 86400 reaches a
-     stay of purpose 1 (home; spec 6.2: only the trip home arrives after midnight); nothing is below 0 or
-     above settings.max_time_s, offers' time_s included. Legs: n_legs of them, numbered 1..n, chained in
-     time and space from the from_seq stay's point to the to_seq stay's point; a leg takes no time only
-     where its two points are equal; walk, bicycle, car have one leg of that mode, train, bus,
-     community bus at least one; a train trip, and a bus or community bus trip of the routed step, has
-     at least three legs whose first and last are not of its mode (access and egress; a car leg to the
-     station is one such); on the plain step a bus or community bus trip has that shape or one leg of
-     its mode, as has a fallback trip of any of the three (spec 6.1: a fallback trip has one leg). Offers: options 1..k, chosen 0/1 with exactly one chosen, matching the
-     trip's mode and car_role; none on a fallback trip; on every offers row (spec 4.2) the mode is in 1, 2,
-     3, 4, 5, 7 (never 6), car_role is filled exactly on car, and fare and n_stations are filled exactly on
-     train, bus and community bus. Distances: straight_m within 1 m of the engine's
-     straight line between the two stays; route_m empty on a rail or bus trip and on a fallback trip.
+     only on a trip home, whose to_seq stay has place_kind home (spec 4.2, 6.1). Times: they chain from 0
+     through stays and trips to 86400 (or the last stay's later start); a trip takes at least a second and
+     departs before 86400; only the last trip's arr_s, its legs and the last stay pass 86400, and a trip
+     arriving after 86400 reaches a stay of purpose 1 (home; spec 6.2: only the trip home arrives after
+     midnight); nothing is below 0 or above settings.max_time_s, offers' time_s included. Legs: n_legs of
+     them, numbered 1..n, chained in time and space from the from_seq stay's point to the to_seq stay's
+     point; a leg takes no time only where its two points are equal; walk, bicycle, car have one leg of that
+     mode, train, bus, community bus at least one; a train trip, and a bus or community bus trip of the
+     routed step, has at least three legs whose first and last are not of its mode (access and egress; a
+     car leg to the station is one such); on the plain step a bus or community bus trip has that shape or
+     one leg of its mode, as has a fallback trip of any of the three (spec 6.1: a fallback trip has one
+     leg). Offers: options 1..k, chosen 0/1 with exactly one chosen, matching the trip's mode and car_role;
+     none on a fallback trip; on every offers row (spec 4.2) the mode is in 1, 2, 3, 4, 5, 7 (never 6),
+     car_role is filled exactly on car, and fare and n_stations are filled exactly on train, bus and
+     community bus. Distances: straight_m within 1 m of the engine's straight line between the two stays;
+     route_m empty on a rail or bus trip and on a fallback trip, and, in a plain release, on every trip
+     unless settings.road_routes_used is true (spec 4.2: until enhancement 8 is in; check 5 reads the
+     setting, and where it is missing or not a boolean this rule is not applied).
      Profile converted runs only the part of spec 7.3: at most one trip leaves a stay; from_seq and to_seq
      name stays k and k + 1; n_legs 1 and one legs row per trip; straight_m within 1 m; fallback 0 (a
      value other than 0 or 1 is reported as such, 1 as a fallback a converted release cannot hold). It
      reads no settings.max_time_s.
   5  Modes and the hard limits of spec 6.2, read from settings (driving_age, motorbike_age, cycling_age,
-     max_walk_m; train_service_start_s on the plain step), a missing one being a finding. Trip and leg
+     max_walk_m; train_service_start_s on the plain step), a missing one being a finding; on the plain
+     step also road_routes_used, a JSON boolean (true or false), for the route_m rule of check 4. Trip and leg
      modes are in 1, 2, 3, 4, 5, 7; car_role is filled exactly on car, and a car trip's leg carries the
      trip's. On a trip that is not a fallback, and on its legs: driver needs car_access 1 and the driving
      age; passenger needs another member of the household with a car; motorbike the motorbike age; bicycle
@@ -132,7 +136,7 @@ OLDEST_AGE_CLASS = 85
 DAY_S = 86400  # 24:00; only the values of the day's last trip named in spec 4.2 may pass it
 ONE_LEG_MODES = (1, 2, 3)  # walk, bicycle, car: exactly one leg, of the trip's own mode
 TRANSIT_MODES = (4, 5, 7)  # train, bus, community bus: at least one leg of the trip's own mode; no road route
-BUS_MODES = (5, 7)  # bus, community bus: one leg of their own mode on the plain step (no stops until enhancement 7)
+BUS_MODES = (5, 7)  # bus, community bus: may have one leg of their own mode on the plain step (enhancement 7)
 FALLBACK_PLACE_KINDS = ("shop", "restaurant", "hospital", "building")  # place_fallback 1 only on these
 ANCHOR_PLACE_KINDS = ("work", "school")  # at the person's anchor, whose anchor_type is the same word
 STRAIGHT_M_TOLERANCE_M = 1.0
@@ -147,6 +151,7 @@ WALK, BICYCLE, CAR, TRAIN = 1, 2, 3, 4
 # The settings check 5 reads (spec 6.2): name -> whole number (True) or any number (False).
 LIMIT_SETTINGS = {"driving_age": True, "motorbike_age": True, "cycling_age": True, "max_walk_m": False}
 TRAIN_START_SETTING = "train_service_start_s"  # read on the plain step only: the routed step has timetables
+ROAD_ROUTES_SETTING = "road_routes_used"  # plain step only: true when route_m holds road-route lengths (spec 4.2)
 PLAIN_STEP = "plain"
 MANIFEST_PEOPLE_LINE = re.compile(r"[0-9a-f]{64}  ((?:households|persons)/.+)")  # the lines check 8 compares
 WEIGHT_TOLERANCE = 1e-6  # one part in a million (spec 4.4, check 7)
@@ -220,6 +225,7 @@ def check_release(release_dir: Path, profile: str, same_people_as: Path | None =
         # no check 6, 7 or 8, so it reads no setting at all.
         max_time_s = _setting(facts, "max_time_s", "4", findings) if engine else None
         limits = _limit_settings(facts, findings) if engine else None
+        road_routes_used = limits[ROAD_ROUTES_SETTING] if engine else None  # read by the route_m rule of check 4
         groups = _population_groups(facts, findings) if engine else None
         if engine:
             _check_failure_counts(facts, files.get("persons", {}), findings)
@@ -230,7 +236,7 @@ def check_release(release_dir: Path, profile: str, same_people_as: Path | None =
                 continue
             _check_ids_join(city, data, findings)
             _check_first_stay(city, data, findings)
-            _check_days(city, data, profile, trip_step, max_time_s, findings)
+            _check_days(city, data, profile, trip_step, max_time_s, road_routes_used, findings)
             if engine:
                 _check_modes(city, data, limits, findings)
                 _check_transit_trips(city, data, facts, findings)
@@ -272,6 +278,23 @@ def _setting(facts, name: str, check: str, findings: list, whole: bool = True):
                                                                    and not math.isfinite(value)):
         expected = "a whole number" if whole else "a number"
         findings.append(Finding(check, "", "", RUN_FACTS, f"settings.{name} is {value!r}; expected {expected}"))
+        return None
+    return value
+
+
+def _bool_setting(facts, name: str, check: str, findings: list):
+    """settings[name] of run_facts.json, a JSON boolean (true or false; a number or text is not one); None
+    when it cannot be had, a missing or malformed value being a finding as in _setting."""
+    if not isinstance(facts, dict):
+        return None
+    settings = facts.get("settings")
+    if not isinstance(settings, dict) or name not in settings:
+        findings.append(Finding(check, "", "", RUN_FACTS, f"settings.{name} is missing from run_facts.json; "
+                                                          f"the rule that reads it cannot be applied"))
+        return None
+    value = settings[name]
+    if not isinstance(value, bool):
+        findings.append(Finding(check, "", "", RUN_FACTS, f"settings.{name} is {value!r}; expected true or false"))
         return None
     return value
 
@@ -671,13 +694,15 @@ def _point(stay) -> tuple:
     return (stay.lon, stay.lat)
 
 
-def _check_days(city: str, data: dict, profile: str, trip_step, max_time_s, findings: list) -> None:
+def _check_days(city: str, data: dict, profile: str, trip_step, max_time_s, road_routes_used,
+                findings: list) -> None:
     """Check 4 for every listed person with at least one stay (check 3 reports a person with none).
 
     Rows are indexed by their seq, never by position, so a day that already broke checks 2 or 3 is still
     read without raising. max_time_s is None when the setting is missing (already a finding): the upper
     time bound is then not applied. trip_step is run_facts.json's (None when it cannot be read); the leg
-    shape of a bus trip depends on it.
+    shape of a bus trip depends on it. road_routes_used is settings.road_routes_used of a plain release,
+    None where it is not read or cannot be had (see _check_route_m).
 
     Under the converted profile only the part of spec 7.3 runs: at most one trip leaves a stay, from_seq
     and to_seq name two consecutive stays, each trip has n_legs 1 and one legs row, straight_m is within
@@ -720,7 +745,7 @@ def _check_days(city: str, data: dict, profile: str, trip_step, max_time_s, find
             if profile == ENGINE:
                 _check_legs(trip, legs.get(trip.seq, []), stay_at, trip_step, bad)
                 _check_offers(trip, offers.get(trip.seq, []), max_time_s, bad)
-                _check_route_m(trip, bad)
+                _check_route_m(trip, road_routes_used, bad)
             else:
                 _check_one_leg(trip, legs.get(trip.seq, []), bad)
             _check_straight_m(trip, stay_at, bad)
@@ -991,9 +1016,12 @@ def _check_straight_m(trip, stay_at: dict, bad) -> None:
                                   f"{end.seq}")
 
 
-def _check_route_m(trip, bad) -> None:
-    """route_m is empty on a rail or bus trip and on a fallback trip. No bound on a filled route_m yet
-    (stage S3)."""
+def _check_route_m(trip, road_routes_used, bad) -> None:
+    """route_m is empty on a rail or bus trip and on a fallback trip; in a plain release it is empty on every
+    trip unless settings.road_routes_used is true (spec 4.2, Distances: until enhancement 8 is in).
+    road_routes_used is None in a routed release, where it is not read, and where the setting is missing or
+    malformed (a check-5 finding): the plain-release rule is then not applied. One finding per trip: the
+    rail-or-bus and fallback rules speak first. No bound on a filled route_m yet (stage S3)."""
     key = _key_text(trip)
     if trip.route_m is not None:
         if trip.mode in TRANSIT_MODES:
@@ -1001,6 +1029,9 @@ def _check_route_m(trip, bad) -> None:
                               f"uses no road route")
         elif trip.fallback == 1:
             bad("trips", key, f"route_m {trip.route_m} on a fallback trip; it uses no road route")
+        elif road_routes_used is False:
+            bad("trips", key, f"route_m {trip.route_m} in a plain release whose settings.{ROAD_ROUTES_SETTING} "
+                              f"is false; route_m is empty until road routes are used")
 
 
 # ---- check 5: modes and the hard limits of spec 6.2 ----------------------------------------------------
@@ -1012,6 +1043,7 @@ def _limit_settings(facts, findings: list) -> dict:
               for name, whole in LIMIT_SETTINGS.items()}
     plain = isinstance(facts, dict) and facts.get("trip_step") == PLAIN_STEP
     limits[TRAIN_START_SETTING] = _setting(facts, TRAIN_START_SETTING, "5", findings) if plain else None
+    limits[ROAD_ROUTES_SETTING] = _bool_setting(facts, ROAD_ROUTES_SETTING, "5", findings) if plain else None
     return limits
 
 

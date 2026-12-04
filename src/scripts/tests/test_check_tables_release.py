@@ -1356,3 +1356,101 @@ def test_offers_on_a_fallback_trip_home_are_still_check_4(tmp_path):
     found = chk.check_release(r, "engine")
     assert [(f.check, f.table, f.key) for f in found] == [("4", "offers", f"{C}/2")]
     assert "offers rows for a fallback trip" in found[0].message
+
+
+def b_trip_1_legs(r, trip_mode, *legs):
+    """Give person B's trip 1 (home -> office, 27000 -> 29400) the main mode trip_mode and these legs, each
+    (mode, from point, to point, dep_s, arr_s); stays and straight_m are left as they are."""
+    def deg(point):
+        return {"lon": f"{point[0]:.7f}", "lat": f"{point[1]:.7f}"}
+
+    rows = [{"person_id": str(B), "trip_seq": "1", "leg_seq": str(i), "mode": str(mode), "car_role": "",
+             "from_lon": deg(start)["lon"], "from_lat": deg(start)["lat"], "to_lon": deg(end)["lon"],
+             "to_lat": deg(end)["lat"], "dep_s": str(dep), "arr_s": str(arr)}
+            for i, (mode, start, end, dep, arr) in enumerate(legs, 1)]
+
+    def replace(old):
+        kept = [x for x in old if (x["person_id"], x["trip_seq"]) != (str(B), "1")]
+        return sorted(kept + rows, key=lambda x: (int(x["person_id"]), int(x["trip_seq"]), int(x["leg_seq"])))
+
+    mutate(r, "legs", CITY, replace)
+    mutate(r, "trips", CITY, where(B, {"mode": str(trip_mode), "n_legs": str(len(legs))}, seq=1))
+
+
+ONE_LEG = ((ex.HOME_2, ex.OFFICE_B, 27000, 29400),)
+TWO_LEGS = ((ex.HOME_2, ex.STATION_NEAR_HOME_B, 27000, 27600), (ex.STATION_NEAR_HOME_B, ex.OFFICE_B, 27600, 29400))
+
+
+def b_shape_findings(r):
+    found = chk.check_release(r, "engine")
+    assert [(f.check, f.table, f.key) for f in found] == [("4", "trips", f"{B}/1")], found
+    return found[0].message
+
+
+def test_one_leg_train_trip_is_check_4(tmp_path):
+    # B2, spec 4.2 Legs: a rail trip has access, rail and egress legs.
+    r = build_example(tmp_path)
+    b_trip_1_legs(r, 4, (4,) + ONE_LEG[0])
+    assert "[4]" in b_shape_findings(r)
+
+
+def test_two_leg_train_trip_is_check_4(tmp_path):
+    r = build_example(tmp_path)
+    b_trip_1_legs(r, 4, (1,) + TWO_LEGS[0], (4,) + TWO_LEGS[1])
+    assert "[1, 4]" in b_shape_findings(r)
+
+
+def test_train_trip_whose_first_leg_is_rail_is_check_4(tmp_path):
+    r = build_example(tmp_path)
+    b_leg(r, 1, 1, mode="4")
+    assert "[4, 4, 1]" in b_shape_findings(r)
+
+
+def test_car_leg_to_the_station_is_a_first_or_last_leg(tmp_path):
+    r = build_example(tmp_path)
+    give_b_a_car(r)
+    b_leg(r, 1, 1, mode="3", car_role="driver")
+    b_leg(r, 2, 3, mode="3", car_role="driver")
+    assert checks(r) == []
+
+
+def test_one_leg_bus_trip_passes_in_a_plain_release_only(tmp_path):
+    # Spec 4.2: a plain-step bus trip has one leg until enhancement 7; a routed bus trip has stops.
+    r = build_example(tmp_path)
+    b_trip_1_legs(r, 5, (5,) + ONE_LEG[0])
+    assert checks(r) == []
+    make_routed(r)
+    assert "[5]" in b_shape_findings(r)
+
+
+def test_plain_bus_trip_of_access_bus_and_egress_passes(tmp_path):
+    r = build_example(tmp_path)
+    mutate(r, "trips", CITY, where(B, {"mode": "5"}, seq=1))
+    b_leg(r, 1, 2, mode="5")
+    assert checks(r) == []
+
+
+def test_plain_two_leg_bus_trip_is_check_4(tmp_path):
+    r = build_example(tmp_path)
+    b_trip_1_legs(r, 5, (1,) + TWO_LEGS[0], (5,) + TWO_LEGS[1])
+    assert "[1, 5]" in b_shape_findings(r)
+
+
+def test_one_leg_rail_fallback_trip_home_passes(tmp_path):
+    # Spec 6.1 (binding where the ruling is silent): a fallback trip has one leg, of the round's main mode, so a
+    # rail fallback home has no access or egress leg. B's trip 2 (office -> home) becomes one rail leg.
+    r = build_example(tmp_path)
+
+    def one_rail_leg(rows):
+        kept = [x for x in rows if (x["person_id"], x["trip_seq"]) != (str(B), "2")]
+        legs = [x for x in rows if (x["person_id"], x["trip_seq"]) == (str(B), "2")]
+        merged = dict(legs[0], mode="4", to_lon=legs[-1]["to_lon"], to_lat=legs[-1]["to_lat"],
+                      arr_s=legs[-1]["arr_s"])
+        return sorted(kept + [merged], key=lambda x: (int(x["person_id"]), int(x["trip_seq"]), int(x["leg_seq"])))
+
+    mutate(r, "legs", CITY, one_rail_leg)
+    mutate(r, "trips", CITY, where(B, {"n_legs": "1"}, seq=2))
+    found = chk.check_release(r, "engine")  # not a fallback: the three-leg shape applies
+    assert [(f.check, f.table, f.key) for f in found] == [("4", "trips", f"{B}/2")] and "[4]" in found[0].message
+    mutate(r, "trips", CITY, where(B, {"fallback": "1"}, seq=2))
+    assert checks(r) == []

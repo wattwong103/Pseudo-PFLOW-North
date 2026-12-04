@@ -46,7 +46,10 @@ CHECKS
      above settings.max_time_s, offers' time_s included. Legs: n_legs of them, numbered 1..n, chained in
      time and space from the from_seq stay's point to the to_seq stay's point; a leg takes no time only
      where its two points are equal; walk, bicycle, car have one leg of that mode, train, bus,
-     community bus at least one. Offers: options 1..k, chosen 0/1 with exactly one chosen, matching the
+     community bus at least one; a train trip, and a bus or community bus trip of the routed step, has
+     at least three legs whose first and last are not of its mode (access and egress; a car leg to the
+     station is one such); on the plain step a bus or community bus trip has that shape or one leg of
+     its mode, as has a fallback trip of any of the three (spec 6.1: a fallback trip has one leg). Offers: options 1..k, chosen 0/1 with exactly one chosen, matching the
      trip's mode and car_role; none on a fallback trip; on every offers row (spec 4.2) the mode is in 1, 2,
      3, 4, 5, 7 (never 6), car_role is filled exactly on car, and fare and n_stations are filled exactly on
      train, bus and community bus. Distances: straight_m within 1 m of the engine's
@@ -128,6 +131,7 @@ OLDEST_AGE_CLASS = 85
 DAY_S = 86400  # 24:00; only the values of the day's last trip named in spec 4.2 may pass it
 ONE_LEG_MODES = (1, 2, 3)  # walk, bicycle, car: exactly one leg, of the trip's own mode
 TRANSIT_MODES = (4, 5, 7)  # train, bus, community bus: at least one leg of the trip's own mode; no road route
+BUS_MODES = (5, 7)  # bus, community bus: one leg of their own mode on the plain step (no stops until enhancement 7)
 FALLBACK_PLACE_KINDS = ("shop", "restaurant", "hospital", "building")  # place_fallback 1 only on these
 ANCHOR_PLACE_KINDS = ("work", "school")  # at the person's anchor, whose anchor_type is the same word
 STRAIGHT_M_TOLERANCE_M = 1.0
@@ -210,6 +214,7 @@ def check_release(release_dir: Path, profile: str, same_people_as: Path | None =
         _check_tables_present(files, facts, required, findings)
         _check_manifest(release_dir, findings)
         engine = profile == ENGINE
+        trip_step = facts.get("trip_step") if isinstance(facts, dict) else None  # check 1 judges its value
         # The converted profile (spec 7.3) applies no time rule of check 4 and no limit of check 5, and runs
         # no check 6, 7 or 8, so it reads no setting at all.
         max_time_s = _setting(facts, "max_time_s", "4", findings) if engine else None
@@ -224,7 +229,7 @@ def check_release(release_dir: Path, profile: str, same_people_as: Path | None =
                 continue
             _check_ids_join(city, data, findings)
             _check_first_stay(city, data, findings)
-            _check_days(city, data, profile, max_time_s, findings)
+            _check_days(city, data, profile, trip_step, max_time_s, findings)
             if engine:
                 _check_modes(city, data, limits, findings)
                 _check_transit_trips(city, data, facts, findings)
@@ -665,12 +670,13 @@ def _point(stay) -> tuple:
     return (stay.lon, stay.lat)
 
 
-def _check_days(city: str, data: dict, profile: str, max_time_s, findings: list) -> None:
+def _check_days(city: str, data: dict, profile: str, trip_step, max_time_s, findings: list) -> None:
     """Check 4 for every listed person with at least one stay (check 3 reports a person with none).
 
     Rows are indexed by their seq, never by position, so a day that already broke checks 2 or 3 is still
     read without raising. max_time_s is None when the setting is missing (already a finding): the upper
-    time bound is then not applied.
+    time bound is then not applied. trip_step is run_facts.json's (None when it cannot be read); the leg
+    shape of a bus trip depends on it.
 
     Under the converted profile only the part of spec 7.3 runs: at most one trip leaves a stay, from_seq
     and to_seq name two consecutive stays, each trip has n_legs 1 and one legs row, straight_m is within
@@ -711,7 +717,7 @@ def _check_days(city: str, data: dict, profile: str, max_time_s, findings: list)
             elif trip.fallback == 1:
                 _check_fallback_goes_home(trip, stay_at, bad)
             if profile == ENGINE:
-                _check_legs(trip, legs.get(trip.seq, []), stay_at, bad)
+                _check_legs(trip, legs.get(trip.seq, []), stay_at, trip_step, bad)
                 _check_offers(trip, offers.get(trip.seq, []), max_time_s, bad)
                 _check_route_m(trip, bad)
             else:
@@ -846,9 +852,9 @@ def _check_fallback_goes_home(trip, stay_at: dict, bad) -> None:
                                       f"only a trip home (place_kind 'home') can be a fallback")
 
 
-def _check_legs(trip, legs: list, stay_at: dict, bad) -> None:
+def _check_legs(trip, legs: list, stay_at: dict, trip_step, bad) -> None:
     """The trip's legs (sorted by leg_seq) number n_legs, chain in time and space from the from_seq stay's
-    point to the to_seq stay's point, and fit the trip's main mode."""
+    point to the to_seq stay's point, and fit the trip's main mode (a rail or bus trip: _check_transit_shape)."""
     key = _key_text(trip)
     if not legs:
         bad("trips", key, "the trip has no leg; every trip has at least one")
@@ -890,6 +896,31 @@ def _check_legs(trip, legs: list, stay_at: dict, bad) -> None:
     elif trip.mode in TRANSIT_MODES and trip.mode not in modes:
         bad("trips", key, f"a trip of mode {trip.mode} has at least one leg of that mode; its legs have "
                           f"modes {modes}")
+    elif trip.mode in TRANSIT_MODES:
+        _check_transit_shape(trip, modes, trip_step, bad)
+
+
+def _check_transit_shape(trip, modes: list, trip_step, bad) -> None:
+    """A rail or bus trip with a leg of its own mode has access, main and egress legs (spec 4.2, Legs): at least
+    three legs, the first and the last not of the trip's mode (a car leg to the station is one such). One leg of
+    its own mode is allowed instead on a bus or community bus trip of the plain step (no stops until
+    enhancement 7) and on a fallback trip (spec 6.1: a fallback trip has one leg). A trip_step that is neither
+    plain nor routed (check 1 says so) gets no plain-step allowance."""
+    one_leg_allowed = trip.fallback == 1 or (trip.mode in BUS_MODES and trip_step == PLAIN_STEP)
+    if one_leg_allowed and modes == [trip.mode]:
+        return
+    breaks = []
+    if len(modes) < 3:
+        breaks.append(f"it has {len(modes)} legs, fewer than three")
+    if modes[0] == trip.mode:
+        breaks.append(f"its first leg is of mode {trip.mode}")
+    if modes[-1] == trip.mode:
+        breaks.append(f"its last leg is of mode {trip.mode}")
+    if breaks:
+        allowance = (f", or one leg of mode {trip.mode}" if one_leg_allowed else "")
+        bad("trips", _key_text(trip), f"a trip of mode {trip.mode} has an access leg, legs of mode {trip.mode} "
+                                      f"and an egress leg (at least three, the first and last of another mode)"
+                                      f"{allowance}; its legs have modes {modes}: {'; '.join(breaks)}")
 
 
 def _check_offers(trip, offers: list, max_time_s, bad) -> None:

@@ -122,6 +122,16 @@ public class TripGenerator_WebAPI_refactor {
 	}
 
 	public TripGenerator_WebAPI_refactor(Country japan, Network drm, Network railway, Network transitStops) throws Exception {
+		this(japan, drm, railway, transitStops, true);
+	}
+
+	/**
+	 * openSession=false is the offline path for tests: no WebAPI session is opened, so only
+	 * legs that never reach the transit branch (distance &lt;= min.transit.distance) can be
+	 * processed. Set {@link #prop} first; it is otherwise loaded only by main().
+	 */
+	TripGenerator_WebAPI_refactor(Country japan, Network drm, Network railway, Network transitStops,
+	                             boolean openSession) throws Exception {
 		super();
         this.drm = drm;
 		this.railway = railway;
@@ -154,7 +164,7 @@ public class TripGenerator_WebAPI_refactor {
 		this.sslContext = createSSLContext();
 		this.connManager = createConnManager();
 		this.httpClient = createHttpClient();
-		this.sessionId = createSession();
+		this.sessionId = openSession ? createSession() : null;
 		this.sessionCreatedAt = System.currentTimeMillis();
 	}
 
@@ -312,7 +322,7 @@ public class TripGenerator_WebAPI_refactor {
 		return ThreadLocalRandom.current().nextDouble();
 	}
 	
-	private class TripTask implements Callable<Integer> {
+	class TripTask implements Callable<Integer> {
 		private int id;
 		private final List<Person> listAgents;
 		private int error;
@@ -619,7 +629,7 @@ public class TripGenerator_WebAPI_refactor {
 //			return nodes;
 //		}
 
-		private List<Node> extractNodesFromMixedResults(JsonNode[] mixedResultsHolder, List<ETransport> nodeModes) {
+		List<Node> extractNodesFromMixedResults(JsonNode[] mixedResultsHolder, List<ETransport> nodeModes) {
 			List<Node> nodes = new ArrayList<>();
 			Node firstStationNode = null;
 			Node lastStationNode = null;
@@ -818,7 +828,7 @@ public class TripGenerator_WebAPI_refactor {
 			return String.format("%02d%02d", hours, minutes);
 		}
 
-		private int process(Person person) {
+		int process(Person person) {
 			List<SPoint> points = new ArrayList<>();
 
 			List<Activity> activities = person.getActivities();
@@ -1220,7 +1230,7 @@ public class TripGenerator_WebAPI_refactor {
 			return mapper.readTree("");
 		}
 	}
-	private static Properties prop;
+	static Properties prop; // package-private: tests set it, main() loads it
 
 	public static void main(String[] args) throws Exception {
 

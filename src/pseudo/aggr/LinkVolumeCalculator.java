@@ -27,7 +27,7 @@ public class LinkVolumeCalculator {
 		return ((unixMs + JST_OFFSET_MS) % DAY_MS + DAY_MS) % DAY_MS / TIME_INTERVAL_MS;
 	}
 
-	private static void calcurate(String filename, Map<String, Map<Long,Integer>> data) {
+	static void calcurate(String filename, Map<String, Map<Long,Integer>> data) { // package-private for tests
 		System.out.println(filename);
 		try (BufferedReader br = new BufferedReader(new FileReader(filename));){
             String line;

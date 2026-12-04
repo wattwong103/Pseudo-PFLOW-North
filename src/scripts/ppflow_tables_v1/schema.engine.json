@@ -1,0 +1,109 @@
+{
+  "layout": "ppflow_tables_v1",
+  "profile": "engine",
+  "straight_m_formula": "Hubeny's formula on the WGS84 ellipsoid (a = 6378137.0 m, e2 = 0.006694379990197585), as in the engine's jp.ac.ut.csis.pflow.geom2.DistanceUtils.distance: with dy and dx the latitude and longitude differences in radians and cy the mean latitude in radians, W = sqrt(1 - e2 sin^2 cy), M = a (1 - e2) / W^3, N = a / W, and straight_m = sqrt((dy M)^2 + (dx N cos cy)^2) metres.",
+  "tables": {
+    "households": {
+      "key": ["household_id"],
+      "columns": [
+        {"name": "household_id", "type": "str", "unit": "", "nullable": false},
+        {"name": "gcode", "type": "str", "unit": "", "nullable": false},
+        {"name": "home_lon", "type": "float", "unit": "deg", "nullable": false},
+        {"name": "home_lat", "type": "float", "unit": "deg", "nullable": false},
+        {"name": "family_type", "type": "int", "unit": "", "nullable": false},
+        {"name": "members", "type": "int", "unit": "persons", "nullable": false},
+        {"name": "car_members", "type": "int", "unit": "persons", "nullable": false}
+      ]
+    },
+    "persons": {
+      "key": ["person_id"],
+      "columns": [
+        {"name": "person_id", "type": "int", "unit": "", "nullable": false},
+        {"name": "household_id", "type": "str", "unit": "", "nullable": false},
+        {"name": "gcode", "type": "str", "unit": "", "nullable": false},
+        {"name": "age", "type": "int", "unit": "years", "nullable": false},
+        {"name": "gender", "type": "int", "unit": "", "nullable": false},
+        {"name": "age_class", "type": "int", "unit": "years", "nullable": false},
+        {"name": "role", "type": "str", "unit": "", "nullable": false},
+        {"name": "labor", "type": "int", "unit": "", "nullable": false},
+        {"name": "car_access", "type": "int", "unit": "", "nullable": false},
+        {"name": "bicycle", "type": "int", "unit": "", "nullable": false},
+        {"name": "anchor_type", "type": "str", "unit": "", "nullable": true},
+        {"name": "anchor_lon", "type": "float", "unit": "deg", "nullable": true},
+        {"name": "anchor_lat", "type": "float", "unit": "deg", "nullable": true},
+        {"name": "weight", "type": "float", "unit": "persons", "nullable": false}
+      ]
+    },
+    "days": {
+      "key": ["person_id"],
+      "columns": [
+        {"name": "person_id", "type": "int", "unit": "", "nullable": false},
+        {"name": "labor_today", "type": "int", "unit": "", "nullable": false},
+        {"name": "day_type", "type": "int", "unit": "", "nullable": false},
+        {"name": "dropped_activities", "type": "int", "unit": "activities", "nullable": false}
+      ]
+    },
+    "stays": {
+      "key": ["person_id", "seq"],
+      "columns": [
+        {"name": "person_id", "type": "int", "unit": "", "nullable": false},
+        {"name": "seq", "type": "int", "unit": "", "nullable": false},
+        {"name": "purpose", "type": "int", "unit": "", "nullable": false},
+        {"name": "lon", "type": "float", "unit": "deg", "nullable": false},
+        {"name": "lat", "type": "float", "unit": "deg", "nullable": false},
+        {"name": "place_kind", "type": "str", "unit": "", "nullable": false},
+        {"name": "place_fallback", "type": "int", "unit": "", "nullable": false},
+        {"name": "start_s", "type": "int", "unit": "s", "nullable": false},
+        {"name": "end_s", "type": "int", "unit": "s", "nullable": false}
+      ]
+    },
+    "trips": {
+      "key": ["person_id", "seq"],
+      "columns": [
+        {"name": "person_id", "type": "int", "unit": "", "nullable": false},
+        {"name": "seq", "type": "int", "unit": "", "nullable": false},
+        {"name": "from_seq", "type": "int", "unit": "", "nullable": false},
+        {"name": "to_seq", "type": "int", "unit": "", "nullable": false},
+        {"name": "dep_s", "type": "int", "unit": "s", "nullable": false},
+        {"name": "arr_s", "type": "int", "unit": "s", "nullable": false},
+        {"name": "mode", "type": "int", "unit": "", "nullable": false},
+        {"name": "car_role", "type": "str", "unit": "", "nullable": true},
+        {"name": "straight_m", "type": "float", "unit": "m", "nullable": false},
+        {"name": "route_m", "type": "float", "unit": "m", "nullable": true},
+        {"name": "fallback", "type": "int", "unit": "", "nullable": false},
+        {"name": "n_legs", "type": "int", "unit": "", "nullable": false}
+      ]
+    },
+    "legs": {
+      "key": ["person_id", "trip_seq", "leg_seq"],
+      "columns": [
+        {"name": "person_id", "type": "int", "unit": "", "nullable": false},
+        {"name": "trip_seq", "type": "int", "unit": "", "nullable": false},
+        {"name": "leg_seq", "type": "int", "unit": "", "nullable": false},
+        {"name": "mode", "type": "int", "unit": "", "nullable": false},
+        {"name": "car_role", "type": "str", "unit": "", "nullable": true},
+        {"name": "from_lon", "type": "float", "unit": "deg", "nullable": false},
+        {"name": "from_lat", "type": "float", "unit": "deg", "nullable": false},
+        {"name": "to_lon", "type": "float", "unit": "deg", "nullable": false},
+        {"name": "to_lat", "type": "float", "unit": "deg", "nullable": false},
+        {"name": "dep_s", "type": "int", "unit": "s", "nullable": false},
+        {"name": "arr_s", "type": "int", "unit": "s", "nullable": false}
+      ]
+    },
+    "offers": {
+      "key": ["person_id", "trip_seq", "option"],
+      "columns": [
+        {"name": "person_id", "type": "int", "unit": "", "nullable": false},
+        {"name": "trip_seq", "type": "int", "unit": "", "nullable": false},
+        {"name": "option", "type": "int", "unit": "", "nullable": false},
+        {"name": "mode", "type": "int", "unit": "", "nullable": false},
+        {"name": "car_role", "type": "str", "unit": "", "nullable": true},
+        {"name": "cost", "type": "float", "unit": "", "nullable": false},
+        {"name": "time_s", "type": "int", "unit": "s", "nullable": false},
+        {"name": "fare", "type": "float", "unit": "yen", "nullable": true},
+        {"name": "n_stations", "type": "int", "unit": "", "nullable": true},
+        {"name": "chosen", "type": "int", "unit": "", "nullable": false}
+      ]
+    }
+  }
+}

@@ -1479,6 +1479,39 @@ def test_one_leg_rail_fallback_trip_home_passes(tmp_path):
     assert checks(r) == []
 
 
+@pytest.mark.parametrize("mode", [4, 5, 7])
+def test_fallback_rail_or_bus_trip_with_three_legs_is_check_4(tmp_path, mode):
+    # Codex C-B1, spec 6.1: a fallback trip has one leg. B's trip 2 (office -> home) keeps its access, main and
+    # egress legs (valid when not a fallback, the plain step's bus allowance included) and becomes a fallback.
+    r = build_example(tmp_path)
+    mutate(r, "trips", CITY, where(B, {"mode": str(mode)}, seq=2))
+    b_leg(r, 2, 2, mode=str(mode))
+    assert checks(r) == []
+    mutate(r, "trips", CITY, where(B, {"fallback": "1"}, seq=2))
+    found = chk.check_release(r, "engine")
+    assert [(f.check, f.table, f.key) for f in found] == [("4", "trips", f"{B}/2")], found
+    assert "exactly one leg" in found[0].message and f"[1, {mode}, 1]" in found[0].message
+
+
+def test_fallback_trip_whose_one_leg_is_not_of_its_mode_is_check_4(tmp_path):
+    # Codex C-B1, spec 6.1: the one leg of a fallback trip is of the trip's own mode. B's trip 2 (rail, office ->
+    # home, 64800 -> 67200) becomes one walk leg from the office to home.
+    r = build_example(tmp_path)
+
+    def one_walk_leg(rows):
+        kept = [x for x in rows if (x["person_id"], x["trip_seq"]) != (str(B), "2")]
+        legs = [x for x in rows if (x["person_id"], x["trip_seq"]) == (str(B), "2")]
+        merged = dict(legs[0], mode="1", to_lon=legs[-1]["to_lon"], to_lat=legs[-1]["to_lat"],
+                      arr_s=legs[-1]["arr_s"])
+        return sorted(kept + [merged], key=lambda x: (int(x["person_id"]), int(x["trip_seq"]), int(x["leg_seq"])))
+
+    mutate(r, "legs", CITY, one_walk_leg)
+    mutate(r, "trips", CITY, where(B, {"n_legs": "1", "fallback": "1"}, seq=2))
+    found = chk.check_release(r, "engine")
+    assert [(f.check, f.table, f.key) for f in found] == [("4", "trips", f"{B}/2")], found
+    assert "exactly one leg" in found[0].message and "mode 4" in found[0].message and "[1]" in found[0].message
+
+
 def test_missing_road_routes_used_is_check_5(tmp_path):
     # B4: read on the plain step, as train_service_start_s; a missing setting is a finding, and the route_m rule
     # that reads it is then not applied.
@@ -1515,6 +1548,19 @@ def test_road_routes_used_true_keeps_the_rail_and_fallback_rules(tmp_path):
     mutate(r, "trips", CITY, where(B, {"route_m": "3000.0"}, seq=1))
     found = chk.check_release(r, "engine")
     assert [(f.check, f.key) for f in found] == [("4", f"{B}/1")] and "uses no road route" in found[0].message
+
+
+def test_road_routes_used_true_keeps_the_fallback_rule_on_a_car_trip_home(tmp_path):
+    # Codex C-B2: the fallback route_m rule, on a trip that is not rail or bus. C's trip 2 (work -> home, car as
+    # driver, one car leg) becomes a fallback with a filled route_m.
+    r = build_example(tmp_path)
+    set_settings(road_routes_used=True)(r)
+    mutate(r, "trips", CITY, where(C, {"fallback": "1"}, seq=2))
+    assert checks(r) == []
+    mutate(r, "trips", CITY, where(C, {"route_m": "2100.0"}, seq=2))
+    found = chk.check_release(r, "engine")
+    assert [(f.check, f.table, f.key) for f in found] == [("4", "trips", f"{C}/2")], found
+    assert "route_m 2100.0 on a fallback trip" in found[0].message
 
 
 def test_routed_release_reads_no_road_routes_used(tmp_path):

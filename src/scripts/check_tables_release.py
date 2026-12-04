@@ -49,14 +49,15 @@ CHECKS
      mode, train, bus, community bus at least one; a train trip, and a bus or community bus trip of the
      routed step, has at least three legs whose first and last are not of its mode (access and egress; a
      car leg to the station is one such); on the plain step a bus or community bus trip has that shape or
-     one leg of its mode, as has a fallback trip of any of the three (spec 6.1: a fallback trip has one
-     leg). Offers: options 1..k, chosen 0/1 with exactly one chosen, matching the trip's mode and car_role;
-     none on a fallback trip; on every offers row (spec 4.2) the mode is in 1, 2, 3, 4, 5, 7 (never 6),
-     car_role is filled exactly on car, and fare and n_stations are filled exactly on train, bus and
-     community bus. Distances: straight_m within 1 m of the engine's straight line between the two stays;
-     route_m empty on a rail or bus trip and on a fallback trip, and, in a plain release, on every trip
-     unless settings.road_routes_used is true (spec 4.2: until enhancement 8 is in; check 5 reads the
-     setting, and where it is missing or not a boolean this rule is not applied).
+     one leg of its mode; a fallback trip, of any mode, has exactly one leg, of its own mode (spec 6.1),
+     and the main-mode leg rules are not run on it. Offers: options 1..k, chosen 0/1 with exactly one
+     chosen, matching the trip's mode and car_role; none on a fallback trip; on every offers row (spec
+     4.2) the mode is in 1, 2, 3, 4, 5, 7 (never 6), car_role is filled exactly on car, and fare and
+     n_stations are filled exactly on train, bus and community bus. Distances: straight_m within 1 m of
+     the engine's straight line between the two stays; route_m empty on a rail or bus trip and on a
+     fallback trip, and, in a plain release, on every trip unless settings.road_routes_used is true (spec
+     4.2: until enhancement 8 is in; check 5 reads the setting, and where it is missing or not a boolean
+     this rule is not applied).
      Profile converted runs only the part of spec 7.3: at most one trip leaves a stay; from_seq and to_seq
      name stays k and k + 1; n_legs 1 and one legs row per trip; straight_m within 1 m; fallback 0 (a
      value other than 0 or 1 is reported as such, 1 as a fallback a converted release cannot hold). It
@@ -880,7 +881,9 @@ def _check_fallback_goes_home(trip, stay_at: dict, bad) -> None:
 
 def _check_legs(trip, legs: list, stay_at: dict, trip_step, bad) -> None:
     """The trip's legs (sorted by leg_seq) number n_legs, chain in time and space from the from_seq stay's
-    point to the to_seq stay's point, and fit the trip's main mode (a rail or bus trip: _check_transit_shape)."""
+    point to the to_seq stay's point, and fit the trip's main mode (a rail or bus trip: _check_transit_shape).
+    A fallback trip (fallback 1) has exactly one leg, of its own mode, whatever the mode (spec 6.1); the main-mode
+    rules are then not run, so a fault gives one finding."""
     key = _key_text(trip)
     if not legs:
         bad("trips", key, "the trip has no leg; every trip has at least one")
@@ -916,7 +919,11 @@ def _check_legs(trip, legs: list, stay_at: dict, trip_step, bad) -> None:
         bad("legs", _key_text(legs[-1]), f"the last leg ends at ({legs[-1].to_lon}, {legs[-1].to_lat}), "
                                          f"not at stay {end.seq}'s point ({end.lon}, {end.lat})")
     modes = [leg.mode for leg in legs]
-    if trip.mode in ONE_LEG_MODES and modes != [trip.mode]:
+    if trip.fallback == 1:  # spec 6.1; the mode rules below would only repeat the finding
+        if modes != [trip.mode]:
+            bad("trips", key, f"a fallback trip has exactly one leg, of its own mode {trip.mode} (spec 6.1); its "
+                              f"legs have modes {modes}")
+    elif trip.mode in ONE_LEG_MODES and modes != [trip.mode]:
         bad("trips", key, f"a trip of mode {trip.mode} has exactly one leg, of that mode; its legs have "
                           f"modes {modes}")
     elif trip.mode in TRANSIT_MODES and trip.mode not in modes:
@@ -930,9 +937,9 @@ def _check_transit_shape(trip, modes: list, trip_step, bad) -> None:
     """A rail or bus trip with a leg of its own mode has access, main and egress legs (spec 4.2, Legs): at least
     three legs, the first and the last not of the trip's mode (a car leg to the station is one such). One leg of
     its own mode is allowed instead on a bus or community bus trip of the plain step (no stops until
-    enhancement 7) and on a fallback trip (spec 6.1: a fallback trip has one leg). A trip_step that is neither
-    plain nor routed (check 1 says so) gets no plain-step allowance."""
-    one_leg_allowed = trip.fallback == 1 or (trip.mode in BUS_MODES and trip_step == PLAIN_STEP)
+    enhancement 7). A fallback trip never reaches here: _check_legs holds it to exactly one leg of its own mode
+    (spec 6.1). A trip_step that is neither plain nor routed (check 1 says so) gets no plain-step allowance."""
+    one_leg_allowed = trip.mode in BUS_MODES and trip_step == PLAIN_STEP
     if one_leg_allowed and modes == [trip.mode]:
         return
     breaks = []

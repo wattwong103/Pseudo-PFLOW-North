@@ -88,6 +88,7 @@ def test_first_stay_away_from_home_is_check_3(tmp_path):
 
 import os
 import stat
+import types
 
 import pytest
 
@@ -1641,13 +1642,42 @@ def test_junction_is_check_1_and_not_walked_into(tmp_path, monkeypatch):
     # A Windows junction is not a symbolic link to os.path.islink; it is faked here, as macOS and Linux have none.
     r = build_example(tmp_path / "release")
     junction = r / "stays" / "13"
+    inside = junction / "stays_13101.csv"  # faked as a junction too: seen only if the scan walks into stays/13
     real_isjunction = getattr(chk.os.path, "isjunction", lambda _: False)
-    monkeypatch.setattr(chk.os.path, "isjunction", lambda p: Path(p) == junction or real_isjunction(p),
+    monkeypatch.setattr(chk.os.path, "isjunction", lambda p: Path(p) in (junction, inside) or real_isjunction(p),
                         raising=False)
     found = chk.check_release(r, "engine")
     assert [(f.check, f.key) for f in found] == [("1", "stays/13")], found
     assert "junction" in found[0].message
-    assert chk._links_in(r) == ["stays/13"]  # the junction's own file is not listed: it was not walked into
+
+
+def test_junction_is_found_without_isjunction_by_its_reparse_tag(tmp_path, monkeypatch):
+    # Python before 3.12 on Windows: no os.path.isjunction; a junction's lstat carries the mount-point tag.
+    r = build_example(tmp_path / "release")
+    junction = r / "stays" / "13"
+    monkeypatch.delattr(chk.os.path, "isjunction", raising=False)
+    real_lstat = chk.os.lstat
+
+    def lstat(p, *args, **kw):
+        if Path(p) == junction:
+            return types.SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_reparse_tag=0xA0000003)
+        return real_lstat(p, *args, **kw)
+
+    monkeypatch.setattr(chk.os, "lstat", lstat)
+    assert [(f.check, f.key) for f in chk.check_release(r, "engine")] == [("1", "stays/13")]
+
+
+def test_release_folder_that_cannot_be_listed_is_refused_before_any_read(tmp_path, restore_modes):
+    # Agy review of a32c700: a release folder one may enter but not list hid its links from the scan, while the
+    # reads open run_facts.json, the table folders and the manifest by name.
+    r = build_example(tmp_path / "release")
+    (r / "run_facts.json").rename(tmp_path / "outside.json")
+    (r / "run_facts.json").symlink_to(tmp_path / "outside.json")
+    os.chmod(r, stat.S_IXUSR)
+    restore_modes.append(r)
+    found = chk.check_release(r, "engine")
+    assert len(found) == 1 and found[0].check == "1" and "cannot be listed" in found[0].message, found
+    assert chk.count_time_oddities(r) is None
 
 
 def test_converted_release_with_a_link_prints_no_counts(tmp_path, capsys):

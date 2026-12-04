@@ -23,8 +23,9 @@ USE
   (tables_schema.load_schema, load_codes), and the release's copies must equal them.
 
 CHECKS
-  1  Shape. The release holds no symbolic link, to a file or a folder (each one is a finding and the later
-     checks are skipped, so nothing outside the release is read; the release folder itself may be a link);
+  1  Shape. The release folder can be listed and holds no symbolic link or junction, to a file or a folder
+     (each one, or the unlistable folder, is a finding and the later checks are skipped, so nothing outside the
+     release is read; the release folder itself may be a link);
      run_facts.json names the layout, and has converted_from exactly when the profile is converted;
      trip_step is "plain" or "routed" under the engine profile and "converted" under the converted one;
      schema.json and codes.json equal the bundled ones (of the profile); each table folder holds only <table>/<pref>/<table>_<city>.csv; households, persons, days, stays, trips
@@ -214,11 +215,9 @@ def check_release(release_dir: Path, profile: str, same_people_as: Path | None =
         return [Finding("1", "", "", "", f"the release folder cannot be read: {exc}; later checks skipped")]
     if not stat.S_ISDIR(mode):
         raise FileNotFoundError(f"{release_dir} is not a folder")
-    links = _links_in(release_dir)
-    if links:  # nothing more is read: a link could lead any later read outside the release
-        return [Finding("1", "", "", rel, "is a symbolic link or junction; a release holds none, so later checks "
-                                          "are skipped")
-                for rel in links]
+    refused = _refuse_links(release_dir)
+    if refused:  # nothing more is read: a link could lead any later read outside the release
+        return refused
     schema, codes = load_schema(profile), load_codes()
     findings = []
     try:
@@ -445,18 +444,45 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+_IO_REPARSE_TAG_MOUNT_POINT = 0xA0000003  # a Windows junction's reparse tag (stat names it on Windows only)
+
+
 def _is_link(path: Path) -> bool:
-    """A symbolic link, or a Windows junction (os.path.islink is False for one; isjunction is Python 3.12+)."""
-    return os.path.islink(path) or getattr(os.path, "isjunction", lambda _: False)(path)
+    """A symbolic link, or a Windows junction, for which os.path.islink is False: os.path.isjunction where it
+    exists (Python 3.12+), else the mount-point reparse tag of its lstat (Windows, Python 3.8+)."""
+    if os.path.islink(path):
+        return True
+    isjunction = getattr(os.path, "isjunction", None)
+    if isjunction is not None:
+        return isjunction(path)
+    try:
+        return getattr(os.lstat(path), "st_reparse_tag", 0) == _IO_REPARSE_TAG_MOUNT_POINT
+    except OSError:
+        return False
+
+
+def _refuse_links(release_dir: Path) -> list[Finding]:
+    """The check-1 findings that stop a release from being read at all: the release folder cannot be listed
+    (its links cannot be seen, while the later reads open run_facts.json, the table folders and the manifest by
+    name), or it holds symbolic links or junctions (_links_in). Empty when the release may be read."""
+    try:
+        os.listdir(release_dir)
+    except OSError as exc:
+        return [Finding("1", "", "", "", f"the release folder cannot be listed, so it cannot be checked for "
+                                         f"symbolic links: {exc}; later checks skipped")]
+    return [Finding("1", "", "", rel, "is a symbolic link or junction; a release holds none, so later checks are "
+                                      "skipped") for rel in _links_in(release_dir)]
 
 
 def _links_in(release_dir: Path) -> list[str]:
     """The release-relative paths of every symbolic link or junction inside the release, to a file or a folder,
     broken or not, sorted. A linked folder is listed by os.walk and pruned from it before it is entered, so each
-    link is seen once and nothing outside is walked. A folder that cannot be listed is passed over here (the
-    manifest's walk reports it under check 1): every later read lists a folder before it opens what is in it,
-    so none reaches a link there. The scan runs once, before the reads; a link made between the two is not seen
-    (a release is a finished folder, not one being written). The release folder itself may be a link."""
+    link is seen once and nothing outside is walked. A folder below the release folder that cannot be listed is
+    passed over here (the manifest's walk reports it under check 1): every later read lists such a folder before
+    it opens what is in it, so none reaches a link there. Only the release folder's own entries are opened by
+    name, so _refuse_links refuses a release folder that cannot be listed. The scan runs once, before the reads;
+    a link made between the two is not seen (a release is a finished folder, not one being written). The
+    release folder itself may be a link."""
     links = []
     for folder, dirs, names in os.walk(release_dir, onerror=lambda exc: None):
         found = [n for n in dirs + names if _is_link(Path(folder) / n)]
@@ -1473,9 +1499,10 @@ def count_time_oddities(release_dir: Path) -> dict | None:
     fail: "negative_departures", stays other than a person's last whose end_s is below 0, and
     "out_of_order_departures", stays other than the first and the last whose end_s is below the end_s of
     the stay before. A file that cannot be read is left out: check_release reports it under check 1.
-    None, with nothing read, when the release holds a symbolic link: check_release refuses it under check 1."""
+    None, with nothing read, when the release holds a symbolic link or junction or cannot be listed:
+    check_release refuses it under check 1."""
     release_dir = Path(release_dir)
-    if _links_in(release_dir):
+    if _refuse_links(release_dir):
         return None
     spec, codes, scratch = load_schema("converted")["tables"]["stays"], load_codes(), []
     counts = {"negative_departures": 0, "out_of_order_departures": 0}

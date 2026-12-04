@@ -91,7 +91,8 @@ CHECKS
      a person of a group missing from population, not simulated, or of population 0 is a finding.
   8  Only when same_people_as is given: the two releases have one population_seed and sampling_fraction
      (else one finding saying the check does not apply), and the households/ and persons/ lines of their
-     manifests (path and sha256) are equal.
+     manifests (path and sha256) are equal. Of the other release only run_facts.json and MANIFEST.sha256 are
+     read, and it is not scanned for links: the caller names it, and its tables are compared by hash only.
   Checks 6 to 8 run under the engine profile only; spec 7.3 applies none of them to a converted release,
   so check_release refuses same_people_as with the converted profile (ValueError), as main refuses
   --same-people-as (exit 2).
@@ -215,7 +216,8 @@ def check_release(release_dir: Path, profile: str, same_people_as: Path | None =
         raise FileNotFoundError(f"{release_dir} is not a folder")
     links = _links_in(release_dir)
     if links:  # nothing more is read: a link could lead any later read outside the release
-        return [Finding("1", "", "", rel, "is a symbolic link; a release holds none, so later checks are skipped")
+        return [Finding("1", "", "", rel, "is a symbolic link or junction; a release holds none, so later checks "
+                                          "are skipped")
                 for rel in links]
     schema, codes = load_schema(profile), load_codes()
     findings = []
@@ -443,15 +445,23 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _is_link(path: Path) -> bool:
+    """A symbolic link, or a Windows junction (os.path.islink is False for one; isjunction is Python 3.12+)."""
+    return os.path.islink(path) or getattr(os.path, "isjunction", lambda _: False)(path)
+
+
 def _links_in(release_dir: Path) -> list[str]:
-    """The release-relative paths of every symbolic link inside the release, to a file or a folder, broken or
-    not, sorted. os.walk does not enter a linked folder (followlinks is False) but lists it, so each link is
-    seen once. A folder that cannot be listed is passed over here: the manifest's walk reports it, and no
-    later read can follow a link inside it either. The release folder itself may be a link."""
+    """The release-relative paths of every symbolic link or junction inside the release, to a file or a folder,
+    broken or not, sorted. A linked folder is listed by os.walk and pruned from it before it is entered, so each
+    link is seen once and nothing outside is walked. A folder that cannot be listed is passed over here (the
+    manifest's walk reports it under check 1): every later read lists a folder before it opens what is in it,
+    so none reaches a link there. The scan runs once, before the reads; a link made between the two is not seen
+    (a release is a finished folder, not one being written). The release folder itself may be a link."""
     links = []
     for folder, dirs, names in os.walk(release_dir, onerror=lambda exc: None):
-        links += [(Path(folder) / n).relative_to(release_dir).as_posix() for n in dirs + names
-                  if os.path.islink(Path(folder) / n)]
+        found = [n for n in dirs + names if _is_link(Path(folder) / n)]
+        dirs[:] = [n for n in dirs if n not in found]
+        links += [(Path(folder) / n).relative_to(release_dir).as_posix() for n in found]
     return sorted(links)
 
 

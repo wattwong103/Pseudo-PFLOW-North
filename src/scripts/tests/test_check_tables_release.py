@@ -1635,3 +1635,25 @@ def test_converted_release_with_a_link_is_refused_and_its_departures_not_counted
     assert chk.count_time_oddities(r) is None  # counted through the link, these would be 1 and 1
     assert chk.main([str(r), "--profile", "converted", "--json"]) == 1
     assert json.loads(capsys.readouterr().out)["time_oddities"] is None
+
+
+def test_junction_is_check_1_and_not_walked_into(tmp_path, monkeypatch):
+    # A Windows junction is not a symbolic link to os.path.islink; it is faked here, as macOS and Linux have none.
+    r = build_example(tmp_path / "release")
+    junction = r / "stays" / "13"
+    real_isjunction = getattr(chk.os.path, "isjunction", lambda _: False)
+    monkeypatch.setattr(chk.os.path, "isjunction", lambda p: Path(p) == junction or real_isjunction(p),
+                        raising=False)
+    found = chk.check_release(r, "engine")
+    assert [(f.check, f.key) for f in found] == [("1", "stays/13")], found
+    assert "junction" in found[0].message
+    assert chk._links_in(r) == ["stays/13"]  # the junction's own file is not listed: it was not walked into
+
+
+def test_converted_release_with_a_link_prints_no_counts(tmp_path, capsys):
+    r = ex.write_converted_example(tmp_path / "release")
+    (r / "stays" / "13" / "stays_13101.csv").rename(tmp_path / "outside.csv")
+    (r / "stays" / "13" / "stays_13101.csv").symlink_to(tmp_path / "outside.csv")
+    assert chk.main([str(r), "--profile", "converted"]) == 1
+    out = capsys.readouterr().out
+    assert "FAIL (1 findings)" in out and "departures" not in out

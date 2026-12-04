@@ -680,9 +680,17 @@ def test_walk_over_the_cap_is_check_5(tmp_path):
 
 
 def test_fallback_trip_is_exempt_from_the_walking_cap(tmp_path):
+    # B1 (plan owner's ruling after the S0 review): fallback 1 only on a trip home, so the exempt trip is one that
+    # reaches home. Person D's trip 3 (shop -> home, 1428.3 m) becomes a walk; max_walk_m 1000 keeps E's walk
+    # (637.0 m) within the cap while D's breaks it.
     r = build_example(tmp_path)
-    set_settings(max_walk_m=10.0)(r)
-    mutate(r, "trips", CITY, where(E, {"fallback": "1"}, seq=1))
+    set_settings(max_walk_m=1000.0)(r)
+    mutate(r, "trips", CITY, where(D, {"mode": "1"}, seq=3))
+    mutate(r, "legs", CITY, where(D, {"mode": "1"}, trip_seq=3))
+    found = chk.check_release(r, "engine")
+    assert {f.check for f in found} == {"5"}  # without the flag: the cap (and D's bicycle round) speak
+    assert [f for f in found if (f.table, f.key) == ("trips", f"{D}/3") and "max_walk_m 1000.0" in f.message]
+    mutate(r, "trips", CITY, where(D, {"fallback": "1"}, seq=3))
     assert checks(r) == []
 
 
@@ -1327,3 +1335,24 @@ def test_a_path_the_os_cannot_take_is_not_a_folder(tmp_path):
     # C4 follow-up: is_dir() read such a path as "not a folder"; the one stat must keep that, not raise ValueError.
     with pytest.raises(FileNotFoundError):
         chk.check_release(Path(str(tmp_path / "a") + "\0b"), "engine")
+
+
+# ---- after the S0 review: rules B1 to B4 of the plan owner's ruling (4 Dec) --------------------------------
+
+def test_fallback_on_an_outbound_trip_is_check_4(tmp_path):
+    # B1, spec 4.2 trips.fallback and 6.1: the fallback is the trip home's. E's trip 1 goes to school.
+    r = build_example(tmp_path)
+    mutate(r, "trips", CITY, where(E, {"fallback": "1"}, seq=1))
+    found = chk.check_release(r, "engine")
+    assert [(f.check, f.table, f.key) for f in found] == [("4", "trips", f"{E}/1")]
+    assert "fallback 1" in found[0].message and "'school'" in found[0].message
+
+
+def test_offers_on_a_fallback_trip_home_are_still_check_4(tmp_path):
+    # B1 keeps the offers rule: C's trip 2 reaches home, so only the offers rule speaks.
+    r = build_example(tmp_path)
+    make_routed(r, [dict(x, trip_seq="2") for x in offers_of_c()])
+    mutate(r, "trips", CITY, where(C, {"fallback": "1"}, seq=2))
+    found = chk.check_release(r, "engine")
+    assert [(f.check, f.table, f.key) for f in found] == [("4", "offers", f"{C}/2")]
+    assert "offers rows for a fallback trip" in found[0].message

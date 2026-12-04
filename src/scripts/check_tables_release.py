@@ -38,7 +38,8 @@ CHECKS
      purpose; place_fallback is 0/1, and 1 only on shop, restaurant, hospital, building; purpose home is
      place_kind home, which is at the household's home point; work and school are at the person's anchor of
      that type. Trips: seq 1..m in day order (from_seq rises with seq); each joins stays k and k + 1; a pair at
-     two points has exactly one trip, a pair at one point none and touches in time; fallback is 0/1. Times: they chain from 0 through stays and trips to 86400
+     two points has exactly one trip, a pair at one point none and touches in time; fallback is 0/1, and 1
+     only on a trip home, whose to_seq stay has place_kind home (spec 4.2, 6.1). Times: they chain from 0 through stays and trips to 86400
      (or the last stay's later start); a trip takes at least a second and departs before 86400; only the
      last trip's arr_s, its legs and the last stay pass 86400, and a trip arriving after 86400 reaches a
      stay of purpose 1 (home; spec 6.2: only the trip home arrives after midnight); nothing is below 0 or
@@ -707,6 +708,8 @@ def _check_days(city: str, data: dict, profile: str, max_time_s, findings: list)
             elif profile != ENGINE and trip.fallback != 0:
                 bad("trips", _key_text(trip), f"fallback {trip.fallback} in a converted release; spec 7.3 has "
                                               f"fallback 0 on every converted trip")
+            elif trip.fallback == 1:
+                _check_fallback_goes_home(trip, stay_at, bad)
             if profile == ENGINE:
                 _check_legs(trip, legs.get(trip.seq, []), stay_at, bad)
                 _check_offers(trip, offers.get(trip.seq, []), max_time_s, bad)
@@ -832,6 +835,15 @@ def _check_times(stays: list, trips: list, legs: dict, stay_at: dict, max_time_s
         value = getattr(row, name)
         if value < 0 or (max_time_s is not None and value > max_time_s):
             bad(table, _key_text(row), f"{name} {value} is outside 0 .. settings.max_time_s ({max_time_s})")
+
+
+def _check_fallback_goes_home(trip, stay_at: dict, bad) -> None:
+    """Engine profile: fallback 1 only on a trip home, one whose to_seq stay has place_kind home (spec 4.2,
+    trips.fallback; 6.1, "a trip home does not fail"). A to_seq that names no stay is reported elsewhere."""
+    end = stay_at.get(trip.to_seq)
+    if end is not None and not _is_home(end):
+        bad("trips", _key_text(trip), f"fallback 1 on a trip to stay {end.seq} of place_kind {end.place_kind!r}; "
+                                      f"only a trip home (place_kind 'home') can be a fallback")
 
 
 def _check_legs(trip, legs: list, stay_at: dict, bad) -> None:

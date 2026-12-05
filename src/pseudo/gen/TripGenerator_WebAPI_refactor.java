@@ -96,6 +96,17 @@ public class TripGenerator_WebAPI_refactor {
 	private final AtomicInteger selectedBusOnly = new AtomicInteger();
 	private final AtomicInteger selectedTrainOnly = new AtomicInteger();
 	private final AtomicInteger selectedMixed = new AtomicInteger();
+	// Legs whose origin or destination has a NaN or infinite coordinate: no route request is
+	// made, and the leg takes the no-route path (as when neither road nor transit gives a mode).
+	private final AtomicInteger nonFiniteCoordSkipCount = new AtomicInteger();
+
+	int nonFiniteCoordinateSkips() {
+		return nonFiniteCoordSkipCount.get();
+	}
+
+	static boolean isFinite(GLonLat p) {
+		return Double.isFinite(p.getLon()) && Double.isFinite(p.getLat());
+	}
 
 	// Feature A: Transit stop reachability precheck
 	private final Network transitStops;
@@ -880,15 +891,25 @@ public class TripGenerator_WebAPI_refactor {
 						double distance = DistanceUtils.distance(oll, dll);
 
 						int currentTripId = ++tripCounter;
+						// A NaN distance (NaN coordinate) is not > 0, so the guard is part of the test.
+						boolean finiteLeg = isFinite(oll) && isFinite(dll);
 
-						if (distance > 0) {
+						if (distance > 0 || !finiteLeg) {
 							ETransport nextMode;
-							Map<String, String> mixedparams = getStringStringMap(oll, dll, startTime);
-
 							JsonNode[] mixedResultsHolder = new JsonNode[1];
+							Route route = null;
 
-							Route route = routing.getRoute(drm, oll.getLon(), oll.getLat(), dll.getLon(), dll.getLat());
-							nextMode = determineTransportMode(person, distance, route, mixedparams, mixedResultsHolder);
+							if (finiteLeg) {
+								Map<String, String> mixedparams = getStringStringMap(oll, dll, startTime);
+								route = routing.getRoute(drm, oll.getLon(), oll.getLat(), dll.getLon(), dll.getLat());
+								nextMode = determineTransportMode(person, distance, route, mixedparams, mixedResultsHolder);
+							} else {
+								// No road route and no WebAPI query for a bad coordinate. NOT_DEFINED is
+								// what determineTransportMode returns when neither gives a mode, so the
+								// leg goes down that same no-route path below; the person is kept.
+								nonFiniteCoordSkipCount.incrementAndGet();
+								nextMode = ETransport.NOT_DEFINED;
+							}
 
 							int multiplier = calculateMultiplier(nextMode);
 							long travelTime = 0;
@@ -1626,6 +1647,7 @@ public class TripGenerator_WebAPI_refactor {
 		System.out.println("  Mixed-route API queries: " + worker.mixedQueryCount.get());
 		System.out.println("  Transit available (best candidate found): " + worker.mixedTransitAvailable.get());
 		System.out.println("  No valid candidate: " + worker.mixedNoStationCount.get());
+		System.out.println("  Legs with a non-finite coordinate (no route request, no-route path): " + worker.nonFiniteCoordSkipCount.get());
 		System.out.println("  Candidates evaluated: " + worker.mixedCandidateTotal.get()
 			+ " (bus-only: " + worker.mixedCandidateBusOnly.get()
 			+ ", train-only: " + worker.mixedCandidateTrainOnly.get()

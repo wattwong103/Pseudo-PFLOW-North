@@ -340,4 +340,105 @@ public class WebApiTrajectoryFixesTest {
 		assertTrue(train.contains("R2"), "the rail run follows the railway through R2: " + train);
 		assertTrue(idsWithMode(nodes, modes, ETransport.BUS).isEmpty(), "a rail run is never BUS");
 	}
+
+	// ---------------------------------------------------------------- non-finite coordinates (C3)
+
+	/** Every trip and trajectory point of a person, one per line, as the writers would see them. */
+	private static String dump(Person person) {
+		StringBuilder sb = new StringBuilder();
+		for (Trip t : person.listTrips()) {
+			sb.append(String.format("T %d.%d %s %s %s dep=%d arr=%d %s,%s -> %s,%s\n", t.getTripId(), t.getSubtripId(),
+					t.getTransport(), t.getRepMode(), t.getPurpose(), t.getDepTime(), t.getArrTime(),
+					t.getOrigin().getLon(), t.getOrigin().getLat(), t.getDestination().getLon(), t.getDestination().getLat()));
+		}
+		for (SPoint p : person.getTrajectory()) {
+			sb.append(String.format("P %d %s,%s %d %s %s %s\n", p.getTripId(), p.getLon(), p.getLat(),
+					p.getTimeStamp().getTime(), p.getTransport(), p.getPurpose(), p.getLink()));
+		}
+		return sb.toString();
+	}
+
+	/** A Dijkstra that counts the road-route requests it is given. */
+	private static final class CountingDijkstra extends jp.ac.ut.csis.pflow.routing4.logic.Dijkstra {
+		int calls;
+
+		CountingDijkstra() {
+			super(new jp.ac.ut.csis.pflow.routing4.logic.linkcost.LinkCost());
+		}
+
+		@Override
+		public jp.ac.ut.csis.pflow.routing4.res.Route getRoute(Network network, double depx, double depy, double arrx, double arry) {
+			calls++;
+			return super.getRoute(network, depx, depy, arrx, arry);
+		}
+	}
+
+	@Test
+	public void validCoordinatesGiveTheSameTripsAndTrajectoryAsBefore() throws Exception {
+		// Recorded at ebcf933, before the coordinate guard: a walk leg, a zero-distance leg and a
+		// leg back home, for a person with no car and no bike.
+		TripGenerator_WebAPI_refactor gen = generator(roadLine(), new Network());
+		Person person = new Person(null, 7L, 40, EGender.MALE, ELabor.WORKER);
+		GLonLat home = new GLonLat(LON_A, LAT_ROAD, "13101");
+		GLonLat office = new GLonLat(LON_B, LAT_ROAD, "13101");
+		person.getActivities().add(new Activity(home, 0L, 8L * 3600L, EPurpose.HOME));
+		person.getActivities().add(new Activity(office, 8L * 3600L, 12L * 3600L, EPurpose.OFFICE));
+		person.getActivities().add(new Activity(office, 12L * 3600L, 13L * 3600L, EPurpose.EATING));
+		person.getActivities().add(new Activity(home, 18L * 3600L, 24L * 3600L, EPurpose.HOME));
+
+		gen.new TripTask(0, Collections.singletonList(person)).process(person);
+
+		assertEquals(GOLDEN_VALID, dump(person));
+	}
+
+	// The zero-distance leg's point uses next.getStartTime() (seconds) as ms: pre-existing, kept.
+	private static final String GOLDEN_VALID = ""
+			+ "T 1.0 WALK WALK OFFICE dep=28512 arr=28800 139.7,35.68 -> 139.706,35.68\n"
+			+ "T 2.0 NOT_DEFINED NOT_DEFINED EATING dep=43200 arr=43200 139.706,35.68 -> 139.706,35.68\n"
+			+ "T 3.0 WALK WALK HOME dep=64512 arr=64800 139.706,35.68 -> 139.7,35.68\n"
+			+ "P 1 139.7,35.68 1601506512000 WALK OFFICE null\n"
+			+ "P 1 139.703,35.68 1601506656000 WALK OFFICE L1\n"
+			+ "P 1 139.706,35.68 1601506800000 WALK OFFICE L2\n"
+			+ "P 2 139.706,35.68 1601478043200 NOT_DEFINED EATING null\n"
+			+ "P 3 139.706,35.68 1601542512000 WALK HOME null\n"
+			+ "P 3 139.703,35.68 1601542655999 WALK HOME L2\n"
+			+ "P 3 139.7,35.68 1601542800000 WALK HOME L1\n";
+
+	@Test
+	public void aLegWithANonFiniteCoordinateMakesNoRouteRequestAndTakesTheNoRoutePath() throws Exception {
+		double[][] bad = {
+				{LON_A, LAT_ROAD, Double.POSITIVE_INFINITY, LAT_ROAD},          // destination lon +Inf: distance +Inf, so BASE routed it
+				{Double.NaN, LAT_ROAD, LON_B, LAT_ROAD},                       // origin lon NaN: distance NaN, BASE wrote a stay point
+				{LON_A, Double.NEGATIVE_INFINITY, LON_B, LAT_ROAD},             // origin lat -Inf
+				{LON_A, LAT_ROAD, LON_B, Double.NaN}};                          // destination lat NaN
+		for (double[] c : bad) {
+			// min.transit.distance 0: a finite leg of any length would query the WebAPI, and the
+			// generator has no session, so a request would throw.
+			TripGenerator_WebAPI_refactor.prop.setProperty("min.transit.distance", "0");
+			TripGenerator_WebAPI_refactor gen = generator(roadLine(), new Network());
+			Person person = new Person(null, 8L, 40, EGender.MALE, ELabor.WORKER);
+			long start = 8L * 3600L;
+			person.getActivities().add(new Activity(new GLonLat(c[0], c[1], "13101"), 0L, start, EPurpose.HOME));
+			person.getActivities().add(new Activity(new GLonLat(c[2], c[3], "13101"), start, 9L * 3600L, EPurpose.OFFICE));
+			TripGenerator_WebAPI_refactor.TripTask task = gen.new TripTask(0, Collections.singletonList(person));
+			CountingDijkstra routing = new CountingDijkstra();
+			task.routing = routing;
+			String which = java.util.Arrays.toString(c);
+
+			task.process(person);
+
+			assertEquals(0, routing.calls, "no road-route request for " + which);
+			assertEquals(1, gen.nonFiniteCoordinateSkips(), "the skip is counted for " + which);
+			assertEquals(1, person.listTrips().size(), "the person keeps the leg: " + which);
+			Trip trip = person.listTrips().get(0);
+			assertEquals(ETransport.NOT_DEFINED, trip.getTransport(), "no-route leg for " + which);
+			assertEquals(start, trip.getDepTime());
+			assertEquals(start, trip.getArrTime());
+			// The no-route path writes two points at the origin, at the activity start and 300 ms later.
+			List<SPoint> pts = person.getTrajectory();
+			assertEquals(2, pts.size(), "two no-route points for " + which);
+			assertEquals(trip.getTripId(), pts.get(0).getTripId());
+			assertEquals(ETransport.NOT_DEFINED, pts.get(0).getTransport());
+		}
+	}
 }

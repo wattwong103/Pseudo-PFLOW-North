@@ -699,18 +699,19 @@ public class TripGenerator_WebAPI_refactor {
 		 * Resolve one stop-to-stop run and append its geometry.
 		 *
 		 * Rail (transportation == 2) is routed over the railway network as before.
-		 * Bus (transportation == 3) runs on roads, so it is routed over the DRM road
-		 * network and labelled ETransport.BUS. If no route is found, or both stops snap
+		 * Everything else runs on roads: bus (3), and any other mode whose features carry
+		 * a station name (such as a walk transfer, 4), is routed over the DRM road network
+		 * and labelled with its own mode (getTransport). If no route is found, or both stops snap
 		 * to the same node, the two stops are still emitted, so a leg is never silently
 		 * dropped -- an approximate line beats a teleport.
 		 */
 		private void appendStationRun(List<Node> nodes, List<ETransport> nodeModes,
 		                              Node from, Node to, int transportation) {
-			boolean isBus = transportation == 3;
-			Network network = isBus ? drm : railway;
-			ETransport mode = isBus ? ETransport.BUS : ETransport.TRAIN;
+			boolean isRail = transportation == 2;
+			Network network = isRail ? railway : drm;
+			ETransport mode = isRail ? ETransport.TRAIN : getTransport(transportation);
 
-			LinkCost linkCost = new LinkCost(isBus ? DrmTransport.VEHICLE : Transport.RAILWAY);
+			LinkCost linkCost = new LinkCost(isRail ? Transport.RAILWAY : DrmTransport.VEHICLE);
 			Dijkstra routing = new Dijkstra(linkCost);
 			Route route = routing.getRoute(network, from.getLon(), from.getLat(),
 			                               to.getLon(), to.getLat());

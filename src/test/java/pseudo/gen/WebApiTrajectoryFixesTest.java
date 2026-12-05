@@ -293,6 +293,39 @@ public class WebApiTrajectoryFixesTest {
 	}
 
 	@Test
+	public void busThenRailInOneRouteKeepsEachRunsNetworkAndMode() throws Exception {
+		TripGenerator_WebAPI_refactor gen = generator(roadLine(), railLine());
+		JsonNode[] holder = route(
+				feature("stopA", LON_A, LAT_ROAD, "Stop A", 3),
+				feature("stopB", LON_B, LAT_ROAD, "Stop B", 3),
+				feature("stR1", LON_A, LAT_RAIL, "Station 1", 2),   // bus straight onto rail
+				feature("stR3", LON_B, LAT_RAIL, "Station 3", 2));
+
+		List<ETransport> modes = new ArrayList<>();
+		List<Node> nodes = gen.new TripTask(0, Collections.emptyList()).extractNodesFromMixedResults(holder, modes);
+
+		List<String> bus = idsWithMode(nodes, modes, ETransport.BUS);
+		List<String> train = idsWithMode(nodes, modes, ETransport.TRAIN);
+		assertTrue(bus.contains("M") && bus.stream().noneMatch(id -> id.startsWith("R")), "bus run on the road: " + bus);
+		assertTrue(train.contains("R2") && !train.contains("M"), "rail run on the railway: " + train);
+		assertTrue(nodes.indexOf(new Node("M", 0, 0)) < nodes.indexOf(new Node("R2", 0, 0)), "in route order");
+	}
+
+	@Test
+	public void aStationRunOfAnotherModeIsNotRail() throws Exception {
+		TripGenerator_WebAPI_refactor gen = generator(roadLine(), railLine());
+		JsonNode[] holder = route(   // a walk transfer whose features carry station names
+				feature("stA", LON_A, LAT_ROAD, "Station A exit", 4),
+				feature("stB", LON_B, LAT_ROAD, "Station B exit", 4));
+
+		List<ETransport> modes = new ArrayList<>();
+		List<Node> nodes = gen.new TripTask(0, Collections.emptyList()).extractNodesFromMixedResults(holder, modes);
+
+		assertTrue(idsWithMode(nodes, modes, ETransport.TRAIN).isEmpty(), "only code 2 is rail");
+		assertTrue(idsWithMode(nodes, modes, ETransport.WALK).contains("M"), "walked on the road, labelled WALK");
+	}
+
+	@Test
 	public void railRunIsStillRoutedOnTheRailwayAndLabelledTrain() throws Exception {
 		TripGenerator_WebAPI_refactor gen = generator(roadLine(), railLine());
 		JsonNode[] holder = route(

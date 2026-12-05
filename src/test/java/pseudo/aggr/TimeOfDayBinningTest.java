@@ -157,6 +157,34 @@ public class TimeOfDayBinningTest {
 		}
 	}
 
+	@Test
+	public void meshClosesAPersonInTheMeshReachedLastNotInALaterEarlierRow() throws Exception {
+		double lon1 = 139.700, lat1 = 35.680, lon2 = 139.800, lat2 = 35.700, lon3 = 139.600, lat3 = 35.600;
+		writeFile("trajectory_13101.csv",
+				// person 1: M1 at 07:00, M2 at 08:00, then an out-of-order M3 row at 07:30 as the last
+				// row; person 2 starts next, so person 1 is closed in the "next person" branch
+				row(1, jstMs(7, 0), lon1, lat1, 1, ""),
+				row(1, jstMs(8, 0), lon2, lat2, 1, ""),
+				row(1, jstMs(7, 30), lon3, lat3, 1, ""),
+				// person 2: the same rows, last in the file, so closed by the end-of-file loop
+				row(2, jstMs(7, 0), lon1, lat1, 1, ""),
+				row(2, jstMs(8, 0), lon2, lat2, 1, ""),
+				row(2, jstMs(7, 30), lon3, lat3, 1, ""));
+		Path out = tmp.resolve("out-closeout/mesh_volume.csv");
+
+		MeshVolumeCalculator.main(new String[] {tmp.resolve("in").toString(), out.toString(), "2020-10-01"});
+
+		Map<String, int[]> vols = readVolumes(out);
+		int[] m1 = vols.get(MeshUtils.createMesh(4, lon1, lat1).getCode());
+		int[] m2 = vols.get(MeshUtils.createMesh(4, lon2, lat2).getCode());
+		int[] m3 = vols.get(MeshUtils.createMesh(4, lon3, lat3).getCode());
+		for (int i = 0; i < 240; i++) {
+			assertEquals(i <= 70 ? 2 : 0, m1[i], "M1 step " + i);
+			assertEquals(i > 70 ? 2 : 0, m2[i], "M2 step " + i + " (both persons end the day in M2)");
+			assertEquals(0, m3[i], "M3 step " + i + " (the 07:30 row is behind the step reached; it adds nothing)");
+		}
+	}
+
 	// ---------------------------------------------------------------- link (de106a1)
 
 	@Test

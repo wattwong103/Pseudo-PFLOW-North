@@ -73,10 +73,14 @@ public class MeshVolumeCalculator {
             	}
            
             	// Never rewind: a row earlier than the last step reached (overlapping legs)
-            	// adds nothing, and must not make later rows count those steps again.
+            	// adds nothing, and must not make later rows count those steps again, nor
+            	// move the person: the close-out counts the rest of the day in the mesh where
+            	// prestep was reached. Decided before prestep and preid change.
+            	if (preid != id || step >= prestep) {
+            		prevals = vals;
+            	}
             	prestep = (preid == id) ? Math.max(prestep, step) : step;
             	preid = id;
-            	prevals = vals;
             }
             // the file's last person: to the end of the day
             if (prevals != null) {

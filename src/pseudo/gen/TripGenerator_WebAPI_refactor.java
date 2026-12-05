@@ -10,6 +10,7 @@ import jp.ac.ut.csis.pflow.routing4.logic.Dijkstra;
 import jp.ac.ut.csis.pflow.routing4.logic.linkcost.LinkCost;
 import jp.ac.ut.csis.pflow.routing4.logic.transport.ITransport;
 import jp.ac.ut.csis.pflow.routing4.logic.transport.Transport;
+import jp.ac.ut.csis.pflow.routing4.logic.transport.DrmTransport;
 import jp.ac.ut.csis.pflow.routing4.res.Link;
 import jp.ac.ut.csis.pflow.routing4.res.Network;
 import jp.ac.ut.csis.pflow.routing4.res.Node;
@@ -121,6 +122,16 @@ public class TripGenerator_WebAPI_refactor {
 	}
 
 	public TripGenerator_WebAPI_refactor(Country japan, Network drm, Network railway, Network transitStops) throws Exception {
+		this(japan, drm, railway, transitStops, true);
+	}
+
+	/**
+	 * openSession=false is the offline path for tests: no WebAPI session is opened, so only
+	 * legs that never reach the transit branch (distance &lt;= min.transit.distance) can be
+	 * processed. Set {@link #prop} first; it is otherwise loaded only by main().
+	 */
+	TripGenerator_WebAPI_refactor(Country japan, Network drm, Network railway, Network transitStops,
+	                             boolean openSession) throws Exception {
 		super();
         this.drm = drm;
 		this.railway = railway;
@@ -153,7 +164,7 @@ public class TripGenerator_WebAPI_refactor {
 		this.sslContext = createSSLContext();
 		this.connManager = createConnManager();
 		this.httpClient = createHttpClient();
-		this.sessionId = createSession();
+		this.sessionId = openSession ? createSession() : null;
 		this.sessionCreatedAt = System.currentTimeMillis();
 	}
 
@@ -311,7 +322,7 @@ public class TripGenerator_WebAPI_refactor {
 		return ThreadLocalRandom.current().nextDouble();
 	}
 	
-	private class TripTask implements Callable<Integer> {
+	class TripTask implements Callable<Integer> {
 		private int id;
 		private final List<Person> listAgents;
 		private int error;
@@ -366,15 +377,16 @@ public class TripGenerator_WebAPI_refactor {
 			}
 		}
 
+		/**
+		 * Turn a time of day into a trajectory timestamp. {@code date.getTime()} holds a signed
+		 * offset in ms from midnight; the result is baseYear-10-01 00:00 JST plus that offset.
+		 * A negative offset (a leg that departs before midnight to reach a 00:05 activity) lands
+		 * on 30 September, matching the trip row's negative departure. The old version set YEAR
+		 * and MONTH on a 1969-12-31 wall clock, which kept day 31 and jumped to 31 October.
+		 * For offsets in [0, 31 days) both versions give the same instant.
+		 */
 		private void configureCalendar(Calendar calendar, Date date) {
-			TimeZone timeZone = TimeZone.getTimeZone("Asia/Tokyo");
-			calendar.setTime(date);
-			calendar.setTimeZone(timeZone);
-			calendar.add(Calendar.MILLISECOND, -timeZone.getOffset(calendar.getTimeInMillis()));
-			// Set trajectory output to target calendar year and month directly
-			int baseYear = Integer.parseInt(prop.getProperty("trajectory.baseYear", "2020"));
-			calendar.set(Calendar.YEAR, baseYear);
-			calendar.set(Calendar.MONTH, Calendar.OCTOBER);
+			calendar.setTimeInMillis(trajectoryEpochMs(baseYear()) + date.getTime());
 		}
 
 		private ETransport determineTransportMode(Person person, double distance, Route route, Map<String, String> mixedparams, JsonNode[] mixedResultsHolder){
@@ -581,11 +593,16 @@ public class TripGenerator_WebAPI_refactor {
 			}
 		}
 
-		private List<Trip> handleMixedTransport(ETransport nextMode, EPurpose purpose, JsonNode[] mixedResultsHolder, List<SPoint> subpoints, List<SPoint> points, Activity next, Route route, long startTime, long endTime, LonLat oll, LonLat dll) {
+		List<Trip> handleMixedTransport(ETransport nextMode, EPurpose purpose, JsonNode[] mixedResultsHolder, List<SPoint> subpoints, List<SPoint> points, Activity next, Route route, long startTime, long endTime, LonLat oll, LonLat dll) {
 			long mixedTime = mixedResultsHolder[0].path("total_time").asLong() * 60;
-			endTime += mixedTime;
 			long travelTime = mixedTime;
 			long depTime = next.getStartTime() - travelTime;
+			// Same window as the walk/bicycle/car branch: the traveller departs at depTime and
+			// arrives when the activity starts. Stamping [activityStart, activityStart + mixedTime]
+			// put the transit trajectory one travel time behind its Trip rows. This diverges from
+			// upstream (PangYanbo/Pseudo-PFLOW 65915d9), which kept the late window here.
+			startTime = depTime;
+			endTime = next.getStartTime();
 
 			List<ETransport> nodeModes = new ArrayList<>();
 			List<Node> nodes = extractNodesFromMixedResults(mixedResultsHolder, nodeModes);
@@ -618,7 +635,7 @@ public class TripGenerator_WebAPI_refactor {
 //			return nodes;
 //		}
 
-		private List<Node> extractNodesFromMixedResults(JsonNode[] mixedResultsHolder, List<ETransport> nodeModes) {
+		List<Node> extractNodesFromMixedResults(JsonNode[] mixedResultsHolder, List<ETransport> nodeModes) {
 			List<Node> nodes = new ArrayList<>();
 			Node firstStationNode = null;
 			Node lastStationNode = null;
@@ -626,6 +643,7 @@ public class TripGenerator_WebAPI_refactor {
 			JsonNode routeData = mixedResultsHolder[0].path("features");
 			boolean previousHasStation = false;
 			int previousTransportation = -1;
+			int stationRunTransportation = -1;
 
 			for (JsonNode feature : routeData) {
 				JsonNode coordinates = feature.path("geometry").path("coordinates");
@@ -637,18 +655,12 @@ public class TripGenerator_WebAPI_refactor {
 					(previousTransportation != -1 && previousTransportation != currentTransportation)) {
 
 					if (firstStationNode != null && lastStationNode != null && !firstStationNode.equals(lastStationNode)){
-						LinkCost linkCost = new LinkCost(Transport.RAILWAY);
-						Dijkstra routing = new Dijkstra(linkCost);
-						Route route = routing.getRoute(railway,	firstStationNode.getLon(), firstStationNode.getLat(), lastStationNode.getLon(), lastStationNode.getLat());
-
-						if (route != null && route.numNodes() > 0){
-							List<Node> rail_nodes = route.listNodes();
-							nodes.addAll(rail_nodes);
-							for (int j = 0; j < rail_nodes.size(); j++) nodeModes.add(ETransport.TRAIN);
-						}
+						appendStationRun(nodes, nodeModes, firstStationNode, lastStationNode,
+						                 stationRunTransportation);
 					}
 					firstStationNode = null;
 					lastStationNode = null;
+					stationRunTransportation = -1;
 				}
 
 				if (!currentHasStation && coordinates.isArray()) {
@@ -668,6 +680,7 @@ public class TripGenerator_WebAPI_refactor {
 						firstStationNode = node;
 					}
 					lastStationNode = node;
+					stationRunTransportation = currentTransportation;
 				}
 
 				previousHasStation = currentHasStation;
@@ -676,17 +689,43 @@ public class TripGenerator_WebAPI_refactor {
 
 			// process final station segment
 			if (firstStationNode != null && lastStationNode != null && !firstStationNode.equals(lastStationNode)) {
-				LinkCost linkCost = new LinkCost(Transport.RAILWAY);
-				Dijkstra routing = new Dijkstra(linkCost);
-				Route route = routing.getRoute(railway, firstStationNode.getLon(), firstStationNode.getLat(), lastStationNode.getLon(), lastStationNode.getLat());
-				if (route != null && route.numNodes() > 0) {
-					List<Node> rail_nodes = route.listNodes();
-					nodes.addAll(rail_nodes);
-					for (int j = 0; j < rail_nodes.size(); j++) nodeModes.add(ETransport.TRAIN);
-				}
+				appendStationRun(nodes, nodeModes, firstStationNode, lastStationNode,
+				                 stationRunTransportation);
 			}
-			// nodes may be empty for bus-only routes without railway network coverage
 			return nodes;
+		}
+
+		/**
+		 * Resolve one stop-to-stop run and append its geometry.
+		 *
+		 * Rail (transportation == 2) is routed over the railway network as before.
+		 * Everything else runs on roads: bus (3), and any other mode whose features carry
+		 * a station name (such as a walk transfer, 4), is routed over the DRM road network
+		 * and labelled with its own mode (getTransport). If no route is found, or both stops snap
+		 * to the same node, the two stops are still emitted, so a leg is never silently
+		 * dropped -- an approximate line beats a teleport.
+		 */
+		private void appendStationRun(List<Node> nodes, List<ETransport> nodeModes,
+		                              Node from, Node to, int transportation) {
+			boolean isRail = transportation == 2;
+			Network network = isRail ? railway : drm;
+			ETransport mode = isRail ? ETransport.TRAIN : getTransport(transportation);
+
+			LinkCost linkCost = new LinkCost(isRail ? Transport.RAILWAY : DrmTransport.VEHICLE);
+			Dijkstra routing = new Dijkstra(linkCost);
+			Route route = routing.getRoute(network, from.getLon(), from.getLat(),
+			                               to.getLon(), to.getLat());
+
+			// Two stops that snap to one network node give a 1-node route: write the two
+			// stops instead, as for no route (and as scripts/repair/patch_bus_trajectory.py does).
+			if (route != null && route.numNodes() >= 2) {
+				List<Node> run = route.listNodes();
+				nodes.addAll(run);
+				for (int j = 0; j < run.size(); j++) nodeModes.add(mode);
+				return;
+			}
+			nodes.add(from); nodeModes.add(mode);
+			nodes.add(to);   nodeModes.add(mode);
 		}
 
 		private int determineInitialTransportMode(JsonNode[] mixedResultsHolder) {
@@ -798,7 +837,7 @@ public class TripGenerator_WebAPI_refactor {
 			return String.format("%02d%02d", hours, minutes);
 		}
 
-		private int process(Person person) {
+		int process(Person person) {
 			List<SPoint> points = new ArrayList<>();
 
 			List<Activity> activities = person.getActivities();
@@ -856,7 +895,14 @@ public class TripGenerator_WebAPI_refactor {
 
 							if (nextMode == ETransport.WALK || nextMode == ETransport.BICYCLE || nextMode == ETransport.CAR) {
 								travelTime = calculateTravelTime(route, multiplier);
-								endTime += travelTime;
+								// The traveller departs early enough to arrive when the
+								// activity starts, so the leg occupies
+								// [activityStart - travelTime, activityStart]. Stamping it
+								// [activityStart, activityStart + travelTime] put the whole
+								// trajectory one travelTime behind the Trip written below.
+								long depTime = next.getStartTime() - travelTime;
+								startTime = depTime;
+								endTime   = next.getStartTime();
 
 								List<Node> nodes = route.listNodes();
 								Map<Node, Date> timeMap = TrajectoryUtils.putTimeStamp(nodes, new Date(startTime * 1000), new Date(endTime * 1000));
@@ -866,7 +912,6 @@ public class TripGenerator_WebAPI_refactor {
 								assignLinksToSubpoints(subpoints, links);
 								points.addAll(subpoints);
 
-								long depTime = next.getStartTime() - travelTime;
 								Trip trip = new Trip(nextMode, purpose, depTime, oll, dll);
 								trip.setTripId(currentTripId);
 								trip.setSubtripId(0);
@@ -1194,7 +1239,17 @@ public class TripGenerator_WebAPI_refactor {
 			return mapper.readTree("");
 		}
 	}
-	private static Properties prop;
+	static Properties prop; // package-private: tests set it, main() loads it
+
+	static int baseYear() {
+		return Integer.parseInt(prop.getProperty("trajectory.baseYear", "2020"));
+	}
+
+	/** baseYear-10-01 00:00 JST as epoch ms: the instant every trajectory time of day is counted from. */
+	static long trajectoryEpochMs(int baseYear) {
+		return java.time.ZonedDateTime.of(baseYear, 10, 1, 0, 0, 0, 0, java.time.ZoneId.of("Asia/Tokyo"))
+				.toInstant().toEpochMilli();
+	}
 
 	public static void main(String[] args) throws Exception {
 

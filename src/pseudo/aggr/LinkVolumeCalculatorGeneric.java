@@ -12,7 +12,8 @@ import java.util.Map;
  *
  * Usage:
  *   mvn exec:java -Dexec.mainClass=pseudo.aggr.LinkVolumeCalculatorGeneric \
- *     -Dexec.args="&lt;inputDir&gt; &lt;outputFile&gt; [linkCol=10] [timeCol=2] [skipHeader=true]"
+ *     -Dexec.args="&lt;inputDir&gt; &lt;outputFile&gt; [linkCol=10] [timeCol=2] [skipHeader=true]
+ *                  [transportCol=-1] [excludeTransport=-1] [pidCol=-1] [dedupConsecutive=false]"
  *
  * Examples:
  *   # Truck (link in col 10, time in col 2, header present)
@@ -33,12 +34,12 @@ public class LinkVolumeCalculatorGeneric {
 	private static final long HOUR_MS = 3600L * 1000L;
 	private static final long JST_OFFSET_MS = 9L * HOUR_MS; // Japan = UTC+9, no DST
 
-	/** Hour-of-day in JST (0-23) from a unix epoch millisecond timestamp. */
-	private static long hourOfDayJST(long unixMs) {
-		return ((unixMs + JST_OFFSET_MS) / HOUR_MS) % 24L;
+	/** Hour-of-day in JST (0-23) from a unix epoch millisecond timestamp, also before 1970. */
+	static long hourOfDayJST(long unixMs) {
+		return Math.floorMod(Math.floorDiv(unixMs + JST_OFFSET_MS, HOUR_MS), 24L);
 	}
 
-	private static void calculate(String filename, Map<String, Map<Long, Integer>> data,
+	static void calculate(String filename, Map<String, Map<Long, Integer>> data,
 								  int timeCol, int linkCol, boolean skipHeader,
 								  int transportCol, java.util.Set<Integer> excludeTransport,
 								  int pidCol, boolean dedupConsecutive) {
@@ -48,7 +49,9 @@ public class LinkVolumeCalculatorGeneric {
 		// several trajectory points on one link is counted once (like a real
 		// cross-section vehicle count) rather than once per point. Trajectory
 		// rows are contiguous per pid, so a non-contiguous return to the same
-		// link (e.g. a round trip) starts a new run and is counted again.
+		// link (e.g. a round trip) starts a new run and is counted again. A row
+		// that is off every counted link (empty link, excluded mode, malformed)
+		// ends the run; a row with an unreadable time is skipped and leaves it.
 		String prevPid = null, prevLink = null;
 		try (BufferedReader br = new BufferedReader(new FileReader(filename))) {
 			String line;
@@ -58,18 +61,27 @@ public class LinkVolumeCalculatorGeneric {
 			while ((line = br.readLine()) != null) {
 				String[] items = line.split(",", -1);
 				if (items.length <= Math.max(timeCol, linkCol)) {
+					prevPid = null; prevLink = null;
 					continue;
 				}
 				String link = items[linkCol];
 				if (link.isEmpty()) {
+					prevPid = null; prevLink = null;
 					continue;
 				}
 				if (!excludeTransport.isEmpty() && transportCol >= 0 && items.length > transportCol) {
 					try {
 						if (excludeTransport.contains(Integer.parseInt(items[transportCol]))) {
+							prevPid = null; prevLink = null;
 							continue;
 						}
 					} catch (NumberFormatException ignored) { }
+				}
+				long time;
+				try {
+					time = hourOfDayJST(Long.parseLong(items[timeCol]));
+				} catch (NumberFormatException e) {
+					continue;
 				}
 				if (dedupConsecutive && pidCol >= 0 && items.length > pidCol) {
 					String pid = items[pidCol];
@@ -77,12 +89,6 @@ public class LinkVolumeCalculatorGeneric {
 						continue;   // same (pid,link) as previous kept row -> same pass
 					}
 					prevPid = pid; prevLink = link;
-				}
-				long time;
-				try {
-					time = hourOfDayJST(Long.parseLong(items[timeCol]));
-				} catch (NumberFormatException e) {
-					continue;
 				}
 				Map<Long, Integer> vols = data.computeIfAbsent(link, k -> new HashMap<>());
 				vols.merge(time, 1, Integer::sum);
@@ -115,9 +121,11 @@ public class LinkVolumeCalculatorGeneric {
 		if (args.length < 2) {
 			System.err.println("Usage: LinkVolumeCalculatorGeneric <inputDir> <outputFile> "
 					+ "[linkCol=10] [timeCol=2] [skipHeader=true] "
-					+ "[transportCol=-1] [excludeTransport=-1]");
+					+ "[transportCol=-1] [excludeTransport=-1] [pidCol=-1] [dedupConsecutive=false]");
 			System.err.println("  excludeTransport accepts a comma-separated list, e.g. \"1,4\" "
 					+ "to exclude both WALK(1) and TRAIN(4). -1 disables filtering.");
+			System.err.println("  dedupConsecutive=true with pidCol counts a run of rows with the same "
+					+ "(pid, link) once, as one vehicle pass.");
 			System.exit(1);
 		}
 		String inputDir = args[0];
@@ -146,8 +154,8 @@ public class LinkVolumeCalculatorGeneric {
 		}
 		System.out.printf("Input dir: %s (%d files)%n", inputDir, files.length);
 		System.out.printf("Output file: %s%n", outputFile);
-		System.out.printf("Columns: time=%d, link=%d, skipHeader=%s, transportCol=%d, excludeTransport=%s%n",
-				timeCol, linkCol, skipHeader, transportCol, excludeTransport);
+		System.out.printf("Columns: time=%d, link=%d, skipHeader=%s, transportCol=%d, excludeTransport=%s, pidCol=%d, dedupConsecutive=%s%n",
+				timeCol, linkCol, skipHeader, transportCol, excludeTransport, pidCol, dedupConsecutive);
 
 		Map<String, Map<Long, Integer>> data = new HashMap<>();
 		int count = 0;

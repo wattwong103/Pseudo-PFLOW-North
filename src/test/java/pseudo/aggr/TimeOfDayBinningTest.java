@@ -143,6 +143,68 @@ public class TimeOfDayBinningTest {
 		assertEquals(List.of(boxed(expected)), List.of(boxed(l1)));
 	}
 
+	@Test
+	public void genericSkipsTheFirstLineByDefault() throws Exception {
+		writeFile("trajectory_13101.csv",
+				row(9, jstMs(3, 0), 139.70, 35.68, 1, "L9"),   // taken as the header
+				row(1, jstMs(7, 15), 139.70, 35.68, 1, "L1"));
+		Path out = tmp.resolve("generic-default/link_volume.csv");
+
+		LinkVolumeCalculatorGeneric.main(new String[] {tmp.resolve("in").toString(), out.toString(), "8", "1"});
+
+		Map<String, int[]> vols = readVolumes(out);
+		assertEquals(null, vols.get("L9"), "skipHeader defaults to true: the first line is not counted");
+		assertEquals(1, vols.get("L1")[7]);
+	}
+
+	@Test
+	public void genericExcludesListedTransportModes() throws Exception {
+		writeFile("trajectory_13101.csv",
+				row(1, jstMs(8, 0), 139.70, 35.68, 1, "L1"),   // WALK: excluded
+				row(1, jstMs(8, 5), 139.70, 35.68, 4, "L1"),   // TRAIN: excluded
+				row(1, jstMs(8, 10), 139.70, 35.68, 5, "L1"),  // BUS: counted
+				row(1, jstMs(8, 15), 139.70, 35.68, 3, "L1")); // CAR: counted
+		Path out = tmp.resolve("generic-exclude/link_volume.csv");
+
+		LinkVolumeCalculatorGeneric.main(new String[] {
+				tmp.resolve("in").toString(), out.toString(), "8", "1", "false", "5", "1,4"});
+
+		assertEquals(2, readVolumes(out).get("L1")[8]);
+	}
+
+	@Test
+	public void genericDedupCountsOnePassPerRunAndARunEndsOffTheLink() throws Exception {
+		Path f = writeFile("trajectory_13101.csv",
+				// person 1: three points on L1 are one pass; a TRAIN row (excluded) ends the run,
+				// so coming back to L1 is a second pass
+				row(1, jstMs(8, 0), 139.70, 35.68, 3, "L1"),
+				row(1, jstMs(8, 10), 139.70, 35.68, 3, "L1"),
+				row(1, jstMs(8, 20), 139.70, 35.68, 3, "L1"),
+				row(1, jstMs(8, 40), 139.70, 35.68, 4, "L1"),
+				row(1, jstMs(9, 0), 139.70, 35.68, 3, "L1"),
+				// person 2: a row with an unreadable time does not start a run
+				"2,not-a-time,2020-10-01 00:00:00,139.70,35.68,3,2,WORKER,L2,1\n",
+				row(2, jstMs(10, 0), 139.70, 35.68, 3, "L2"),
+				// person 3: a row with no link ends the run
+				row(3, jstMs(11, 0), 139.70, 35.68, 3, "L3"),
+				row(3, jstMs(11, 30), 139.70, 35.68, 3, ""),
+				row(3, jstMs(12, 0), 139.70, 35.68, 3, "L3"));
+		Map<String, Map<Long, Integer>> data = new HashMap<>();
+
+		LinkVolumeCalculatorGeneric.calculate(f.toString(), data, 1, 8, false, 5, java.util.Set.of(4), 0, true);
+
+		assertEquals(Map.of(8L, 1, 9L, 1), data.get("L1"), "one pass at 08, the return at 09");
+		assertEquals(Map.of(10L, 1), data.get("L2"), "the 10:00 row is counted");
+		assertEquals(Map.of(11L, 1, 12L, 1), data.get("L3"), "two passes either side of the gap");
+	}
+
+	@Test
+	public void genericHourOfDayIsInRangeBefore1970() {
+		assertEquals(8, LinkVolumeCalculatorGeneric.hourOfDayJST(-1L), "1970-01-01 08:59:59.999 JST");
+		assertEquals(23, LinkVolumeCalculatorGeneric.hourOfDayJST(-10L * 3600L * 1000L), "1969-12-31 23:00 JST");
+		assertEquals(9, LinkVolumeCalculatorGeneric.hourOfDayJST(jstMs(9, 30)));
+	}
+
 	private static Integer[] boxed(int[] v) {
 		Integer[] r = new Integer[v.length];
 		for (int i = 0; i < v.length; i++) {

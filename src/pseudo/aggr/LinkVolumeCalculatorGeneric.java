@@ -13,7 +13,8 @@ import java.util.Map;
  * Usage:
  *   mvn exec:java -Dexec.mainClass=pseudo.aggr.LinkVolumeCalculatorGeneric \
  *     -Dexec.args="&lt;inputDir&gt; &lt;outputFile&gt; [linkCol=10] [timeCol=2] [skipHeader=true]
- *                  [transportCol=-1] [excludeTransport=-1] [pidCol=-1] [dedupConsecutive=false]"
+ *                  [transportCol=-1] [excludeTransport=-1] [pidCol=-1] [dedupConsecutive=false]
+ *                  [baseDate=2020-10-01]"
  *
  * Examples:
  *   # Truck (link in col 10, time in col 2, header present)
@@ -28,21 +29,24 @@ import java.util.Map;
  *
  * Output format: one row per link_id, columns are
  *   link_id, vol_hour_00, vol_hour_01, ..., vol_hour_23
+ *
+ * Hours are counted from baseDate 00:00 JST and clamped to that day (see BaseDay):
+ * a point before midnight counts in hour 0, one after 24:00 in hour 23. Pass the
+ * trajectories' own date; the default is the generator's (trajectory.baseYear-10-01).
  */
 public class LinkVolumeCalculatorGeneric {
 
 	private static final long HOUR_MS = 3600L * 1000L;
-	private static final long JST_OFFSET_MS = 9L * HOUR_MS; // Japan = UTC+9, no DST
 
-	/** Hour-of-day in JST (0-23) from a unix epoch millisecond timestamp, also before 1970. */
-	static long hourOfDayJST(long unixMs) {
-		return Math.floorMod(Math.floorDiv(unixMs + JST_OFFSET_MS, HOUR_MS), 24L);
+	/** Hour (0-23) of the base day from a unix epoch millisecond timestamp, clamped to the day. */
+	static long hourOfBaseDay(long unixMs, long baseStartMs) {
+		return BaseDay.bin(unixMs, baseStartMs, HOUR_MS, 24);
 	}
 
 	static void calculate(String filename, Map<String, Map<Long, Integer>> data,
 								  int timeCol, int linkCol, boolean skipHeader,
 								  int transportCol, java.util.Set<Integer> excludeTransport,
-								  int pidCol, boolean dedupConsecutive) {
+								  int pidCol, boolean dedupConsecutive, long baseStartMs) {
 		System.out.println(filename);
 		// Vehicle-pass mode: collapse a contiguous run of rows with the same
 		// (pid, link) to a single count, so a slow/dwelling agent that deposits
@@ -53,6 +57,7 @@ public class LinkVolumeCalculatorGeneric {
 		// that is off every counted link (empty link, excluded mode, malformed)
 		// ends the run; a row with an unreadable time is skipped and leaves it.
 		String prevPid = null, prevLink = null;
+		long outside = 0, total = 0;
 		try (BufferedReader br = new BufferedReader(new FileReader(filename))) {
 			String line;
 			if (skipHeader) {
@@ -79,11 +84,16 @@ public class LinkVolumeCalculatorGeneric {
 				}
 				long time;
 				try {
-					time = hourOfDayJST(Long.parseLong(items[timeCol]));
+					long ms = Long.parseLong(items[timeCol]);
+					total++;
+					if (BaseDay.outside(ms, baseStartMs)) outside++;
+					time = hourOfBaseDay(ms, baseStartMs);
 				} catch (NumberFormatException e) {
 					continue;
 				}
-				if (dedupConsecutive && pidCol >= 0 && items.length > pidCol) {
+				if (dedupConsecutive && pidCol >= 0 && items.length <= pidCol) {
+					prevPid = null; prevLink = null;   // no pid: cannot continue a run
+				} else if (dedupConsecutive && pidCol >= 0) {
 					String pid = items[pidCol];
 					if (link.equals(prevLink) && pid.equals(prevPid)) {
 						continue;   // same (pid,link) as previous kept row -> same pass
@@ -96,6 +106,7 @@ public class LinkVolumeCalculatorGeneric {
 		} catch (Exception e) {
 			throw new RuntimeException("Failed reading " + filename, e);
 		}
+		BaseDay.report(filename, outside, total, baseStartMs);
 	}
 
 	public static void write(String filename, Map<String, Map<Long, Integer>> data) {
@@ -121,11 +132,13 @@ public class LinkVolumeCalculatorGeneric {
 		if (args.length < 2) {
 			System.err.println("Usage: LinkVolumeCalculatorGeneric <inputDir> <outputFile> "
 					+ "[linkCol=10] [timeCol=2] [skipHeader=true] "
-					+ "[transportCol=-1] [excludeTransport=-1] [pidCol=-1] [dedupConsecutive=false]");
+					+ "[transportCol=-1] [excludeTransport=-1] [pidCol=-1] [dedupConsecutive=false] "
+					+ "[baseDate=" + BaseDay.DEFAULT_DATE + "]");
 			System.err.println("  excludeTransport accepts a comma-separated list, e.g. \"1,4\" "
 					+ "to exclude both WALK(1) and TRAIN(4). -1 disables filtering.");
 			System.err.println("  dedupConsecutive=true with pidCol counts a run of rows with the same "
 					+ "(pid, link) once, as one vehicle pass.");
+			System.err.println("  baseDate (yyyy-MM-dd, JST) is the trajectories' day; hours are clamped to it.");
 			System.exit(1);
 		}
 		String inputDir = args[0];
@@ -145,6 +158,15 @@ public class LinkVolumeCalculatorGeneric {
 		}
 		int pidCol = args.length > 7 ? Integer.parseInt(args[7]) : -1;
 		boolean dedupConsecutive = args.length > 8 && Boolean.parseBoolean(args[8]);
+		String baseDate = args.length > 9 ? args[9] : BaseDay.DEFAULT_DATE;
+		long baseStartMs = BaseDay.startMs(baseDate);
+		if (linkCol < 0 || timeCol < 0) {
+			System.err.printf("linkCol and timeCol must be >= 0 (got linkCol=%d, timeCol=%d)%n", linkCol, timeCol);
+			System.exit(1);
+		}
+		if (dedupConsecutive && pidCol < 0) {
+			System.err.println("WARNING: dedupConsecutive=true needs pidCol >= 0; counting every row.");
+		}
 
 		File inDir = new File(inputDir);
 		File[] files = inDir.listFiles((d, name) -> name.endsWith(".csv"));
@@ -154,15 +176,15 @@ public class LinkVolumeCalculatorGeneric {
 		}
 		System.out.printf("Input dir: %s (%d files)%n", inputDir, files.length);
 		System.out.printf("Output file: %s%n", outputFile);
-		System.out.printf("Columns: time=%d, link=%d, skipHeader=%s, transportCol=%d, excludeTransport=%s, pidCol=%d, dedupConsecutive=%s%n",
-				timeCol, linkCol, skipHeader, transportCol, excludeTransport, pidCol, dedupConsecutive);
+		System.out.printf("Columns: time=%d, link=%d, skipHeader=%s, transportCol=%d, excludeTransport=%s, pidCol=%d, dedupConsecutive=%s, baseDate=%s JST%n",
+				timeCol, linkCol, skipHeader, transportCol, excludeTransport, pidCol, dedupConsecutive, baseDate);
 
 		Map<String, Map<Long, Integer>> data = new HashMap<>();
 		int count = 0;
 		for (File file : files) {
 			System.out.printf("[%d/%d] ", ++count, files.length);
 			calculate(file.getAbsolutePath(), data, timeCol, linkCol, skipHeader,
-					transportCol, excludeTransport, pidCol, dedupConsecutive);
+					transportCol, excludeTransport, pidCol, dedupConsecutive, baseStartMs);
 		}
 		write(outputFile, data);
 		System.out.printf("Done. %d unique links written to %s%n", data.size(), outputFile);

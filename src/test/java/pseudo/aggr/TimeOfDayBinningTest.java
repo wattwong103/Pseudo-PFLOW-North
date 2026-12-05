@@ -34,8 +34,16 @@ public class TimeOfDayBinningTest {
 	@TempDir
 	Path tmp;
 
+	private static final long BASE = BaseDay.startMs("2020-10-01");
+
 	private static long jstMs(int hour, int minute) {
-		return ZonedDateTime.of(2020, 10, 1, hour, minute, 0, 0, JST).toInstant().toEpochMilli();
+		return jstMs(1, hour, minute);
+	}
+
+	/** JST wall time in October 2020 (day 0 = 30 September). */
+	private static long jstMs(int day, int hour, int minute) {
+		return ZonedDateTime.of(2020, 10, 1, 0, 0, 0, 0, JST).plusDays(day - 1).plusHours(hour).plusMinutes(minute)
+				.toInstant().toEpochMilli();
 	}
 
 	/** One row in the trajectory layout PersonAccessor.writeTrajectory emits (no header):
@@ -94,8 +102,35 @@ public class TimeOfDayBinningTest {
 		assertEquals(1, b[72], "person 1 is in mesh B at 07:12 JST");
 		assertEquals(1, b[239], "and stays there to the end of the day");
 		assertEquals(0, b[70], "but not before 07:00 JST");
+		assertEquals(1, b[75], "person 1's last step is counted once (was twice: by its row and by the close-out)");
 		assertEquals(1, c[120], "person 2 is in mesh C at 12:00 JST");
-		assertEquals(0, c[121], "person 2's day is not closed (last person in the file)");
+		assertEquals(1, c[239], "the file's last person is closed to the end of the day (was never closed)");
+	}
+
+	@Test
+	public void meshCountsAPersonCrossingEitherMidnightOnceInEveryStep() throws Exception {
+		double lonA = 139.700, latA = 35.680, lonB = 139.800, latB = 35.700, lonC = 139.600, latC = 35.600;
+		writeFile("trajectory_13101.csv",
+				// person 1 leaves at 23:55 on 30 September, works, and is still out at 00:10 on 2 October
+				row(1, jstMs(0, 23, 55), lonA, latA, 1, ""),
+				row(1, jstMs(1, 0, 5), lonB, latB, 1, ""),
+				row(1, jstMs(1, 18, 0), lonB, latB, 1, ""),
+				row(1, jstMs(2, 0, 10), lonC, latC, 1, ""),
+				// person 2, last in the file: a day inside the base day
+				row(2, jstMs(1, 7, 0), lonA, latA, 1, ""),
+				row(2, jstMs(1, 19, 0), lonC, latC, 1, ""));
+		Path out = tmp.resolve("out-midnight/mesh_volume.csv");
+
+		MeshVolumeCalculator.main(new String[] {tmp.resolve("in").toString(), out.toString(), "2020-10-01"});
+
+		Map<String, int[]> vols = readVolumes(out);
+		for (int i = 0; i < 240; i++) {
+			int sum = 0;
+			for (int[] v : vols.values()) {
+				sum += v[i];
+			}
+			assertEquals(2, sum, "two persons in step " + i + " (wrapped: person 1 counted twice)");
+		}
 	}
 
 	// ---------------------------------------------------------------- link (de106a1)
@@ -111,7 +146,7 @@ public class TimeOfDayBinningTest {
 				row(2, jstMs(8, 30), 139.70, 35.68, 1, ""));   // no link: not counted
 		Map<String, Map<Long, Integer>> data = new HashMap<>();
 
-		LinkVolumeCalculator.calcurate(f.toString(), data);
+		LinkVolumeCalculator.calcurate(f.toString(), data, BASE);
 		Path out = tmp.resolve("link_volume.csv");
 		LinkVolumeCalculator.write(out.toString(), data);
 
@@ -191,7 +226,7 @@ public class TimeOfDayBinningTest {
 				row(3, jstMs(12, 0), 139.70, 35.68, 3, "L3"));
 		Map<String, Map<Long, Integer>> data = new HashMap<>();
 
-		LinkVolumeCalculatorGeneric.calculate(f.toString(), data, 1, 8, false, 5, java.util.Set.of(4), 0, true);
+		LinkVolumeCalculatorGeneric.calculate(f.toString(), data, 1, 8, false, 5, java.util.Set.of(4), 0, true, BASE);
 
 		assertEquals(Map.of(8L, 1, 9L, 1), data.get("L1"), "one pass at 08, the return at 09");
 		assertEquals(Map.of(10L, 1), data.get("L2"), "the 10:00 row is counted");
@@ -199,10 +234,45 @@ public class TimeOfDayBinningTest {
 	}
 
 	@Test
-	public void genericHourOfDayIsInRangeBefore1970() {
-		assertEquals(8, LinkVolumeCalculatorGeneric.hourOfDayJST(-1L), "1970-01-01 08:59:59.999 JST");
-		assertEquals(23, LinkVolumeCalculatorGeneric.hourOfDayJST(-10L * 3600L * 1000L), "1969-12-31 23:00 JST");
-		assertEquals(9, LinkVolumeCalculatorGeneric.hourOfDayJST(jstMs(9, 30)));
+	public void binsAreClampedToTheBaseDay() {
+		assertEquals(0, LinkVolumeCalculatorGeneric.hourOfBaseDay(jstMs(0, 23, 55), BASE), "30 Sep 23:55 is hour 0, not 23");
+		assertEquals(23, LinkVolumeCalculatorGeneric.hourOfBaseDay(jstMs(2, 0, 10), BASE), "2 Oct 00:10 stays in hour 23");
+		assertEquals(9, LinkVolumeCalculatorGeneric.hourOfBaseDay(jstMs(9, 30), BASE));
+		assertEquals(0, LinkVolumeCalculator.hourOfBaseDay(jstMs(0, 23, 55), BASE));
+		assertEquals(23, LinkVolumeCalculator.hourOfBaseDay(jstMs(2, 0, 10), BASE));
+		assertEquals(0, MeshVolumeCalculator.stepOfBaseDay(jstMs(0, 23, 55), BASE));
+		assertEquals(239, MeshVolumeCalculator.stepOfBaseDay(jstMs(2, 0, 10), BASE));
+		assertEquals(95, MeshVolumeCalculator.stepOfBaseDay(jstMs(9, 30), BASE));
+		assertEquals(0, LinkVolumeCalculatorGeneric.hourOfBaseDay(-1L, BASE), "before 1970: clamped, not negative");
+	}
+
+	@Test
+	public void linkVolumeCountsPointsOutsideTheBaseDayInItsFirstAndLastHour() throws Exception {
+		Path f = writeFile("trajectory_13101.csv",
+				row(1, jstMs(0, 23, 55), 139.70, 35.68, 1, "L1"),   // 30 Sep 23:55
+				row(1, jstMs(1, 23, 30), 139.70, 35.68, 1, "L1"),
+				row(1, jstMs(2, 0, 10), 139.70, 35.68, 1, "L1"));   // 2 Oct 00:10
+		Map<String, Map<Long, Integer>> data = new HashMap<>();
+		LinkVolumeCalculator.calcurate(f.toString(), data, BASE);
+		assertEquals(Map.of(0L, 1, 23L, 2), data.get("L1"), "wrapped: 23:55 on 30 Sep was hour 23 and 00:10 on 2 Oct hour 0");
+
+		Path out = tmp.resolve("generic-midnight/link_volume.csv");
+		LinkVolumeCalculatorGeneric.main(new String[] {
+				tmp.resolve("in").toString(), out.toString(), "8", "1", "false", "-1", "-1", "-1", "false", "2020-10-01"});
+		int[] l1 = readVolumes(out).get("L1");
+		assertEquals(1, l1[0]);
+		assertEquals(2, l1[23]);
+	}
+
+	@Test
+	public void genericDedupEndsTheRunAtARowWithoutAPid() throws Exception {
+		Path f = writeFile("trajectory_13101.csv",
+				row(1, jstMs(8, 0), 139.70, 35.68, 3, "L1").trim() + ",7\n",   // pid 7 in column 10
+				row(1, jstMs(8, 10), 139.70, 35.68, 3, "L1"),                // no column 10
+				row(1, jstMs(8, 20), 139.70, 35.68, 3, "L1").trim() + ",7\n");
+		Map<String, Map<Long, Integer>> data = new HashMap<>();
+		LinkVolumeCalculatorGeneric.calculate(f.toString(), data, 1, 8, false, -1, java.util.Set.of(), 10, true, BASE);
+		assertEquals(Map.of(8L, 3), data.get("L1"), "the row without a pid ends the run, so 08:20 is a new pass");
 	}
 
 	private static Integer[] boxed(int[] v) {

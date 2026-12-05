@@ -249,18 +249,21 @@ public class TimeOfDayBinningTest {
 	@Test
 	public void linkVolumeCountsPointsOutsideTheBaseDayInItsFirstAndLastHour() throws Exception {
 		Path f = writeFile("trajectory_13101.csv",
+				row(1, jstMs(0, 22, 30), 139.70, 35.68, 1, "L1"),   // 30 Sep 22:30
 				row(1, jstMs(0, 23, 55), 139.70, 35.68, 1, "L1"),   // 30 Sep 23:55
 				row(1, jstMs(1, 23, 30), 139.70, 35.68, 1, "L1"),
 				row(1, jstMs(2, 0, 10), 139.70, 35.68, 1, "L1"));   // 2 Oct 00:10
 		Map<String, Map<Long, Integer>> data = new HashMap<>();
 		LinkVolumeCalculator.calcurate(f.toString(), data, BASE);
-		assertEquals(Map.of(0L, 1, 23L, 2), data.get("L1"), "wrapped: 23:55 on 30 Sep was hour 23 and 00:10 on 2 Oct hour 0");
+		assertEquals(Map.of(0L, 2, 23L, 2), data.get("L1"),
+				"clamped to the base day (wrapped: {22=1, 23=2, 0=1})");
 
 		Path out = tmp.resolve("generic-midnight/link_volume.csv");
 		LinkVolumeCalculatorGeneric.main(new String[] {
 				tmp.resolve("in").toString(), out.toString(), "8", "1", "false", "-1", "-1", "-1", "false", "2020-10-01"});
 		int[] l1 = readVolumes(out).get("L1");
-		assertEquals(1, l1[0]);
+		assertEquals(2, l1[0]);
+		assertEquals(0, l1[22]);
 		assertEquals(2, l1[23]);
 	}
 

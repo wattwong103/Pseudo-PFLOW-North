@@ -133,6 +133,30 @@ public class TimeOfDayBinningTest {
 		}
 	}
 
+	@Test
+	public void meshCountsEachStepOnceWhenAPersonsRowsGoBackInTime() throws Exception {
+		double lonA = 139.700, latA = 35.680, lonB = 139.800, latB = 35.700, lonC = 139.600, latC = 35.600;
+		writeFile("trajectory_13101.csv",
+				// overlapping legs: the 07:30 row comes after the 08:00 row
+				row(1, jstMs(7, 0), lonA, latA, 1, ""),
+				row(1, jstMs(8, 0), lonB, latB, 1, ""),
+				row(1, jstMs(7, 30), lonA, latA, 1, ""),
+				row(1, jstMs(9, 0), lonC, latC, 1, ""),
+				row(2, jstMs(7, 0), lonA, latA, 1, ""));
+		Path out = tmp.resolve("out-rewind/mesh_volume.csv");
+
+		MeshVolumeCalculator.main(new String[] {tmp.resolve("in").toString(), out.toString(), "2020-10-01"});
+
+		Map<String, int[]> vols = readVolumes(out);
+		for (int i = 0; i < 240; i++) {
+			int sum = 0;
+			for (int[] v : vols.values()) {
+				sum += v[i];
+			}
+			assertEquals(2, sum, "two persons in step " + i + " (rewound: steps 76..80 counted twice)");
+		}
+	}
+
 	// ---------------------------------------------------------------- link (de106a1)
 
 	@Test

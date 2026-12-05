@@ -72,8 +72,10 @@ public class MeshVolumeCalculator {
                 	}
             	}
            
+            	// Never rewind: a row earlier than the last step reached (overlapping legs)
+            	// adds nothing, and must not make later rows count those steps again.
+            	prestep = (preid == id) ? Math.max(prestep, step) : step;
             	preid = id;
-            	prestep = step;
             	prevals = vals;
             }
             // the file's last person: to the end of the day
@@ -112,6 +114,12 @@ public class MeshVolumeCalculator {
 		//   <outputFile>= mesh_volume.csv (area, 240 six-min bins, 500m mesh)
 		//   [baseDate]  = the trajectories' day (yyyy-MM-dd, JST): trajectory.baseYear-10-01
 		// Trajectory layout assumed: pid,timeMs,dt,lon,lat,...  (v2/v3 standard).
+		// No arguments: the legacy config-driven mode below.
+		if (args.length == 1) {
+			System.err.println("Usage: MeshVolumeCalculator <inputDir> <outputFile> [baseDate=" + BaseDay.DEFAULT_DATE + "]");
+			System.err.println("  (no arguments: config.properties mode)");
+			System.exit(1);
+		}
 		if (args.length >= 2) {
 			String inputDir = args[0];
 			String outputFile = args[1];

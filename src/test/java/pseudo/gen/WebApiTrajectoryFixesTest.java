@@ -279,6 +279,20 @@ public class WebApiTrajectoryFixesTest {
 	}
 
 	@Test
+	public void busStopsOnOneRoadNodeEmitBothStops() throws Exception {
+		TripGenerator_WebAPI_refactor gen = generator(roadLine(), railLine());
+		JsonNode[] holder = route(
+				feature("stopX", LON_M - 0.0002, LAT_ROAD, "Stop X", 3),   // both nearest to road node M
+				feature("stopY", LON_M + 0.0002, LAT_ROAD, "Stop Y", 3));
+
+		List<ETransport> modes = new ArrayList<>();
+		List<Node> nodes = gen.new TripTask(0, Collections.emptyList()).extractNodesFromMixedResults(holder, modes);
+
+		assertEquals(List.of("stopX", "stopY"), idsWithMode(nodes, modes, ETransport.BUS),
+				"a 1-node route is a point, not a run: the two stops are written");
+	}
+
+	@Test
 	public void railRunIsStillRoutedOnTheRailwayAndLabelledTrain() throws Exception {
 		TripGenerator_WebAPI_refactor gen = generator(roadLine(), railLine());
 		JsonNode[] holder = route(

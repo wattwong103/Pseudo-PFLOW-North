@@ -700,9 +700,9 @@ public class TripGenerator_WebAPI_refactor {
 		 *
 		 * Rail (transportation == 2) is routed over the railway network as before.
 		 * Bus (transportation == 3) runs on roads, so it is routed over the DRM road
-		 * network and labelled ETransport.BUS. If no road route is found the two stops
-		 * are still emitted, so a leg is never silently dropped -- an approximate line
-		 * beats a teleport.
+		 * network and labelled ETransport.BUS. If no route is found, or both stops snap
+		 * to the same node, the two stops are still emitted, so a leg is never silently
+		 * dropped -- an approximate line beats a teleport.
 		 */
 		private void appendStationRun(List<Node> nodes, List<ETransport> nodeModes,
 		                              Node from, Node to, int transportation) {
@@ -715,7 +715,9 @@ public class TripGenerator_WebAPI_refactor {
 			Route route = routing.getRoute(network, from.getLon(), from.getLat(),
 			                               to.getLon(), to.getLat());
 
-			if (route != null && route.numNodes() > 0) {
+			// Two stops that snap to one network node give a 1-node route: write the two
+			// stops instead, as for no route (and as scripts/repair/patch_bus_trajectory.py does).
+			if (route != null && route.numNodes() >= 2) {
 				List<Node> run = route.listNodes();
 				nodes.addAll(run);
 				for (int j = 0; j < run.size(); j++) nodeModes.add(mode);

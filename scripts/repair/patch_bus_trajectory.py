@@ -29,8 +29,9 @@ unchanged, so --out-root holds every city.
 
 Synthesized rows match the input's width: 9 columns (pid ... link) or 10 (... trip_id,
 as this repository's PersonAccessor.writeTrajectory writes), with trip_id taken from
-the trip row's 10th column. Timestamps are JST (UTC+9) on --base-date whatever the
-host's time zone.
+the trip row's 10th column (0 for a legacy 9-column trip row). Timestamps are JST
+(UTC+9) on --base-date whatever the host's time zone. Blank lines in a trajectory
+file are dropped and counted.
 
 The input is the Ver3.0 trip layout, one row per leg (subtrip). On v3.3 collapsed
 rows (one row per logical trip, rep_mode in column 7) a BUS row spans the whole
@@ -185,17 +186,20 @@ class RoadNetwork:
 
 
 def collect_bus_legs(trip: Path):
-    """person -> [(dep, olon, olat, dlon, dlat, purpose, trip_id, labor_id)]."""
+    """person -> [(dep, olon, olat, dlon, dlat, purpose, trip_id, labor_id)].
+
+    Trip rows have 12 columns (Ver3.0, v3.3: ..., trip_id, ...) or 9 (legacy: pid, dep,
+    olon, olat, dlon, dlat, mode, purpose, labor); a 9-column row has trip_id 0."""
     legs = defaultdict(list)
     with trip.open() as f:
         for line in f:
             c = line.rstrip("\r\n").split(",")
-            if len(c) < 12:
+            if len(c) < 9:
                 continue
             if int(c[6]) == BUS:
                 legs[c[0]].append((int(c[1]), float(c[2]), float(c[3]),
                                    float(c[4]), float(c[5]), int(c[7]),
-                                   c[9], int(c[8])))
+                                   c[9] if len(c) > 9 else "0", int(c[8])))
     return legs
 
 
@@ -316,7 +320,7 @@ def process_city(args):
                 newpts[pid].append((ms, dt, x, y, purpose, trip_id))
     existing.clear()
 
-    written = kept = added = 0
+    written = kept = added = blank = 0
     file_width = _file_width(traj)
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_suffix(out.suffix + ".part")
@@ -325,12 +329,12 @@ def process_city(args):
         return b"\r\n" if line.endswith(b"\r\n") else (b"\n" if line.endswith(b"\n") else b"")
 
     with traj.open("rb") as src, tmp.open("wb") as dst:
-        seen = set()
         last_eol = b"\n"
 
         def flush(pid, buf):
             nonlocal written, kept, added
-            pts = sorted(newpts.get(pid, ()), key=lambda r: r[0])
+            # pop: a person whose rows are not contiguous gets their BUS rows once
+            pts = sorted(newpts.pop(pid, ()), key=lambda r: r[0])
             kept += len(buf)
             if buf and not eol_of(buf[-1]):
                 buf[-1] += last_eol        # last line of the file had no newline
@@ -369,25 +373,27 @@ def process_city(args):
         for line in src:
             if eol_of(line):
                 last_eol = eol_of(line)
+            if not line.strip():
+                blank += 1
+                continue
             pid = line.split(b",", 1)[0].decode()
             if pid != cur:
                 if cur is not None:
                     flush(cur, buf)
-                    seen.add(cur)
                 cur = pid
                 buf = []
             buf.append(line)
         if cur is not None:
             flush(cur, buf)
-            seen.add(cur)
         # persons with BUS legs but no trajectory rows at all
-        for pid in sorted(p for p in newpts if p not in seen):
+        for pid in sorted(newpts):
             flush(pid, [])
     tmp.replace(out)   # replace(), unlike rename(), overwrites an existing file on Windows
     return {"city": city, "bus_legs": nleg, "bus_persons": len(legs),
             "distinct_pairs": len(pairs), "unroutable_pairs": miss,
             "same_node_pairs": same_node,
             "points_added": added, "rows_in": kept, "rows_out": written,
+            "blank_lines_dropped": blank,
             "legs_time_shifted": shifted,
             "sec": round(time.time() - t0, 1)}
 

@@ -188,6 +188,30 @@ def test_nine_column_input_gets_nine_column_bus_rows(tmp_path, net):
     assert {len(row) for row in rows} == {9}
 
 
+def test_legacy_nine_column_trip_rows_are_read(tmp_path, net):
+    legacy = f"1,28800,{LONS[0]},{LAT},{LONS[3]},{LAT},{pbt.BUS},2,21\n"   # pid ... labor, no trip_id
+    task = _city(tmp_path, "13107", trips=[legacy], trajs=[_traj_row(1, 28000, LONS[0], LAT)])
+    pbt._set_net(net)
+    r = pbt.process_city(task)
+    assert r["bus_legs"] == 1, "a 9-column trip row is not skipped"
+    b = _bus(_rows(task[3]), 1)
+    assert len(b) == 4 and {row[9] for row in b} == {"0"}, "trip_id 0 when the trip row has none"
+
+
+def test_blank_lines_and_split_person_blocks_get_bus_rows_once(tmp_path, net):
+    task = _city(tmp_path, "13108",
+                 trips=[_trip_row(1, 28800, LONS[0], LAT, LONS[3], LAT)],
+                 trajs=[_traj_row(1, 28000, LONS[0], LAT), "\n",
+                        _traj_row(2, 28000, LONS[1], LAT, mode=1),
+                        _traj_row(1, 30000, LONS[3], LAT)])
+    pbt._set_net(net)
+    r = pbt.process_city(task)
+    rows = _rows(task[3])
+    assert len(_bus(rows, 1)) == 4, "person 1's rows come in two blocks; its BUS rows are written once"
+    assert r["blank_lines_dropped"] == 1
+    assert all(row != [""] for row in rows)
+
+
 def test_city_without_bus_legs_is_copied_unchanged(tmp_path, net):
     task = _city(tmp_path, "13103",
                  trips=[_trip_row(1, 28800, LONS[0], LAT, LONS[3], LAT, mode=1)],

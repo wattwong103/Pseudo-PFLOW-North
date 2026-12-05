@@ -28,7 +28,8 @@ runs on the road network with ETransport.BUS, mirroring the rail block.
 
 Regenerated 2026-12-05 (round 2) for wattwong103/Pseudo-PFLOW-North: a valid diff against
 pseudo-pflow-v3.2-unified da4116d, built from a real target file. A run whose two stops snap
-to one network node writes both stops (a 1-node route is not a run). Applies alone or after
+to one network node writes both stops (a 1-node route is not a run). Only WebAPI code 2 is
+rail; other station-named runs go on roads with their own mode. Applies alone or after
 patch 01. Already applied in src/ on this branch; kept for older checkouts.
 
 --- a/src/pseudo/gen/TripGenerator_WebAPI_refactor.java
@@ -79,7 +80,7 @@ patch 01. Already applied in src/ on this branch; kept for older checkouts.
  				}
  
  				previousHasStation = currentHasStation;
-@@ -676,19 +673,44 @@ public class TripGenerator_WebAPI_refactor {
+@@ -676,19 +673,45 @@ public class TripGenerator_WebAPI_refactor {
  
  			// process final station segment
  			if (firstStationNode != null && lastStationNode != null && !firstStationNode.equals(lastStationNode)) {
@@ -102,18 +103,19 @@ patch 01. Already applied in src/ on this branch; kept for older checkouts.
 +		 * Resolve one stop-to-stop run and append its geometry.
 +		 *
 +		 * Rail (transportation == 2) is routed over the railway network as before.
-+		 * Bus (transportation == 3) runs on roads, so it is routed over the DRM road
-+		 * network and labelled ETransport.BUS. If no route is found, or both stops snap
++		 * Everything else runs on roads: bus (3), and any other mode whose features carry
++		 * a station name (such as a walk transfer, 4), is routed over the DRM road network
++		 * and labelled with its own mode (getTransport). If no route is found, or both stops snap
 +		 * to the same node, the two stops are still emitted, so a leg is never silently
 +		 * dropped -- an approximate line beats a teleport.
 +		 */
 +		private void appendStationRun(List<Node> nodes, List<ETransport> nodeModes,
 +		                              Node from, Node to, int transportation) {
-+			boolean isBus = transportation == 3;
-+			Network network = isBus ? drm : railway;
-+			ETransport mode = isBus ? ETransport.BUS : ETransport.TRAIN;
++			boolean isRail = transportation == 2;
++			Network network = isRail ? railway : drm;
++			ETransport mode = isRail ? ETransport.TRAIN : getTransport(transportation);
 +
-+			LinkCost linkCost = new LinkCost(isBus ? DrmTransport.VEHICLE : Transport.RAILWAY);
++			LinkCost linkCost = new LinkCost(isRail ? Transport.RAILWAY : DrmTransport.VEHICLE);
 +			Dijkstra routing = new Dijkstra(linkCost);
 +			Route route = routing.getRoute(network, from.getLon(), from.getLat(),
 +			                               to.getLon(), to.getLat());

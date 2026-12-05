@@ -142,8 +142,8 @@ public class TripGenerator_WebAPI_GTFS_OpenTripPlanner {
 		HttpPost createSessionPost = new HttpPost(prop.getProperty("api.createSessionURL"));
 
 		List<NameValuePair> sessionParams = new ArrayList<>();
-		sessionParams.add(new BasicNameValuePair("UserID", prop.getProperty("api.userID")));
-		sessionParams.add(new BasicNameValuePair("Password", prop.getProperty("api.password")));
+		sessionParams.add(new BasicNameValuePair("UserID", LegacyWebApiConfig.apiUser(prop)));
+		sessionParams.add(new BasicNameValuePair("Password", LegacyWebApiConfig.apiPassword(prop)));
 		createSessionPost.setEntity(new UrlEncodedFormEntity(sessionParams));
 
 		HttpResponse sessionResponse = executePostRequest(this.httpClient, createSessionPost);
@@ -701,7 +701,7 @@ public class TripGenerator_WebAPI_GTFS_OpenTripPlanner {
 		Network station = DataAccessor.loadLocationData(stationFile);
 		japan.setStation(station);
 
-		String outputDir = "/large/PseudoPFLOW/";
+		String outputDir = LegacyWebApiConfig.outputDir(prop); // outputDir, else root, else ./output/
 
 		ArrayList<Integer> prefectureCodes = new ArrayList<>(Arrays.asList(
 				28

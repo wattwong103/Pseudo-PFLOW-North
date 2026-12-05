@@ -22,15 +22,63 @@ Downstream consequences: mesh population counts people at the wrong time of day,
 link volume shifts peak hours later, and any attempt to splice new legs in using
 trip timings lands them on top of a traveller who is still somewhere else.
 
-Regenerated 2026-12-05 for wattwong103/Pseudo-PFLOW-North: a valid diff of the walk/bicycle/car
-timing fix against pseudo-pflow-v3.2-unified da4116d (it keeps the v3.3 trip-id stamping). It is
-already applied in src/ on this branch; the file is kept for older checkouts that still run the
-unfixed generator. `git apply --check` passes on da4116d. The transit (MIX) window and the
-pre-midnight date fix are separate commits in this branch and are not in this patch.
+Regenerated 2026-12-05 (round 2) for wattwong103/Pseudo-PFLOW-North: a valid diff against
+pseudo-pflow-v3.2-unified da4116d, built from a real target file so the hunk offsets are its
+own. It holds the whole timing fix, so it is safe to apply alone:
+  - walk/bicycle/car legs stamped [activityStart - travelTime, activityStart] (upstream b95ed89),
+    keeping the v3.3 trip-id stamping;
+  - transit (MIX) legs given the same window (not in upstream);
+  - configureCalendar: baseYear-10-01 00:00 JST + signed offset, so a leg that leaves before
+    midnight starts on 30 September, not 31 October (not in upstream). Without this part the
+    walk fix alone would bring in that 30-day jump.
+Already applied in src/ on this branch; kept for older checkouts that still run the unfixed
+generator. Mesh and link volume need the base-day clamp of the same branch to count the
+30 September points correctly.
 
 --- a/src/pseudo/gen/TripGenerator_WebAPI_refactor.java
 +++ b/src/pseudo/gen/TripGenerator_WebAPI_refactor.java
-@@ -856,7 +892,14 @@ public class TripGenerator_WebAPI_refactor {
+@@ -366,15 +366,16 @@ public class TripGenerator_WebAPI_refactor {
+ 			}
+ 		}
+ 
++		/**
++		 * Turn a time of day into a trajectory timestamp. {@code date.getTime()} holds a signed
++		 * offset in ms from midnight; the result is baseYear-10-01 00:00 JST plus that offset.
++		 * A negative offset (a leg that departs before midnight to reach a 00:05 activity) lands
++		 * on 30 September, matching the trip row's negative departure. The old version set YEAR
++		 * and MONTH on a 1969-12-31 wall clock, which kept day 31 and jumped to 31 October.
++		 * For offsets in [0, 31 days) both versions give the same instant.
++		 */
+ 		private void configureCalendar(Calendar calendar, Date date) {
+-			TimeZone timeZone = TimeZone.getTimeZone("Asia/Tokyo");
+-			calendar.setTime(date);
+-			calendar.setTimeZone(timeZone);
+-			calendar.add(Calendar.MILLISECOND, -timeZone.getOffset(calendar.getTimeInMillis()));
+-			// Set trajectory output to target calendar year and month directly
+-			int baseYear = Integer.parseInt(prop.getProperty("trajectory.baseYear", "2020"));
+-			calendar.set(Calendar.YEAR, baseYear);
+-			calendar.set(Calendar.MONTH, Calendar.OCTOBER);
++			calendar.setTimeInMillis(trajectoryEpochMs(baseYear()) + date.getTime());
+ 		}
+ 
+ 		private ETransport determineTransportMode(Person person, double distance, Route route, Map<String, String> mixedparams, JsonNode[] mixedResultsHolder){
+@@ -583,9 +584,14 @@ public class TripGenerator_WebAPI_refactor {
+ 
+ 		private List<Trip> handleMixedTransport(ETransport nextMode, EPurpose purpose, JsonNode[] mixedResultsHolder, List<SPoint> subpoints, List<SPoint> points, Activity next, Route route, long startTime, long endTime, LonLat oll, LonLat dll) {
+ 			long mixedTime = mixedResultsHolder[0].path("total_time").asLong() * 60;
+-			endTime += mixedTime;
+ 			long travelTime = mixedTime;
+ 			long depTime = next.getStartTime() - travelTime;
++			// Same window as the walk/bicycle/car branch: the traveller departs at depTime and
++			// arrives when the activity starts. Stamping [activityStart, activityStart + mixedTime]
++			// put the transit trajectory one travel time behind its Trip rows. This diverges from
++			// upstream (PangYanbo/Pseudo-PFLOW 65915d9), which kept the late window here.
++			startTime = depTime;
++			endTime = next.getStartTime();
+ 
+ 			List<ETransport> nodeModes = new ArrayList<>();
+ 			List<Node> nodes = extractNodesFromMixedResults(mixedResultsHolder, nodeModes);
+@@ -856,7 +862,14 @@ public class TripGenerator_WebAPI_refactor {
  
  							if (nextMode == ETransport.WALK || nextMode == ETransport.BICYCLE || nextMode == ETransport.CAR) {
  								travelTime = calculateTravelTime(route, multiplier);
@@ -46,7 +94,7 @@ pre-midnight date fix are separate commits in this branch and are not in this pa
  
  								List<Node> nodes = route.listNodes();
  								Map<Node, Date> timeMap = TrajectoryUtils.putTimeStamp(nodes, new Date(startTime * 1000), new Date(endTime * 1000));
-@@ -866,7 +909,6 @@ public class TripGenerator_WebAPI_refactor {
+@@ -866,7 +879,6 @@ public class TripGenerator_WebAPI_refactor {
  								assignLinksToSubpoints(subpoints, links);
  								points.addAll(subpoints);
  
@@ -54,3 +102,20 @@ pre-midnight date fix are separate commits in this branch and are not in this pa
  								Trip trip = new Trip(nextMode, purpose, depTime, oll, dll);
  								trip.setTripId(currentTripId);
  								trip.setSubtripId(0);
+@@ -1196,6 +1208,16 @@ public class TripGenerator_WebAPI_refactor {
+ 	}
+ 	private static Properties prop;
+ 
++	static int baseYear() {
++		return Integer.parseInt(prop.getProperty("trajectory.baseYear", "2020"));
++	}
++
++	/** baseYear-10-01 00:00 JST as epoch ms: the instant every trajectory time of day is counted from. */
++	static long trajectoryEpochMs(int baseYear) {
++		return java.time.ZonedDateTime.of(baseYear, 10, 1, 0, 0, 0, 0, java.time.ZoneId.of("Asia/Tokyo"))
++				.toInstant().toEpochMilli();
++	}
++
+ 	public static void main(String[] args) throws Exception {
+ 
+ 		int start = 1;

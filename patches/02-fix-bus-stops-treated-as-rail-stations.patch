@@ -26,10 +26,10 @@ The fix keys the decision off the WebAPI `transportation` code, which already
 distinguishes them (2 = rail, 3 = bus, see getTransport(int)), and resolves bus
 runs on the road network with ETransport.BUS, mirroring the rail block.
 
-Regenerated 2026-12-05 for wattwong103/Pseudo-PFLOW-North: a valid diff of the bus-routing fix
-against pseudo-pflow-v3.2-unified da4116d. It is already applied in src/ on this branch; the file
-is kept for older checkouts that still run the unfixed generator. `git apply --check` passes on
-da4116d, alone or after patch 01.
+Regenerated 2026-12-05 (round 2) for wattwong103/Pseudo-PFLOW-North: a valid diff against
+pseudo-pflow-v3.2-unified da4116d, built from a real target file. A run whose two stops snap
+to one network node writes both stops (a 1-node route is not a run). Applies alone or after
+patch 01. Already applied in src/ on this branch; kept for older checkouts.
 
 --- a/src/pseudo/gen/TripGenerator_WebAPI_refactor.java
 +++ b/src/pseudo/gen/TripGenerator_WebAPI_refactor.java
@@ -41,7 +41,7 @@ da4116d, alone or after patch 01.
  import jp.ac.ut.csis.pflow.routing4.res.Link;
  import jp.ac.ut.csis.pflow.routing4.res.Network;
  import jp.ac.ut.csis.pflow.routing4.res.Node;
-@@ -626,6 +643,7 @@ public class TripGenerator_WebAPI_refactor {
+@@ -626,6 +627,7 @@ public class TripGenerator_WebAPI_refactor {
  			JsonNode routeData = mixedResultsHolder[0].path("features");
  			boolean previousHasStation = false;
  			int previousTransportation = -1;
@@ -49,7 +49,7 @@ da4116d, alone or after patch 01.
  
  			for (JsonNode feature : routeData) {
  				JsonNode coordinates = feature.path("geometry").path("coordinates");
-@@ -637,18 +655,12 @@ public class TripGenerator_WebAPI_refactor {
+@@ -637,18 +639,12 @@ public class TripGenerator_WebAPI_refactor {
  					(previousTransportation != -1 && previousTransportation != currentTransportation)) {
  
  					if (firstStationNode != null && lastStationNode != null && !firstStationNode.equals(lastStationNode)){
@@ -71,7 +71,7 @@ da4116d, alone or after patch 01.
  				}
  
  				if (!currentHasStation && coordinates.isArray()) {
-@@ -668,6 +680,7 @@ public class TripGenerator_WebAPI_refactor {
+@@ -668,6 +664,7 @@ public class TripGenerator_WebAPI_refactor {
  						firstStationNode = node;
  					}
  					lastStationNode = node;
@@ -79,7 +79,7 @@ da4116d, alone or after patch 01.
  				}
  
  				previousHasStation = currentHasStation;
-@@ -676,19 +689,42 @@ public class TripGenerator_WebAPI_refactor {
+@@ -676,19 +673,44 @@ public class TripGenerator_WebAPI_refactor {
  
  			// process final station segment
  			if (firstStationNode != null && lastStationNode != null && !firstStationNode.equals(lastStationNode)) {
@@ -103,9 +103,9 @@ da4116d, alone or after patch 01.
 +		 *
 +		 * Rail (transportation == 2) is routed over the railway network as before.
 +		 * Bus (transportation == 3) runs on roads, so it is routed over the DRM road
-+		 * network and labelled ETransport.BUS. If no road route is found the two stops
-+		 * are still emitted, so a leg is never silently dropped -- an approximate line
-+		 * beats a teleport.
++		 * network and labelled ETransport.BUS. If no route is found, or both stops snap
++		 * to the same node, the two stops are still emitted, so a leg is never silently
++		 * dropped -- an approximate line beats a teleport.
 +		 */
 +		private void appendStationRun(List<Node> nodes, List<ETransport> nodeModes,
 +		                              Node from, Node to, int transportation) {
@@ -118,7 +118,9 @@ da4116d, alone or after patch 01.
 +			Route route = routing.getRoute(network, from.getLon(), from.getLat(),
 +			                               to.getLon(), to.getLat());
 +
-+			if (route != null && route.numNodes() > 0) {
++			// Two stops that snap to one network node give a 1-node route: write the two
++			// stops instead, as for no route (and as scripts/repair/patch_bus_trajectory.py does).
++			if (route != null && route.numNodes() >= 2) {
 +				List<Node> run = route.listNodes();
 +				nodes.addAll(run);
 +				for (int j = 0; j < run.size(); j++) nodeModes.add(mode);

@@ -212,8 +212,10 @@ def anchor(ts, dep, run_gap=RUN_GAP, max_shift=MAX_SHIFT):
     drops bus points on top of a traveller who is still somewhere else, which is what
     produced the bus<->train ping-pong jumps. So walk forward from dep through points
     that continue the movement (gap < run_gap, within max_shift of dep). ts is the
-    person's sorted existing seconds; a point exactly at dep, or several points in the
-    same second, continue the movement like any other.
+    person's sorted existing times, in the same unit as dep, run_gap and max_shift
+    (process_city passes ms, so the leg starts exactly at the anchor row's time); a point
+    exactly at dep, or several points at the same time, continue the movement like any
+    other.
     """
     if not ts:
         return dep
@@ -248,7 +250,7 @@ def _file_width(path: Path, default=10):
 def _bus_row(width, pid, pp, occ):
     """One synthesized BUS row with `width` columns: pid, ms, date, lon, lat, BUS,
     purpose, occupation, link (empty), then trip_id, then any further columns empty."""
-    ms, dt, x, y, purpose, trip_id = pp
+    ms, dt, x, y, purpose, trip_id = pp[:6]
     cols = [pid, str(ms), dt, f"{x:.6f}", f"{y:.6f}", str(BUS), str(purpose), occ, ""]
     if width >= 10:
         cols.append(trip_id)
@@ -296,7 +298,7 @@ def process_city(args):
                 continue
             pid = c[0].decode()
             if pid in legs:
-                existing[pid].append((int(c[1]) - base_ms) // 1000)
+                existing[pid].append(int(c[1]) - base_ms)   # ms, not floored seconds
     for v in existing.values():
         v.sort()
 
@@ -307,17 +309,18 @@ def process_city(args):
         for dep, ox, oy, dx, dy, purpose, trip_id, labor_id in ls:
             labor.setdefault(pid, labor_id)
             pts = cache[(ox, oy, dx, dy)]
-            start = anchor(existing.get(pid), dep)
-            if start > dep:
+            # anchored in ms, so the first BUS point is exactly the anchor row's time
+            start_ms = anchor(existing.get(pid), dep * 1000, RUN_GAP * 1000, MAX_SHIFT * 1000)
+            if start_ms > dep * 1000:
                 shifted += 1
             dist = sum(km(pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1])
                        for i in range(len(pts) - 1))
-            span = max(60.0, dist / BUS_SPEED_KMH * 3600)
+            span_ms = max(60.0, dist / BUS_SPEED_KMH * 3600) * 1000
+            leg_start = base_ms + start_ms
             for k, (x, y) in enumerate(pts):
-                tsec = start + span * k / (len(pts) - 1)
-                ms = base_ms + int(tsec * 1000)
-                dt = (base + datetime.timedelta(seconds=tsec)).strftime("%Y-%m-%d %H:%M:%S")
-                newpts[pid].append((ms, dt, x, y, purpose, trip_id))
+                off = start_ms + int(span_ms * k / (len(pts) - 1))
+                dt = (base + datetime.timedelta(milliseconds=off)).strftime("%Y-%m-%d %H:%M:%S")
+                newpts[pid].append((base_ms + off, dt, x, y, purpose, trip_id, leg_start))
     existing.clear()
 
     written = kept = added = blank = 0
@@ -352,10 +355,16 @@ def process_city(args):
                 eol = last_eol
                 width = file_width
                 occ = LABOR_NAMES.get(labor.get(pid), "UNDEFINED")
+            def before(pp, row_ms):
+                # A BUS point goes before an existing row that is later, or at the same time
+                # when that row is not the one the leg is anchored to: the leg's first point
+                # follows the row it starts from (the previous leg's last row), never precedes it.
+                return pp[0] < row_ms or (pp[0] == row_ms and row_ms > pp[6])
+
             k = 0
             for l in buf:
                 ms = int(l.split(b",", 2)[1])
-                while k < len(pts) and pts[k][0] <= ms:
+                while k < len(pts) and before(pts[k], ms):
                     dst.write(_bus_row(width, pid, pts[k], occ) + eol)
                     written += 1
                     added += 1

@@ -177,6 +177,39 @@ def test_city_end_to_end(tmp_path, net, utc_host):
     assert r["rows_in"] == 6 and r["rows_out"] == 6 + r["points_added"]
 
 
+def _modes(rows, pid):
+    seq = []
+    for row in rows:
+        if row[0] == str(pid) and (not seq or seq[-1] != row[5]):
+            seq.append(row[5])
+    return seq
+
+
+def test_bus_leg_follows_the_row_it_is_anchored_to(tmp_path, net):
+    # still walking at 08:00; the anchor row is at 08:01:40.500, a sub-second time
+    anchor_row = _traj_row(1, 28900, LONS[0], LAT).split(",")
+    anchor_row[1] = str(_ms(28900) + 500)
+    task = _city(tmp_path, "13109",
+                 trips=[_trip_row(1, 28800, LONS[0], LAT, LONS[3], LAT)],
+                 trajs=[_traj_row(1, 28700, LONS[0] - 0.001, LAT), _traj_row(1, 28800, LONS[0] - 0.0005, LAT),
+                        ",".join(anchor_row), _traj_row(1, 34200, LONS[3], LAT)])
+    pbt._set_net(net)
+    pbt.process_city(task)
+    rows = _rows(task[3])
+    assert _modes(rows, 1) == ["1", str(pbt.BUS), "1"], "walk, bus, walk: no ping-pong at the anchor"
+    assert int(_bus(rows, 1)[0][1]) == _ms(28900) + 500, "the leg starts at the anchor row's ms"
+
+
+def test_end_to_end_mode_sequence_has_no_ping_pong(tmp_path, net):
+    task = _city(tmp_path, "13110",
+                 trips=[_trip_row(1, 28800, LONS[0], LAT, LONS[3], LAT)],
+                 trajs=[_traj_row(1, 28700, LONS[0] - 0.001, LAT), _traj_row(1, 28800, LONS[0] - 0.0005, LAT),
+                        _traj_row(1, 28900, LONS[0], LAT), _traj_row(1, 34200, LONS[3], LAT)])
+    pbt._set_net(net)
+    pbt.process_city(task)
+    assert _modes(_rows(task[3]), 1) == ["1", str(pbt.BUS), "1"]
+
+
 def test_nine_column_input_gets_nine_column_bus_rows(tmp_path, net):
     task = _city(tmp_path, "13102",
                  trips=[_trip_row(1, 28800, LONS[0], LAT, LONS[3], LAT)],

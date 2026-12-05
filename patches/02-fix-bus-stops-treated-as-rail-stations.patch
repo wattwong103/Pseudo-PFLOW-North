@@ -26,31 +26,30 @@ The fix keys the decision off the WebAPI `transportation` code, which already
 distinguishes them (2 = rail, 3 = bus, see getTransport(int)), and resolves bus
 runs on the road network with ETransport.BUS, mirroring the rail block.
 
+Regenerated 2026-12-05 for wattwong103/Pseudo-PFLOW-North: a valid diff of the bus-routing fix
+against pseudo-pflow-v3.2-unified da4116d. It is already applied in src/ on this branch; the file
+is kept for older checkouts that still run the unfixed generator. `git apply --check` passes on
+da4116d, alone or after patch 01.
+
 --- a/src/pseudo/gen/TripGenerator_WebAPI_refactor.java
 +++ b/src/pseudo/gen/TripGenerator_WebAPI_refactor.java
-@@
+@@ -10,6 +10,7 @@ import jp.ac.ut.csis.pflow.routing4.logic.Dijkstra;
+ import jp.ac.ut.csis.pflow.routing4.logic.linkcost.LinkCost;
  import jp.ac.ut.csis.pflow.routing4.logic.transport.ITransport;
  import jp.ac.ut.csis.pflow.routing4.logic.transport.Transport;
 +import jp.ac.ut.csis.pflow.routing4.logic.transport.DrmTransport;
-@@
- 		private List<Node> extractNodesFromMixedResults(JsonNode[] mixedResultsHolder, List<ETransport> nodeModes) {
- 			List<Node> nodes = new ArrayList<>();
- 			Node firstStationNode = null;
- 			Node lastStationNode = null;
- 
+ import jp.ac.ut.csis.pflow.routing4.res.Link;
+ import jp.ac.ut.csis.pflow.routing4.res.Network;
+ import jp.ac.ut.csis.pflow.routing4.res.Node;
+@@ -626,6 +643,7 @@ public class TripGenerator_WebAPI_refactor {
  			JsonNode routeData = mixedResultsHolder[0].path("features");
  			boolean previousHasStation = false;
  			int previousTransportation = -1;
-+			// transportation code of the run currently held in first/lastStationNode
 +			int stationRunTransportation = -1;
  
  			for (JsonNode feature : routeData) {
  				JsonNode coordinates = feature.path("geometry").path("coordinates");
- 				String stationName = feature.path("properties").path("station").asText();
- 				int currentTransportation = feature.path("properties").path("transportation").asInt();
- 				boolean currentHasStation = !"null".equals(stationName);
- 
- 				if ((previousHasStation && !currentHasStation) ||
+@@ -637,18 +655,12 @@ public class TripGenerator_WebAPI_refactor {
  					(previousTransportation != -1 && previousTransportation != currentTransportation)) {
  
  					if (firstStationNode != null && lastStationNode != null && !firstStationNode.equals(lastStationNode)){
@@ -72,19 +71,7 @@ runs on the road network with ETransport.BUS, mirroring the rail block.
  				}
  
  				if (!currentHasStation && coordinates.isArray()) {
- 					double lon = coordinates.get(0).asDouble();
- 					double lat = coordinates.get(1).asDouble();
- 					Node node = new Node(feature.path("properties").path("id").asText(), lon, lat);
- 					nodes.add(node);
- 					nodeModes.add(getTransport(currentTransportation));
- 				}
- 
- 				if (currentHasStation && coordinates.isArray()) {
- 					double lon = coordinates.get(0).asDouble();
- 					double lat = coordinates.get(1).asDouble();
- 					Node node = new Node(feature.path("properties").path("id").asText(), lon, lat);
- 
- 					if (firstStationNode == null || previousTransportation != currentTransportation) {
+@@ -668,6 +680,7 @@ public class TripGenerator_WebAPI_refactor {
  						firstStationNode = node;
  					}
  					lastStationNode = node;
@@ -92,8 +79,7 @@ runs on the road network with ETransport.BUS, mirroring the rail block.
  				}
  
  				previousHasStation = currentHasStation;
- 				previousTransportation = currentTransportation;
- 			}
+@@ -676,19 +689,42 @@ public class TripGenerator_WebAPI_refactor {
  
  			// process final station segment
  			if (firstStationNode != null && lastStationNode != null && !firstStationNode.equals(lastStationNode)) {
@@ -116,10 +102,10 @@ runs on the road network with ETransport.BUS, mirroring the rail block.
 +		 * Resolve one stop-to-stop run and append its geometry.
 +		 *
 +		 * Rail (transportation == 2) is routed over the railway network as before.
-+		 * Bus (transportation == 3) runs on roads, so it is routed over the DRM
-+		 * road network and labelled ETransport.BUS. If the road route cannot be
-+		 * found the two stops are still emitted, so the leg is never silently
-+		 * dropped the way it was before -- an approximate line beats a teleport.
++		 * Bus (transportation == 3) runs on roads, so it is routed over the DRM road
++		 * network and labelled ETransport.BUS. If no road route is found the two stops
++		 * are still emitted, so a leg is never silently dropped -- an approximate line
++		 * beats a teleport.
 +		 */
 +		private void appendStationRun(List<Node> nodes, List<ETransport> nodeModes,
 +		                              Node from, Node to, int transportation) {
@@ -138,8 +124,10 @@ runs on the road network with ETransport.BUS, mirroring the rail block.
 +				for (int j = 0; j < run.size(); j++) nodeModes.add(mode);
 +				return;
 +			}
-+			// Fall back to the stop pair itself rather than emitting nothing.
 +			nodes.add(from); nodeModes.add(mode);
 +			nodes.add(to);   nodeModes.add(mode);
 +		}
 +
+ 		private int determineInitialTransportMode(JsonNode[] mixedResultsHolder) {
+ 			return mixedResultsHolder[0].path("features").get(0).path("properties").path("transportation").asInt();
+ 		}

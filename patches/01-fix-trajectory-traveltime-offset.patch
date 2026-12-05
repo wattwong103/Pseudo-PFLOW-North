@@ -22,32 +22,35 @@ Downstream consequences: mesh population counts people at the wrong time of day,
 link volume shifts peak hours later, and any attempt to splice new legs in using
 trip timings lands them on top of a traveller who is still somewhere else.
 
+Regenerated 2026-12-05 for wattwong103/Pseudo-PFLOW-North: a valid diff of the walk/bicycle/car
+timing fix against pseudo-pflow-v3.2-unified da4116d (it keeps the v3.3 trip-id stamping). It is
+already applied in src/ on this branch; the file is kept for older checkouts that still run the
+unfixed generator. `git apply --check` passes on da4116d. The transit (MIX) window and the
+pre-midnight date fix are separate commits in this branch and are not in this patch.
+
 --- a/src/pseudo/gen/TripGenerator_WebAPI_refactor.java
 +++ b/src/pseudo/gen/TripGenerator_WebAPI_refactor.java
-@@
- 						if (nextMode == ETransport.WALK || nextMode == ETransport.BICYCLE || nextMode == ETransport.CAR) {
- 							travelTime = calculateTravelTime(route, multiplier);
--							endTime += travelTime;
-+							// The traveller departs early enough to arrive when the
-+							// activity starts, so the leg occupies
-+							// [activityStart - travelTime, activityStart].
-+							// Stamping it [activityStart, activityStart + travelTime]
-+							// puts the whole trajectory one travelTime behind the Trip
-+							// written a few lines below.
-+							long depTime = next.getStartTime() - travelTime;
-+							startTime = depTime;
-+							endTime   = next.getStartTime();
+@@ -856,7 +892,14 @@ public class TripGenerator_WebAPI_refactor {
  
- 							List<Node> nodes = route.listNodes();
- 							Map<Node, Date> timeMap = TrajectoryUtils.putTimeStamp(nodes, new Date(startTime * 1000), new Date(endTime * 1000));
- 							addSubpoints(nodes, timeMap, nextMode, purpose, subpoints);
+ 							if (nextMode == ETransport.WALK || nextMode == ETransport.BICYCLE || nextMode == ETransport.CAR) {
+ 								travelTime = calculateTravelTime(route, multiplier);
+-								endTime += travelTime;
++								// The traveller departs early enough to arrive when the
++								// activity starts, so the leg occupies
++								// [activityStart - travelTime, activityStart]. Stamping it
++								// [activityStart, activityStart + travelTime] put the whole
++								// trajectory one travelTime behind the Trip written below.
++								long depTime = next.getStartTime() - travelTime;
++								startTime = depTime;
++								endTime   = next.getStartTime();
  
- 							List<Link> links = route.listLinks();
- 							assignLinksToSubpoints(subpoints, links);
- 							points.addAll(subpoints);
+ 								List<Node> nodes = route.listNodes();
+ 								Map<Node, Date> timeMap = TrajectoryUtils.putTimeStamp(nodes, new Date(startTime * 1000), new Date(endTime * 1000));
+@@ -866,7 +909,6 @@ public class TripGenerator_WebAPI_refactor {
+ 								assignLinksToSubpoints(subpoints, links);
+ 								points.addAll(subpoints);
  
--							long depTime = next.getStartTime() - travelTime;
- 							Trip trip = new Trip(nextMode, purpose, depTime, oll, dll);
- 							trip.setTripId(currentTripId);
- 							trip.setSubtripId(0);
- 							person.addTrip(trip);
+-								long depTime = next.getStartTime() - travelTime;
+ 								Trip trip = new Trip(nextMode, purpose, depTime, oll, dll);
+ 								trip.setTripId(currentTripId);
+ 								trip.setSubtripId(0);

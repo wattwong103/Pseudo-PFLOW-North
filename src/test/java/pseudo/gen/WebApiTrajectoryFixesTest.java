@@ -78,16 +78,22 @@ public class WebApiTrajectoryFixesTest {
 	// ---------------------------------------------------------------- fixtures
 
 	private Network roadLine() throws IOException {
+		return roadLine(270);
+	}
+
+	/** The routing cost follows the length column, so a longer length gives a slower walk
+	 *  while the straight-line distance stays below min.transit.distance (no WebAPI call). */
+	private Network roadLine(int linkLength) throws IOException {
 		// DrmLoader columns: gid src tgt length rdwdcd lanecd regcd rdclasscd x0 y0 x1 y1 WKT
-		String rows = drmRow("L1", "A", "M", LON_A, LON_M) + drmRow("L2", "M", "B", LON_M, LON_B);
-		Path f = tmp.resolve("drm.tsv");
+		String rows = drmRow("L1", "A", "M", LON_A, LON_M, linkLength) + drmRow("L2", "M", "B", LON_M, LON_B, linkLength);
+		Path f = tmp.resolve("drm_" + linkLength + ".tsv");
 		Files.write(f, rows.getBytes(StandardCharsets.UTF_8));
 		return DrmLoader.load(f.toString());
 	}
 
-	private static String drmRow(String gid, String src, String tgt, double lon0, double lon1) {
-		return String.format("%s\t%s\t%s\t270\t3\t1\t1\t5\t%s\t%s\t%s\t%s\tLINESTRING(%s %s,%s %s)%n",
-				gid, src, tgt, lon0, LAT_ROAD, lon1, LAT_ROAD, lon0, LAT_ROAD, lon1, LAT_ROAD);
+	private static String drmRow(String gid, String src, String tgt, double lon0, double lon1, int length) {
+		return String.format("%s\t%s\t%s\t%d\t3\t1\t1\t5\t%s\t%s\t%s\t%s\tLINESTRING(%s %s,%s %s)%n",
+				gid, src, tgt, length, lon0, LAT_ROAD, lon1, LAT_ROAD, lon0, LAT_ROAD, lon1, LAT_ROAD);
 	}
 
 	private Network railLine() throws IOException {
@@ -111,6 +117,11 @@ public class WebApiTrajectoryFixesTest {
 				return 1.0;
 			}
 		};
+	}
+
+	/** Trajectory instant of a signed time of day (seconds): 2020-10-01 00:00 JST plus that offset. */
+	private static long trajectoryMs(long secondsOfDay) {
+		return TripGenerator_WebAPI_refactor.trajectoryEpochMs(2020) + secondsOfDay * 1000L;
 	}
 
 	private static long jstSecondOfDay(SPoint p) {
@@ -168,6 +179,68 @@ public class WebApiTrajectoryFixesTest {
 		long last = leg.stream().mapToLong(WebApiTrajectoryFixesTest::jstSecondOfDay).max().getAsLong();
 		assertEquals(trip.getDepTime(), first, "trajectory start == trip departure (b95ed89 fix 1)");
 		assertEquals(trip.getArrTime(), last, "trajectory end == trip arrival");
+		long firstMs = leg.stream().mapToLong(p -> p.getTimeStamp().getTime()).min().getAsLong();
+		assertEquals(trajectoryMs(trip.getDepTime()), firstMs, "on 2020-10-01 JST, the base date");
+	}
+
+	// ---------------------------------------------------------------- departures before midnight
+
+	@Test
+	public void walkThatDepartsBeforeMidnightIsStampedOnThePreviousDay() throws Exception {
+		Network drm = roadLine(600); // about a 10-minute walk
+		TripGenerator_WebAPI_refactor gen = generator(drm, new Network());
+
+		long activityStart = 5L * 60L; // 00:05
+		Person person = new Person(null, 2L, 40, EGender.MALE, ELabor.WORKER);
+		person.getActivities().add(new Activity(new GLonLat(LON_A, LAT_ROAD, "13101"), 0L, activityStart, EPurpose.HOME));
+		person.getActivities().add(new Activity(new GLonLat(LON_B, LAT_ROAD, "13101"), activityStart, 9L * 3600L, EPurpose.OFFICE));
+
+		gen.new TripTask(0, Collections.singletonList(person)).process(person);
+
+		Trip trip = person.listTrips().stream()
+				.filter(t -> t.getTransport() == ETransport.WALK).findFirst().orElseThrow();
+		assertTrue(trip.getDepTime() < 0, "the walk departs before midnight: dep=" + trip.getDepTime());
+
+		List<Long> ms = person.getTrajectory().stream()
+				.filter(p -> p.getTripId() == trip.getTripId())
+				.map(p -> p.getTimeStamp().getTime()).sorted().collect(Collectors.toList());
+		assertEquals(trajectoryMs(trip.getDepTime()), (long) ms.get(0),
+				"the first point is on 2020-09-30 JST, not 2020-10-31 (a 30-day jump)");
+		assertEquals(trajectoryMs(activityStart), (long) ms.get(ms.size() - 1),
+				"the last point is 2020-10-01 00:05 JST");
+	}
+
+	// ---------------------------------------------------------------- mixed (transit) legs
+
+	@Test
+	public void mixedTrajectoryStartsAtDepartureAndEndsAtActivityStart() throws Exception {
+		TripGenerator_WebAPI_refactor gen = generator(roadLine(), railLine());
+		JsonNode[] holder = route(
+				feature("w0", LON_A - 0.002, LAT_RAIL, null, 4),
+				feature("stR1", LON_A, LAT_RAIL, "Station 1", 2),
+				feature("stR3", LON_B, LAT_RAIL, "Station 3", 2),
+				feature("w1", LON_B + 0.002, LAT_RAIL, null, 4));
+		((com.fasterxml.jackson.databind.node.ObjectNode) holder[0]).put("total_time", 20).put("num_station", 2);
+
+		long activityStart = 8L * 3600L;
+		Activity next = new Activity(new GLonLat(LON_B + 0.002, LAT_RAIL, "13101"), activityStart, 9L * 3600L, EPurpose.OFFICE);
+		List<SPoint> subpoints = new ArrayList<>();
+		List<Trip> trips = gen.new TripTask(0, Collections.emptyList()).handleMixedTransport(
+				ETransport.MIX, EPurpose.OFFICE, holder, subpoints, new ArrayList<>(), next, null,
+				activityStart, activityStart, next.getLocation(), next.getLocation());
+
+		assertFalse(trips.isEmpty());
+		long dep = activityStart - 20L * 60L;
+		// processMixedTransportFeatures counts each sub-trip's time from dep (it adds the
+		// segment's own time before writing the row: pre-existing, not changed here), so the
+		// rows sit inside [dep, activityStart]; the trajectory must cover that same window.
+		for (Trip t : trips) {
+			assertTrue(t.getDepTime() >= dep && t.getDepTime() <= activityStart, "sub-trip row inside the leg's window: " + t.getDepTime());
+		}
+		long first = subpoints.stream().mapToLong(p -> p.getTimeStamp().getTime()).min().getAsLong();
+		long last = subpoints.stream().mapToLong(p -> p.getTimeStamp().getTime()).max().getAsLong();
+		assertEquals(trajectoryMs(dep), first, "transit trajectory starts at the trip departure (unfixed: at the activity start)");
+		assertEquals(trajectoryMs(activityStart), last, "and ends when the activity starts (unfixed: total_time later)");
 	}
 
 	// ---------------------------------------------------------------- fix 2: bus runs

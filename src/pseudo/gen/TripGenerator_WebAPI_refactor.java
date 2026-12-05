@@ -377,15 +377,16 @@ public class TripGenerator_WebAPI_refactor {
 			}
 		}
 
+		/**
+		 * Turn a time of day into a trajectory timestamp. {@code date.getTime()} holds a signed
+		 * offset in ms from midnight; the result is baseYear-10-01 00:00 JST plus that offset.
+		 * A negative offset (a leg that departs before midnight to reach a 00:05 activity) lands
+		 * on 30 September, matching the trip row's negative departure. The old version set YEAR
+		 * and MONTH on a 1969-12-31 wall clock, which kept day 31 and jumped to 31 October.
+		 * For offsets in [0, 31 days) both versions give the same instant.
+		 */
 		private void configureCalendar(Calendar calendar, Date date) {
-			TimeZone timeZone = TimeZone.getTimeZone("Asia/Tokyo");
-			calendar.setTime(date);
-			calendar.setTimeZone(timeZone);
-			calendar.add(Calendar.MILLISECOND, -timeZone.getOffset(calendar.getTimeInMillis()));
-			// Set trajectory output to target calendar year and month directly
-			int baseYear = Integer.parseInt(prop.getProperty("trajectory.baseYear", "2020"));
-			calendar.set(Calendar.YEAR, baseYear);
-			calendar.set(Calendar.MONTH, Calendar.OCTOBER);
+			calendar.setTimeInMillis(trajectoryEpochMs(baseYear()) + date.getTime());
 		}
 
 		private ETransport determineTransportMode(Person person, double distance, Route route, Map<String, String> mixedparams, JsonNode[] mixedResultsHolder){
@@ -592,11 +593,16 @@ public class TripGenerator_WebAPI_refactor {
 			}
 		}
 
-		private List<Trip> handleMixedTransport(ETransport nextMode, EPurpose purpose, JsonNode[] mixedResultsHolder, List<SPoint> subpoints, List<SPoint> points, Activity next, Route route, long startTime, long endTime, LonLat oll, LonLat dll) {
+		List<Trip> handleMixedTransport(ETransport nextMode, EPurpose purpose, JsonNode[] mixedResultsHolder, List<SPoint> subpoints, List<SPoint> points, Activity next, Route route, long startTime, long endTime, LonLat oll, LonLat dll) {
 			long mixedTime = mixedResultsHolder[0].path("total_time").asLong() * 60;
-			endTime += mixedTime;
 			long travelTime = mixedTime;
 			long depTime = next.getStartTime() - travelTime;
+			// Same window as the walk/bicycle/car branch: the traveller departs at depTime and
+			// arrives when the activity starts. Stamping [activityStart, activityStart + mixedTime]
+			// put the transit trajectory one travel time behind its Trip rows. This diverges from
+			// upstream (PangYanbo/Pseudo-PFLOW 65915d9), which kept the late window here.
+			startTime = depTime;
+			endTime = next.getStartTime();
 
 			List<ETransport> nodeModes = new ArrayList<>();
 			List<Node> nodes = extractNodesFromMixedResults(mixedResultsHolder, nodeModes);
@@ -1231,6 +1237,16 @@ public class TripGenerator_WebAPI_refactor {
 		}
 	}
 	static Properties prop; // package-private: tests set it, main() loads it
+
+	static int baseYear() {
+		return Integer.parseInt(prop.getProperty("trajectory.baseYear", "2020"));
+	}
+
+	/** baseYear-10-01 00:00 JST as epoch ms: the instant every trajectory time of day is counted from. */
+	static long trajectoryEpochMs(int baseYear) {
+		return java.time.ZonedDateTime.of(baseYear, 10, 1, 0, 0, 0, 0, java.time.ZoneId.of("Asia/Tokyo"))
+				.toInstant().toEpochMilli();
+	}
 
 	public static void main(String[] args) throws Exception {
 

@@ -96,7 +96,8 @@ class WebApiSessionLogRedactionTest {
 
 	@BeforeEach
 	void startStub() throws IOException {
-		server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+		// 127.0.0.1 explicitly: getLoopbackAddress() is ::1 under -Djava.net.preferIPv6Addresses=true.
+		server = HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0);
 		server.createContext("/webapi/CreateSession", ex -> {
 			createHits.incrementAndGet();
 			reply(ex, createReplies.poll());

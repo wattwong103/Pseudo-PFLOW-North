@@ -262,7 +262,7 @@ class WebApiTlsVerificationTest {
 	@Test
 	void malformedConnectToStopsTheGeneratorAndNamesTheKey() {
 		for (String bad : Arrays.asList("127.0.0.1", "127.0.0.1:", ":8443", "127.0.0.1:0", "127.0.0.1:65536",
-				"127.0.0.1:https", "[::1]", "[::1:8443", " ")) {
+				"127.0.0.1:https", "[::1]", "[::1:8443", "::1:8443", "127.0.0.1 :8443")) {
 			TripGenerator_WebAPI_refactor.prop.setProperty("api.connectTo", bad);
 			IllegalArgumentException e = assertThrows(IllegalArgumentException.class, this::generator,
 					"accepted api.connectTo=" + bad);
@@ -272,7 +272,8 @@ class WebApiTlsVerificationTest {
 
 	@Test
 	void connectToAcceptsHostPortAndBracketedIpv6() throws Exception {
-		for (String good : Arrays.asList("127.0.0.1:8443", "localhost:1", "[::1]:65535")) {
+		// Blank means not set, as a config template leaves it.
+		for (String good : Arrays.asList("127.0.0.1:8443", "localhost:1", "[::1]:65535", "", " ")) {
 			TripGenerator_WebAPI_refactor.prop.setProperty("api.connectTo", good);
 			generator(); // must not throw
 		}

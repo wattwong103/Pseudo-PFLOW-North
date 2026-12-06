@@ -301,6 +301,37 @@ class WebApiSessionLogRedactionTest {
 		assertTrue(messages.get(2).contains("HTTP 403"), messages.get(2));
 	}
 
+	/**
+	 * The legacy WebAPI generators are outside the Maven build, so no test runs them. This source
+	 * scan is their guard: a line that prints or concatenates a session secret must pass it through
+	 * SessionLogRedaction. Sending it (setHeader) is the one use allowed in the clear. A heuristic:
+	 * it reads single lines, so it catches the patterns these files use, not every possible leak.
+	 */
+	@Test
+	void webApiSourcesPrintNoSessionSecretUnredacted() throws IOException {
+		Pattern secretVar = Pattern.compile(
+				"\\b(sessionResponseBody|sessionId|sessionid|sessionCookieHeader|cookieParts|setCookies|apiUser|apiPass)\\b");
+		Pattern printsOrJoins = Pattern.compile("System\\.(out|err)|\"\\s*\\+|\\+\\s*\"|Exception\\(");
+		List<String> offending = new ArrayList<>();
+		for (String name : Arrays.asList("TripGenerator_WebAPI", "TripGenerator_WebAPI_refactor",
+				"TripGenerator_WebAPI_refactor2", "TripGenerator_WebAPI_GTFS",
+				"TripGenerator_WebAPI_GTFS_OpenTripPlanner", "STInterpolatedPoints")) {
+			java.nio.file.Path file = java.nio.file.Paths.get("src", "pseudo", "gen", name + ".java");
+			List<String> lines = java.nio.file.Files.readAllLines(file, StandardCharsets.UTF_8);
+			for (int i = 0; i < lines.size(); i++) {
+				String line = lines.get(i);
+				if (line.trim().startsWith("//") || line.contains("setHeader(")) {
+					continue;
+				}
+				if (secretVar.matcher(line).find() && printsOrJoins.matcher(line).find()
+						&& !line.contains("SessionLogRedaction.")) {
+					offending.add(name + ".java:" + (i + 1) + ": " + line.trim());
+				}
+			}
+		}
+		assertEquals(Collections.emptyList(), offending);
+	}
+
 	@Test
 	void roadRoute10001NamesNoSession() throws Exception {
 		roadReplies.add(new Reply(200, "10001"));

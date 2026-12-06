@@ -43,10 +43,23 @@ final class LegacyWebApiConfig {
 		return prop == null ? null : prop.getProperty(key);
 	}
 
-	/** outputDir, else root (as TripGenerator_WebAPI_refactor.main), else ./output/. */
+	/**
+	 * outputDir, else root (a blank value counts as unset), else ./output/; always ends in a
+	 * separator, because the legacy callers append "trip/" etc. as they did to the old
+	 * hard-coded "/large/PseudoPFLOW/".
+	 */
 	static String outputDir(Properties prop) {
-		String dir = prop == null ? null : prop.getProperty("outputDir", prop.getProperty("root"));
-		dir = PathResolver.resolve(dir);
-		return (dir == null || dir.isBlank()) ? DEFAULT_OUTPUT_DIR : dir;
+		String dir = prop == null ? null : PathResolver.resolve(prop.getProperty("outputDir"));
+		if (isBlank(dir)) {
+			dir = prop == null ? null : PathResolver.resolve(prop.getProperty("root"));
+		}
+		if (isBlank(dir)) {
+			return DEFAULT_OUTPUT_DIR;
+		}
+		return (dir.endsWith("/") || dir.endsWith("\\")) ? dir : dir + "/";
+	}
+
+	private static boolean isBlank(String s) {
+		return s == null || s.isBlank();
 	}
 }

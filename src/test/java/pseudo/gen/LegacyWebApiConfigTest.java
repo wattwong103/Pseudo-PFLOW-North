@@ -68,4 +68,32 @@ public class LegacyWebApiConfigTest {
 		assertEquals("./output/", LegacyWebApiConfig.outputDir(props("root", " ")));
 		assertEquals("./output/", LegacyWebApiConfig.outputDir(null));
 	}
+
+	// The legacy callers append "trip/" etc. to outputDir, as they did to the hard-coded
+	// "/large/PseudoPFLOW/", so the folder must end in a separator.
+	@Test
+	public void outputDirWithoutATrailingSlashGetsOne() {
+		assertEquals("/data/out/", LegacyWebApiConfig.outputDir(props("outputDir", "/data/out")));
+		assertEquals("/data/root/", LegacyWebApiConfig.outputDir(props("root", "/data/root")));
+	}
+
+	@Test
+	public void backslashTerminatedOutputDirIsKeptAsIs() {
+		assertEquals("D:\\out\\", LegacyWebApiConfig.outputDir(props("outputDir", "D:\\out\\")));
+	}
+
+	@Test
+	public void blankOutputDirFallsBackToRoot() {
+		assertEquals("/data/root/", LegacyWebApiConfig.outputDir(props("outputDir", " ", "root", "/data/root")));
+		assertEquals("/data/root/", LegacyWebApiConfig.outputDir(props("outputDir", "", "root", "/data/root/")));
+		assertEquals("./output/", LegacyWebApiConfig.outputDir(props("outputDir", " ", "root", "")));
+	}
+
+	@Test
+	public void pflowHomeTokenExpandsAndEndsInASlash() {
+		// PathResolver.getPflowHome() strips any trailing slash, so a bare token needs one added.
+		String home = util.PathResolver.getPflowHome();
+		assertEquals(home + "/out/", LegacyWebApiConfig.outputDir(props("outputDir", "${PFLOW_HOME}/out")));
+		assertEquals(home + "/", LegacyWebApiConfig.outputDir(props("root", "${PFLOW_HOME}")));
+	}
 }

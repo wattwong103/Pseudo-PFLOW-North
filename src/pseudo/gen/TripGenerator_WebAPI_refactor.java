@@ -37,6 +37,7 @@ import org.apache.http.message.BasicNameValuePair;
 import org.apache.http.ssl.SSLContextBuilder;
 import org.apache.http.util.EntityUtils;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.Function;
 import pseudo.acs.DataAccessor;
 import pseudo.acs.PersonAccessor;
 import pseudo.res.*;
@@ -65,7 +66,7 @@ public class TripGenerator_WebAPI_refactor {
 	private final PoolingHttpClientConnectionManager connManager;
 	private final CloseableHttpClient httpClient;
 	private volatile String sessionId;
-	private volatile String sessionCookieHeader;
+	volatile String sessionCookieHeader; // package-private: tests read it
 	private volatile long sessionCreatedAt;
 	private final long sessionRefreshIntervalMs;
 
@@ -163,6 +164,9 @@ public class TripGenerator_WebAPI_refactor {
 	private final AtomicInteger sessionRefreshCount = new AtomicInteger();
 	private final AtomicInteger sessionRetrySuccessCount = new AtomicInteger();
 	private final AtomicInteger sessionRetryFailCount = new AtomicInteger();
+
+	/** Where createSession reads PFLOW_API_USER / PFLOW_API_PASS; tests replace it so they never read the real login. */
+	Function<String, String> env = System::getenv;
 
 	public TripGenerator_WebAPI_refactor(Country japan, Network drm, Network railway) throws Exception {
 		this(japan, drm, railway, null);
@@ -287,8 +291,8 @@ public class TripGenerator_WebAPI_refactor {
 		}
 		HttpPost createSessionPost = new HttpPost(createSessionURL);
 
-		String apiUser = System.getenv("PFLOW_API_USER");
-		String apiPass = System.getenv("PFLOW_API_PASS");
+		String apiUser = env.apply("PFLOW_API_USER");
+		String apiPass = env.apply("PFLOW_API_PASS");
 		if (apiUser == null || apiUser.isBlank()) {
 			throw new IllegalStateException("Environment variable PFLOW_API_USER is not set");
 		}
@@ -361,7 +365,7 @@ public class TripGenerator_WebAPI_refactor {
 	 * @return new session ID
 	 * @throws RuntimeException if the refresh fails (fail-fast, no silent fallback)
 	 */
-	private synchronized String refreshSession(String reason) {
+	synchronized String refreshSession(String reason) {
 		// Double-check: another thread may have already refreshed while we waited
 		long age = System.currentTimeMillis() - sessionCreatedAt;
 		if (age < sessionRefreshIntervalMs / 2) {
@@ -1733,9 +1737,9 @@ public class TripGenerator_WebAPI_refactor {
 	 * @return list of candidate JsonNodes on HTTP 200, or {@code null} on non-200
 	 *         (signals session expiry / auth failure to the caller for retry).
 	 */
-	private static final AtomicInteger mixedRouteCallCount = new AtomicInteger();
+	static final AtomicInteger mixedRouteCallCount = new AtomicInteger(); // package-private: tests reset it
 
-	private static List<JsonNode> getMixedRoutes(CloseableHttpClient httpClient, String sessionid, String cookieHeader, Map<String, String> params) {
+	static List<JsonNode> getMixedRoutes(CloseableHttpClient httpClient, String sessionid, String cookieHeader, Map<String, String> params) {
 		String mixedRouteURL = prop.getProperty("api.getMixedRouteURL");
 		if (mixedRouteURL == null) {
 			throw new IllegalStateException("Missing config key: api.getMixedRouteURL");
@@ -1825,7 +1829,7 @@ public class TripGenerator_WebAPI_refactor {
 		return candidates;
 	}
 
-	private static JsonNode getRoadRoute(CloseableHttpClient httpClient, String sessionid, String cookieHeader, Map<String, String> params) throws Exception {
+	static JsonNode getRoadRoute(CloseableHttpClient httpClient, String sessionid, String cookieHeader, Map<String, String> params) throws Exception {
 		String roadRouteURL = prop.getProperty("api.getRoadRouteURL");
 		if (roadRouteURL == null) {
 			throw new IllegalStateException("Missing config key: api.getRoadRouteURL");

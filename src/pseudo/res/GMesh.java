@@ -17,7 +17,7 @@ public class GMesh{
 	private List<Facility> retails;
 
 	public GMesh(String id, ILonLat lonlat) {
-		this.id = id;
+		this.id = Objects.requireNonNull(id, "id");
 		this.lonlat = lonlat;
 		this.economics = new ArrayList<>();
 		this.facilities = new ArrayList<>();

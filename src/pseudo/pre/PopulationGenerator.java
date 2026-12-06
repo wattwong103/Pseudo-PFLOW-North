@@ -2,6 +2,7 @@ package pseudo.pre;
 
 import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -35,7 +36,8 @@ import utils.Roulette;
 
 /**
  * V3.3 population generation step.
- * Produces deterministic, order-independent 64-bit person rows without a day-off draw.
+ * Produces deterministic, order-independent 64-bit person rows without a day-off draw,
+ * and persists {@code facts/population_facts.json} for Part B ({@code PersonFactsGenerator}).
  */
 public final class PopulationGenerator {
 
@@ -100,20 +102,25 @@ public final class PopulationGenerator {
 
 		Map<String, List<PopulationRow>> rowsByCity = new TreeMap<>();
 		Map<String, Integer> skippedByCity = new TreeMap<>();
+		Set<String> seenHouseholdIds = new HashSet<>();
 		Set<Long> seenPersonIds = new HashSet<>();
 
 		for (Path file : files) {
 			readHouseholdFile(file, populationSeed, laborAcs, educationAcs,
-					rowsByCity, skippedByCity, seenPersonIds);
+					rowsByCity, skippedByCity, seenHouseholdIds, seenPersonIds);
 		}
 
 		Map<String, Integer> counts = new TreeMap<>();
 		for (Map.Entry<String, List<PopulationRow>> entry : rowsByCity.entrySet()) {
 			String gcode = entry.getKey();
 			List<PopulationRow> cityRows = entry.getValue();
+			if (cityRows.isEmpty()) {
+				throw new IllegalArgumentException("Municipality " + gcode + " produced 0 persons");
+			}
 			PopulationAccessor.write(run.populationFile(gcode), cityRows);
 			counts.put(gcode, cityRows.size());
 		}
+		PopulationAccessor.writePopulationFacts(run.populationFactsFile(), populationSeed, skippedByCity);
 		return new Result(counts, skippedByCity);
 	}
 
@@ -124,10 +131,13 @@ public final class PopulationGenerator {
 			EducationAccessor educationAcs,
 			Map<String, List<PopulationRow>> rowsByCity,
 			Map<String, Integer> skippedByCity,
+			Set<String> seenHouseholdIds,
 			Set<Long> seenPersonIds) {
 		String fileName = file.getFileName().toString();
 		int lineNo = 0;
-		try (BufferedReader br = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
+		int dataRows = 0;
+		try (BufferedReader br = new BufferedReader(
+				new InputStreamReader(Files.newInputStream(file), StandardCharsets.UTF_8))) {
 			String header = br.readLine();
 			lineNo = 1;
 			if (header == null) {
@@ -136,11 +146,15 @@ public final class PopulationGenerator {
 			String line;
 			while ((line = br.readLine()) != null) {
 				lineNo++;
+				dataRows++;
 				parseHouseholdRow(line, fileName, lineNo, populationSeed,
-						laborAcs, educationAcs, rowsByCity, skippedByCity, seenPersonIds);
+						laborAcs, educationAcs, rowsByCity, skippedByCity, seenHouseholdIds, seenPersonIds);
 			}
 		} catch (IOException e) {
 			throw new UncheckedIOException("Failed to read " + fileName + " at line " + lineNo, e);
+		}
+		if (dataRows == 0) {
+			throw new IllegalArgumentException(fileName + " has header only (0 household rows)");
 		}
 	}
 
@@ -153,6 +167,7 @@ public final class PopulationGenerator {
 			EducationAccessor educationAcs,
 			Map<String, List<PopulationRow>> rowsByCity,
 			Map<String, Integer> skippedByCity,
+			Set<String> seenHouseholdIds,
 			Set<Long> seenPersonIds) {
 		try {
 			String[] items = line.split(",", -1);
@@ -183,6 +198,14 @@ public final class PopulationGenerator {
 						"Missing enrolment rate table for prefecture " + pref + " (municipality " + gcode + ")");
 			}
 
+			// Validate household_number and uniqueness BEFORE skipping empty-coordinate rows.
+			long householdNumber = parseStrictLong(items[0].trim(), "household_number");
+			PersonId.of(gcode, householdNumber, 1);
+			String householdId = gcode + "_" + householdNumber;
+			if (!seenHouseholdIds.add(householdId)) {
+				throw new IllegalArgumentException("Duplicate household_id " + householdId);
+			}
+
 			List<PopulationRow> cityRows = rowsByCity.computeIfAbsent(gcode, k -> new ArrayList<>());
 			skippedByCity.putIfAbsent(gcode, 0);
 
@@ -198,11 +221,6 @@ public final class PopulationGenerator {
 			if (!Double.isFinite(homeLon) || !Double.isFinite(homeLat)) {
 				throw new IllegalArgumentException("Non-finite home coordinates: " + items[75] + "," + items[76]);
 			}
-
-			long householdNumber = parseStrictLong(items[0].trim(), "household_number");
-			// Validates 5-digit gcode and 0 <= householdNumber < 10_000_000.
-			PersonId.of(gcode, householdNumber, 1);
-			String householdId = gcode + "_" + householdNumber;
 
 			String rawFamilyType = items[9].trim();
 			if (rawFamilyType.isEmpty()) {
@@ -360,12 +378,25 @@ public final class PopulationGenerator {
 	}
 
 	private static int parseStrictInt(String raw, String field) {
+		validateSignedDigits(raw, field);
+		return Integer.parseInt(raw);
+	}
+
+	private static long parseStrictLong(String raw, String field) {
+		validateSignedDigits(raw, field);
+		return Long.parseLong(raw);
+	}
+
+	private static void validateSignedDigits(String raw, String field) {
 		if (raw.isEmpty()) {
 			throw new IllegalArgumentException(field + " is empty");
 		}
+		if ("-0".equals(raw)) {
+			throw new IllegalArgumentException("Negative zero is invalid for " + field);
+		}
 		for (int i = 0; i < raw.length(); i++) {
 			char c = raw.charAt(i);
-			if (i == 0 && (c == '-' || c == '+')) {
+			if (i == 0 && c == '-') {
 				if (raw.length() == 1) {
 					throw new IllegalArgumentException("Invalid integer for " + field + ": " + raw);
 				}
@@ -375,26 +406,6 @@ public final class PopulationGenerator {
 				throw new IllegalArgumentException("Invalid integer for " + field + ": " + raw);
 			}
 		}
-		return Integer.parseInt(raw);
-	}
-
-	private static long parseStrictLong(String raw, String field) {
-		if (raw.isEmpty()) {
-			throw new IllegalArgumentException(field + " is empty");
-		}
-		for (int i = 0; i < raw.length(); i++) {
-			char c = raw.charAt(i);
-			if (i == 0 && (c == '-' || c == '+')) {
-				if (raw.length() == 1) {
-					throw new IllegalArgumentException("Invalid whole number for " + field + ": " + raw);
-				}
-				continue;
-			}
-			if (c < '0' || c > '9') {
-				throw new IllegalArgumentException("Invalid whole number for " + field + ": " + raw);
-			}
-		}
-		return Long.parseLong(raw);
 	}
 
 	public static void main(String[] args) {
@@ -420,10 +431,12 @@ public final class PopulationGenerator {
 		LaborAccessor laborAcs = new LaborAccessor(censusRoot.resolve("pre_labor_rate.csv").toString());
 		EducationAccessor educationAcs = new EducationAccessor(censusRoot.resolve("pre_enrollment_rate.csv").toString());
 
-		Map<String, Integer> counts = generate(
+		Result res = generateDetailed(
 				censusRoot.resolve("kajiwara"), run, seed, laborAcs, educationAcs);
-		int total = counts.values().stream().mapToInt(Integer::intValue).sum();
+		int total = res.personsPerCity().values().stream().mapToInt(Integer::intValue).sum();
+		int skipped = res.rowsWithoutHomePoint().values().stream().mapToInt(Integer::intValue).sum();
 		System.out.println("PopulationGenerator: wrote " + total + " persons across "
-				+ counts.size() + " municipalities into " + run.dir());
+				+ res.personsPerCity().size() + " municipalities (skipped " + skipped
+				+ " rows without home point) into " + run.dir());
 	}
 }

@@ -7,13 +7,17 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 import org.junit.jupiter.api.Test;
@@ -81,6 +85,21 @@ public class PopulationGeneratorTest {
 		assertEquals(7, thirdChild.slot);
 		assertEquals(13101000000107L, thirdChild.personId);
 		assertEquals("child", thirdChild.role);
+	}
+
+	@Test
+	public void fixture_seed_1_covers_all_ten_labor_codes(@TempDir Path tmp) throws IOException {
+		RunFolder rf = newRunFolder(tmp, "run_all_labors");
+		PopulationGenerator.generate(FIXTURE_CENSUS.resolve("kajiwara"), rf, 1L, fixtureLabor(), fixtureEducation());
+
+		Set<Integer> labors = new HashSet<>();
+		for (String gcode : new String[]{"13101", "13102"}) {
+			for (PopulationRow r : PopulationAccessor.read(rf.populationFile(gcode))) {
+				labors.add(r.labor);
+			}
+		}
+		Set<Integer> expected = new HashSet<>(Arrays.asList(10, 11, 12, 13, 14, 15, 16, 21, 22, 23));
+		assertEquals(expected, labors, "fixture at seed 1 must produce every ELabor status");
 	}
 
 	@Test
@@ -220,6 +239,41 @@ public class PopulationGeneratorTest {
 		IllegalArgumentException exNeg = assertThrows(IllegalArgumentException.class,
 				() -> PopulationGenerator.generate(hhDirNeg, rfNeg, 1L, fixtureLabor(), fixtureEducation()));
 		assertTrue(exNeg.getMessage().contains("13101_modified.csv"));
+
+		// Bad household_number on an empty-home row must still fail loudly, as must "+5" and "-0".
+		Path hhDirSkipBadId = writeModifiedHouseholdDir(tmp, "hh_skip_bad_id", 1, cols -> {
+			cols[0] = "10000000";
+			cols[75] = "";
+		});
+		RunFolder rfSkipBadId = newRunFolder(tmp, "run_skip_bad_id");
+		assertThrows(IllegalArgumentException.class,
+				() -> PopulationGenerator.generate(hhDirSkipBadId, rfSkipBadId, 1L, fixtureLabor(), fixtureEducation()));
+
+		Path hhDirPlus = writeModifiedHouseholdDir(tmp, "hh_plus_id", 1, cols -> cols[0] = "+55");
+		RunFolder rfPlus = newRunFolder(tmp, "run_plus_id");
+		assertThrows(IllegalArgumentException.class,
+				() -> PopulationGenerator.generate(hhDirPlus, rfPlus, 1L, fixtureLabor(), fixtureEducation()));
+
+		Path hhDirNegZero = writeModifiedHouseholdDir(tmp, "hh_neg_zero", 1, cols -> cols[0] = "-0");
+		RunFolder rfNegZero = newRunFolder(tmp, "run_neg_zero");
+		assertThrows(IllegalArgumentException.class,
+				() -> PopulationGenerator.generate(hhDirNegZero, rfNegZero, 1L, fixtureLabor(), fixtureEducation()));
+	}
+
+	@Test
+	public void duplicate_household_id_with_disjoint_slots_stops_the_run(@TempDir Path tmp) throws IOException {
+		// Row 3 gets the same household number (2) as Row 2, but moves its member from slot 1 to slot 2.
+		Path hhDir = writeModifiedHouseholdDir(tmp, "hh_dup_disjoint", 3, cols -> {
+			cols[0] = "2";
+			cols[15] = cols[13];
+			cols[16] = cols[14];
+			cols[13] = "";
+			cols[14] = "";
+		});
+		RunFolder rf = newRunFolder(tmp, "run_dup_disjoint");
+		IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+				() -> PopulationGenerator.generate(hhDir, rf, 1L, fixtureLabor(), fixtureEducation()));
+		assertTrue(ex.getMessage().contains("13101_2"));
 	}
 
 	@Test
@@ -264,22 +318,38 @@ public class PopulationGeneratorTest {
 		for (PopulationRow r : rows) {
 			assertEquals("13102_2", r.householdId, "line 1 header must not be parsed as household 1");
 		}
+
+		// Header-only (0 data rows) household file stops the run.
+		Path headerOnlyDir = tmp.resolve("hh_header_only");
+		Files.createDirectories(headerOnlyDir);
+		Files.writeString(headerOnlyDir.resolve("13102_empty.csv"), srcLines.get(0) + "\n", StandardCharsets.UTF_8);
+		RunFolder rfEmpty = newRunFolder(tmp, "run_header_only");
+		assertThrows(IllegalArgumentException.class,
+				() -> PopulationGenerator.generate(headerOnlyDir, rfEmpty, 1L, fixtureLabor(), fixtureEducation()));
 	}
 
 	@Test
-	public void missing_rate_table_stops_the_run_and_empty_home_is_counted(@TempDir Path tmp) throws IOException {
+	public void missing_rate_table_stops_the_run_and_empty_home_is_persisted(@TempDir Path tmp) throws IOException {
 		// Unknown municipality 13999 has no labor table -> stops the run (P5).
 		Path hhUnknown = writeModifiedHouseholdDir(tmp, "hh_unknown_city", 1, cols -> cols[2] = "13999");
 		RunFolder rfUnknown = newRunFolder(tmp, "run_unknown_city");
 		assertThrows(IllegalArgumentException.class,
 				() -> PopulationGenerator.generate(hhUnknown, rfUnknown, 1L, fixtureLabor(), fixtureEducation()));
 
-		// Empty column 75 is skipped and counted; second start in same run folder is refused.
+		// Empty column 75 is skipped, persisted in facts/population_facts.json, and second start is refused.
 		Path hhSkip = writeModifiedHouseholdDir(tmp, "hh_skip_home", 1, cols -> cols[75] = "");
 		RunFolder rfSkip = newRunFolder(tmp, "run_skip_home");
 		PopulationGenerator.Result res = PopulationGenerator.generateDetailed(
 				hhSkip, rfSkip, 1L, fixtureLabor(), fixtureEducation());
 		assertEquals(1, res.rowsWithoutHomePoint().get("13101"));
+		Map<String, Integer> persisted = PopulationAccessor.readRowsWithoutHomePoint(rfSkip.populationFactsFile());
+		assertEquals(1, persisted.get("13101"));
+
+		// PopulationAccessor.write refuses overwriting an existing population file.
+		List<PopulationRow> writtenRows = PopulationAccessor.read(rfSkip.populationFile("13101"));
+		assertThrows(UncheckedIOException.class,
+				() -> PopulationAccessor.write(rfSkip.populationFile("13101"), writtenRows));
+
 		assertThrows(IllegalStateException.class,
 				() -> PopulationGenerator.generate(hhSkip, rfSkip, 1L, fixtureLabor(), fixtureEducation()));
 	}

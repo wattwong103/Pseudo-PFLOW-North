@@ -1,6 +1,7 @@
 package pseudo.core;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -55,6 +56,50 @@ public class RunFolderTest {
 		IllegalStateException ex2 = assertThrows(IllegalStateException.class,
 				() -> RunFolder.open(prop2));
 		assertTrue(ex2.getMessage().contains("v33.run.dir"));
+
+		// Case-variant protected path is also refused upfront.
+		Properties propCase = new Properties();
+		propCase.setProperty("v33.run.dir", tmp.resolve("Data/Census/Person/run1").toString());
+		IllegalStateException exCase = assertThrows(IllegalStateException.class,
+				() -> RunFolder.open(propCase));
+		assertTrue(exCase.getMessage().contains("v33.run.dir"));
+		assertFalse(exCase.getMessage().contains("not an existing directory"));
+	}
+
+	@Test
+	public void refuses_symlinked_ancestor_or_enclosing_census_root(@TempDir Path tmp) throws IOException {
+		Path statRoot = tmp.resolve("real_census");
+		Files.createDirectories(statRoot);
+		Path symStat = tmp.resolve("sym_census");
+		Files.createSymbolicLink(symStat, statRoot);
+
+		// Leaf does not exist yet, traversed through symlink into legacy.stat.root.
+		Properties propSymStat = new Properties();
+		propSymStat.setProperty("legacy.stat.root", statRoot.toString());
+		propSymStat.setProperty("v33.run.dir", symStat.resolve("nonexistent_run").toString());
+		IllegalStateException ex1 = assertThrows(IllegalStateException.class,
+				() -> RunFolder.open(propSymStat));
+		assertTrue(ex1.getMessage().contains("legacy.stat.root"));
+
+		// Leaf does not exist yet, traversed through symlink into data/census/person.
+		Path realProtected = tmp.resolve("workspace/data/census/person");
+		Files.createDirectories(realProtected);
+		Path symProtected = tmp.resolve("shortcut_person");
+		Files.createSymbolicLink(symProtected, realProtected);
+		Properties propSymProtected = new Properties();
+		propSymProtected.setProperty("v33.run.dir", symProtected.resolve("new_run").toString());
+		IllegalStateException ex2 = assertThrows(IllegalStateException.class,
+				() -> RunFolder.open(propSymProtected));
+		assertTrue(ex2.getMessage().contains("data/census/person"));
+
+		// v33.census.root is also guarded, as is a run folder enclosing the census root.
+		Path enclosing = initValidRunDir(tmp, "enclosing");
+		Properties propV33Census = new Properties();
+		propV33Census.setProperty("v33.census.root", enclosing.resolve("sub_census").toString());
+		propV33Census.setProperty("v33.run.dir", enclosing.toString());
+		IllegalStateException ex3 = assertThrows(IllegalStateException.class,
+				() -> RunFolder.open(propV33Census));
+		assertTrue(ex3.getMessage().contains("v33.census.root"));
 	}
 
 	@Test

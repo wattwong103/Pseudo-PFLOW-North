@@ -14,9 +14,15 @@ public class Roulette {
 		}
 	}
 
-	private static double validatedTotal(List<Double> probabilities) {
-		if (probabilities == null || probabilities.isEmpty()) {
-			throw new NoWeight("weights list is empty");
+	private static void validateRandom(double random) {
+		if (!Double.isFinite(random) || random < 0.0 || random >= 1.0) {
+			throw new IllegalArgumentException("random must be in [0.0, 1.0): " + random);
+		}
+	}
+
+	private static double sumValidatedElements(List<Double> probabilities) {
+		if (probabilities == null) {
+			throw new NoWeight("weights list is null");
 		}
 		double res = 0.0;
 		for (Double e : probabilities) {
@@ -25,17 +31,39 @@ public class Roulette {
 			}
 			res += e;
 		}
-		if (!Double.isFinite(res) || res <= 0.0) {
-			throw new NoWeight("total weight must be positive and finite: " + res);
+		if (!Double.isFinite(res)) {
+			throw new NoWeight("total weight overflowed: " + res);
 		}
 		return res;
 	}
 
 	public static int choice(List<Double> probabilities, double random) {
-		double totalWeight = validatedTotal(probabilities);
-		if (!Double.isFinite(random) || random < 0.0) {
-			throw new NoWeight("invalid random draw: " + random);
+		validateRandom(random);
+		if (probabilities == null || probabilities.isEmpty()) {
+			throw new NoWeight("weights list is empty");
 		}
+		double totalWeight = sumValidatedElements(probabilities);
+		if (totalWeight <= 0.0) {
+			throw new NoWeight("total weight must be positive and finite: " + totalWeight);
+		}
+		return pickFromValidated(probabilities, totalWeight, random);
+	}
+
+	/**
+	 * Weighted pick that preserves legacy "index 0" fallback ONLY when the list is empty
+	 * or all weights are zero (Markov transition tables and S2 plain mode picks).
+	 * Null lists, null/negative/non-finite weights, and invalid random draws still fail loudly.
+	 */
+	public static int choiceOrFirst(List<Double> probabilities, double random) {
+		validateRandom(random);
+		double totalWeight = sumValidatedElements(probabilities);
+		if (probabilities.isEmpty() || totalWeight == 0.0) {
+			return 0;
+		}
+		return pickFromValidated(probabilities, totalWeight, random);
+	}
+
+	private static int pickFromValidated(List<Double> probabilities, double totalWeight, double random) {
 		double target = random * totalWeight;
 		double sum = 0.0;
 		int lastPositive = 0;
@@ -52,28 +80,8 @@ public class Roulette {
 		return lastPositive;
 	}
 
-	/**
-	 * Weighted pick that preserves legacy "index 0" fallback when the list is empty
-	 * or its total weight is not positive and finite (transition tables and S2 plain mode picks).
-	 */
-	public static int choiceOrFirst(List<Double> probabilities, double random) {
-		if (probabilities == null || probabilities.isEmpty()) {
-			return 0;
-		}
-		double res = 0.0;
-		for (Double e : probabilities) {
-			if (e == null || !Double.isFinite(e) || e < 0.0) {
-				return 0;
-			}
-			res += e;
-		}
-		if (!Double.isFinite(res) || res <= 0.0) {
-			return 0;
-		}
-		return choice(probabilities, random);
-	}
-
 	public static int choice(Double[] probabilities, double random) {
+		validateRandom(random);
 		if (probabilities == null) {
 			throw new NoWeight("weights array is null");
 		}
@@ -81,6 +89,7 @@ public class Roulette {
 	}
 
 	public static int choice(double[] probabilities, double random) {
+		validateRandom(random);
 		if (probabilities == null) {
 			throw new NoWeight("weights array is null");
 		}

@@ -12,12 +12,14 @@ import util.PathResolver;
 
 /**
  * Validated V3.3 run directory ({@code v33.run.dir}).
- * Enforces census/release directory isolation, start-file presence, and one-shot step claims.
+ * Enforces census/release directory isolation (including symlinked ancestors on non-existent leaves),
+ * start-file presence, and atomic one-shot step claims.
  */
 public final class RunFolder {
 
 	public static final String RUN_DIR_KEY = "v33.run.dir";
 	public static final String LEGACY_STAT_ROOT_KEY = "legacy.stat.root";
+	public static final String V33_CENSUS_ROOT_KEY = "v33.census.root";
 	public static final String START_FILE = "run_facts.start.json";
 
 	private final Path dir;
@@ -35,39 +37,13 @@ public final class RunFolder {
 			throw new IllegalStateException(RUN_DIR_KEY + " is not set");
 		}
 		Path runDir = Paths.get(PathResolver.resolve(raw.trim())).toAbsolutePath().normalize();
+		Path realRunDir = resolveRealAncestors(runDir);
 
 		// Refuse forbidden trees before touching or inspecting files inside runDir.
-		String rawStatRoot = prop.getProperty(LEGACY_STAT_ROOT_KEY);
-		if (rawStatRoot != null && !rawStatRoot.trim().isEmpty()) {
-			Path statRoot = Paths.get(PathResolver.resolve(rawStatRoot.trim())).toAbsolutePath().normalize();
-			if (runDir.startsWith(statRoot)) {
-				throw new IllegalStateException(
-						RUN_DIR_KEY + " (" + runDir + ") must not be at or inside "
-								+ LEGACY_STAT_ROOT_KEY + " (" + statRoot + ")");
-			}
-			if (Files.exists(runDir) && Files.exists(statRoot)) {
-				try {
-					Path realRun = runDir.toRealPath();
-					Path realStat = statRoot.toRealPath();
-					if (realRun.startsWith(realStat)) {
-						throw new IllegalStateException(
-								RUN_DIR_KEY + " (" + realRun + ") resolves inside "
-										+ LEGACY_STAT_ROOT_KEY + " (" + realStat + ")");
-					}
-				} catch (IOException e) {
-					throw new UncheckedIOException("Failed to resolve real paths for " + RUN_DIR_KEY, e);
-				}
-			}
-		}
-
+		checkDisjointFromRootSetting(prop, LEGACY_STAT_ROOT_KEY, runDir, realRunDir);
+		checkDisjointFromRootSetting(prop, V33_CENSUS_ROOT_KEY, runDir, realRunDir);
 		checkNotInProtectedSubtree(runDir);
-		if (Files.exists(runDir)) {
-			try {
-				checkNotInProtectedSubtree(runDir.toRealPath());
-			} catch (IOException e) {
-				throw new UncheckedIOException("Failed to resolve real path for " + RUN_DIR_KEY, e);
-			}
-		}
+		checkNotInProtectedSubtree(realRunDir);
 
 		if (!Files.isDirectory(runDir)) {
 			throw new IllegalStateException(RUN_DIR_KEY + " is not an existing directory: " + runDir);
@@ -89,6 +65,10 @@ public final class RunFolder {
 		return dir.resolve("population").resolve(pref).resolve("population_" + gcode + ".csv");
 	}
 
+	public Path populationFactsFile() {
+		return dir.resolve("facts").resolve("population_facts.json");
+	}
+
 	public Path claim(String stepName) {
 		if (stepName == null || stepName.trim().isEmpty()
 				|| stepName.contains("/") || stepName.contains("\\")) {
@@ -105,13 +85,45 @@ public final class RunFolder {
 		}
 	}
 
+	private static void checkDisjointFromRootSetting(
+			Properties prop, String settingKey, Path runDir, Path realRunDir) {
+		String rawRoot = prop.getProperty(settingKey);
+		if (rawRoot == null || rawRoot.trim().isEmpty()) {
+			return;
+		}
+		Path root = Paths.get(PathResolver.resolve(rawRoot.trim())).toAbsolutePath().normalize();
+		Path realRoot = resolveRealAncestors(root);
+		if (runDir.startsWith(root) || root.startsWith(runDir)
+				|| realRunDir.startsWith(realRoot) || realRoot.startsWith(realRunDir)) {
+			throw new IllegalStateException(
+					RUN_DIR_KEY + " (" + runDir + ") must not overlap " + settingKey + " (" + root + ")");
+		}
+	}
+
+	private static Path resolveRealAncestors(Path normalizedAbsPath) {
+		Path cur = normalizedAbsPath;
+		while (cur != null && !Files.exists(cur)) {
+			cur = cur.getParent();
+		}
+		if (cur == null) {
+			return normalizedAbsPath;
+		}
+		try {
+			Path realBase = cur.toRealPath();
+			Path rel = cur.relativize(normalizedAbsPath);
+			return realBase.resolve(rel).normalize();
+		} catch (IOException e) {
+			throw new UncheckedIOException("Failed to resolve real path for " + normalizedAbsPath, e);
+		}
+	}
+
 	private static void checkNotInProtectedSubtree(Path path) {
 		int n = path.getNameCount();
 		for (int i = 0; i + 2 < n; i++) {
 			String a = path.getName(i).toString();
 			String b = path.getName(i + 1).toString();
 			String c = path.getName(i + 2).toString();
-			if ("data".equals(a) && "census".equals(b) && "person".equals(c)) {
+			if ("data".equalsIgnoreCase(a) && "census".equalsIgnoreCase(b) && "person".equalsIgnoreCase(c)) {
 				throw new IllegalStateException(
 						RUN_DIR_KEY + " (" + path + ") must not be at or inside data/census/person");
 			}
@@ -119,7 +131,7 @@ public final class RunFolder {
 		for (int i = 0; i + 1 < n; i++) {
 			String a = path.getName(i).toString();
 			String b = path.getName(i + 1).toString();
-			if ("10_people".equals(a) && "releases".equals(b)) {
+			if ("10_people".equalsIgnoreCase(a) && "releases".equalsIgnoreCase(b)) {
 				throw new IllegalStateException(
 						RUN_DIR_KEY + " (" + path + ") must not be at or inside 10_people/releases");
 			}

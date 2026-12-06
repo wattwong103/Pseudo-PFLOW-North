@@ -7,19 +7,29 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
+import java.util.TreeMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
- * Reader and writer for {@code population/<pref>/population_<gcode>.csv}.
+ * Reader and writer for {@code population/<pref>/population_<gcode>.csv}
+ * and {@code facts/population_facts.json}.
  */
 public final class PopulationAccessor {
 
 	public static final String HEADER =
 			"person_id,household_id,gcode,slot,role,age_class,age,gender,labor,home_lon,home_lat,family_type";
+
+	private static final Pattern ENTRY_PATTERN =
+			Pattern.compile("\"(\\d{5})\"\\s*:\\s*(\\d+)");
 
 	private PopulationAccessor() {
 	}
@@ -120,7 +130,8 @@ public final class PopulationAccessor {
 			if (parent != null) {
 				Files.createDirectories(parent);
 			}
-			try (BufferedWriter bw = Files.newBufferedWriter(path, StandardCharsets.UTF_8)) {
+			try (BufferedWriter bw = Files.newBufferedWriter(
+					path, StandardCharsets.UTF_8, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
 				bw.write(HEADER);
 				bw.write('\n');
 				for (PopulationRow r : sorted) {
@@ -186,5 +197,63 @@ public final class PopulationAccessor {
 					"Malformed population row in " + path + " at line " + lineNo + ": " + e.getMessage(), e);
 		}
 		return rows;
+	}
+
+	public static void writePopulationFacts(
+			Path path, long populationSeed, Map<String, Integer> rowsWithoutHomePoint) {
+		Objects.requireNonNull(path, "path");
+		Objects.requireNonNull(rowsWithoutHomePoint, "rowsWithoutHomePoint");
+		Map<String, Integer> sorted = new TreeMap<>(rowsWithoutHomePoint);
+		StringBuilder sb = new StringBuilder();
+		sb.append("{\n");
+		sb.append("  \"population_seed\": ").append(populationSeed).append(",\n");
+		sb.append("  \"rows_without_home_point\": {");
+		int idx = 0;
+		for (Map.Entry<String, Integer> entry : sorted.entrySet()) {
+			if (idx++ > 0) {
+				sb.append(",");
+			}
+			sb.append("\n    \"").append(entry.getKey()).append("\": ").append(entry.getValue());
+		}
+		if (!sorted.isEmpty()) {
+			sb.append("\n  ");
+		}
+		sb.append("}\n}\n");
+		try {
+			Path parent = path.getParent();
+			if (parent != null) {
+				Files.createDirectories(parent);
+			}
+			Files.writeString(
+					path, sb.toString(), StandardCharsets.UTF_8,
+					StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+		} catch (IOException e) {
+			throw new UncheckedIOException("Failed to write population facts " + path, e);
+		}
+	}
+
+	public static Map<String, Integer> readRowsWithoutHomePoint(Path path) {
+		Objects.requireNonNull(path, "path");
+		try {
+			String text = Files.readString(path, StandardCharsets.UTF_8);
+			int blockIdx = text.indexOf("\"rows_without_home_point\"");
+			if (blockIdx < 0) {
+				throw new IllegalArgumentException("Missing rows_without_home_point in " + path);
+			}
+			int openBrace = text.indexOf('{', blockIdx);
+			int closeBrace = text.indexOf('}', openBrace);
+			if (openBrace < 0 || closeBrace < 0) {
+				throw new IllegalArgumentException("Malformed rows_without_home_point object in " + path);
+			}
+			String body = text.substring(openBrace + 1, closeBrace);
+			Map<String, Integer> out = new TreeMap<>();
+			Matcher m = ENTRY_PATTERN.matcher(body);
+			while (m.find()) {
+				out.put(m.group(1), Integer.parseInt(m.group(2)));
+			}
+			return Collections.unmodifiableMap(out);
+		} catch (IOException e) {
+			throw new UncheckedIOException("Failed to read population facts " + path, e);
+		}
 	}
 }

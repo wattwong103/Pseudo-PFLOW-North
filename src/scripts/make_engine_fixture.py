@@ -10,17 +10,20 @@ activities, trip step) for two synthetic municipalities 13101 and 13102 in a
 made-up prefecture 13:
   - 40 households (30 in 13101, 10 in 13102), household numbers 1..30 and 1..10
   - Every household slot kind (head, spouse, father, mother, child, grandchild, other)
-  - Every labour status produced by the population rule
+  - Every labour status produced by the population rule (10, 11, 12, 13, 14, 15, 16, 21, 22, 23)
   - One 13-member household (13101_10), plus 3 children in 13101_1 (slot 7 check)
   - Pupil households absent from school/primary_13.csv and school/secondary_13.csv
     (including 13102_3 > 5 km from 13102's primary/secondary schools)
-  - 13101 with pre-schools and 13102 with no pre-school
+  - 13101 with pre-schools and 13102 with no pre-school, no hospital (Task 9 zero_weights),
+    and no restaurant (Task 10 weighted building fallback across two meshes)
   - Shared 3rd-order mesh 53394632 across 13101 and 13102
-  - Small 96-slot Markov transition tables with an all-zero state row
+  - Small 96-slot Markov transition tables and mode table with reachable all-zero rows
 
 Pure stdlib, deterministic, no randomness, no row from any real input file.
 Every coordinate lies strictly inside [139.70, 139.80] x [35.65, 35.72].
 """
+from __future__ import annotations
+
 import argparse
 import csv
 from pathlib import Path
@@ -118,17 +121,17 @@ def _build_13101_households() -> list[list[str]]:
         head=(1, 209), spouse=(2, 208),
         children=[(2, 201), (1, 202), (2, 203)],
     ))
-    # 6..9: college / high-school / young-adult households (203: 15..19, 204: 20..24)
-    for hh, lon, lat, g1, a1, a2 in [
-        (6, 139.7515000, 35.6765000, 1, 203, 204),
-        (7, 139.7530000, 35.6778000, 2, 203, 204),
-        (8, 139.7545000, 35.6785000, 1, 204, 203),
-        (9, 139.7575000, 35.6802000, 2, 204, 204),
+    # 6..9: college / junior-college / high-school / young-adult households (203: 15..19, 204: 20..24)
+    for hh, lon, lat, g1, c_list in [
+        (6, 139.7515000, 35.6765000, 1, [(1, 203), (2, 203), (1, 204)]),
+        (7, 139.7530000, 35.6778000, 2, [(2, 203), (1, 203), (2, 204)]),
+        (8, 139.7545000, 35.6785000, 1, [(1, 203), (2, 203), (2, 203)]),
+        (9, 139.7575000, 35.6802000, 2, [(1, 203), (2, 204), (1, 204)]),
     ]:
         rows.append(_make_household_row(
             hh, "13101", 3, lon, lat,
             head=(g1, 210), spouse=(3 - g1, 209),
-            children=[(1, a1), (2, a2)],
+            children=c_list,
         ))
     # 10: 13-member extended household covering all 7 slot roles
     rows.append(_make_household_row(
@@ -170,7 +173,10 @@ def _build_13101_households() -> list[list[str]]:
         lon = 139.7260000 + (offset % 5) * 0.0120000
         lat = 35.6770000 + (offset // 5) * 0.0085000
         gender = 1 if offset % 2 == 0 else 2
-        extra_children = [(1, 200), (2, 202)] if offset % 4 == 0 else ([(2, 203)] if offset % 3 == 0 else [])
+        extra_children = (
+            [(1, 200), (2, 202), (1, 203)] if offset % 4 == 0
+            else ([(2, 203), (1, 203)] if offset % 3 == 0 else [])
+        )
         spouse = (3 - gender, age_code) if offset % 2 == 0 else None
         ftype = 3 if extra_children and spouse else (4 if extra_children else (2 if spouse else 16))
         rows.append(_make_household_row(
@@ -206,13 +212,13 @@ def _build_13102_households() -> list[list[str]]:
     rows.append(_make_household_row(
         4, "13102", 3, 139.7770000, 35.6935000,
         head=(2, 208), spouse=(1, 209),
-        children=[(1, 202), (2, 203)],
+        children=[(1, 202), (2, 203), (1, 203)],
     ))
-    # 5..10: workers, students (204), jobless (215), no_labor (216)
+    # 5..10: workers, students (203/204), jobless (215), no_labor (216)
     specs = [
         (5, 16, 139.7785000, 35.6950000, (1, 206), None, []),
-        (6, 2, 139.7800000, 35.6970000, (2, 210), (1, 211), []),
-        (7, 3, 139.7825000, 35.6980000, (1, 212), (2, 204), [(1, 204)]),
+        (6, 3, 139.7800000, 35.6970000, (2, 210), (1, 211), [(2, 203), (1, 203)]),
+        (7, 3, 139.7825000, 35.6980000, (1, 212), (2, 204), [(1, 204), (2, 203)]),
         (8, 16, 139.7085000, 35.6565000, (1, 215), None, []),
         (9, 2, 139.7100000, 35.6572000, (2, 216), (1, 214), []),
         (10, 16, 139.7840000, 35.6988000, (2, 205), None, []),
@@ -257,7 +263,7 @@ def _build_labor_rates() -> list[list[object]]:
 
 
 def _build_holiday_rates() -> list[list[object]]:
-    """13 rows (indices 0..12) per (pref, gender), percentage working on the day (70%)."""
+    """13 rows (indices 0..12) per (pref, gender), percentage working on the day."""
     rows: list[list[object]] = []
     for gender in (1, 2):
         for idx in range(13):
@@ -267,14 +273,14 @@ def _build_holiday_rates() -> list[list[object]]:
 
 
 def _build_markov_rows(variant: str) -> list[list[str]]:
-    """96 rows (15-min slots 0..95), no header. Includes one all-zero state row at slot 95 for purpose 4."""
+    """96 rows (15-min slots 0..95), no header. Includes reachable all-zero state rows at slot 95."""
     rows: list[list[str]] = []
     for slot in range(96):
         hh = (slot * 15) // 60
         mm = (slot * 15) % 60
         cells = [f"{hh:02d}:{mm:02d}"]
         for purpose in PURPOSES:
-            if slot == 95 and purpose == 4:
+            if slot == 95 and purpose in (4, 200, 300):
                 probs = {t: 0.0 for t in TRANSITIONS}
             elif slot < 24:
                 probs = {t: (1.0 if t == 0 else 0.0) for t in TRANSITIONS}
@@ -284,9 +290,9 @@ def _build_markov_rows(variant: str) -> list[list[str]]:
                 elif variant == "student":
                     probs = {0: 0.30, 1: 0.0, 2: 0.02, 3: 0.52, 100: 0.05, 200: 0.03, 300: 0.02, 400: 0.06, 500: 0.0}
                 else:
-                    probs = {0: 0.55, 1: 0.0, 2: 0.0, 3: 0.0, 100: 0.18, 200: 0.08, 300: 0.09, 400: 0.10, 500: 0.0}
+                    probs = {0: 0.50, 1: 0.0, 2: 0.0, 3: 0.0, 100: 0.16, 200: 0.14, 300: 0.10, 400: 0.10, 500: 0.0}
             elif slot in (48, 50) and purpose in (2, 3):
-                probs = {0: 0.65, 1: 0.05, 2: 0.0, 3: 0.0, 100: 0.08, 200: 0.12, 300: 0.02, 400: 0.04, 500: 0.04}
+                probs = {0: 0.60, 1: 0.05, 2: 0.0, 3: 0.0, 100: 0.08, 200: 0.17, 300: 0.02, 400: 0.04, 500: 0.04}
             elif slot >= 68 and purpose != 1:
                 probs = {0: 0.35, 1: 0.55, 2: 0.0, 3: 0.0, 100: 0.04, 200: 0.03, 300: 0.01, 400: 0.02, 500: 0.0}
             else:
@@ -313,7 +319,7 @@ def _telepoint_row(row_id: int, gcode: str, lon: float, lat: float) -> list[obje
 
 def _build_mode_rows() -> list[list[object]]:
     """All 576 cells (pt_city 1..2, gender 1..2, age 1..4, dist 2..13, purpose 1,2,5),
-    including all-zero rows for (age=1, purpose=1)."""
+    including all-zero rows for (age=1, purpose=1) and reachable (pt_city=2, age=1, dist=2, purpose=5)."""
     rows: list[list[object]] = []
     row_id = 1
     for pt_city in (1, 2):
@@ -321,7 +327,9 @@ def _build_mode_rows() -> list[list[object]]:
             for age_code in (1, 2, 3, 4):
                 for dist_code in range(2, 14):
                     for purpose_code in (1, 2, 5):
-                        if age_code == 1 and purpose_code == 1:
+                        if (age_code == 1 and purpose_code == 1) or (
+                            pt_city == 2 and age_code == 1 and dist_code == 2 and purpose_code == 5
+                        ):
                             walk = bike = rail = bus = drv = pax = mb = 0.0
                         elif dist_code <= 4:
                             walk, bike, bus, drv, pax, mb, rail = 0.55, 0.25, 0.02, 0.08, 0.04, 0.01, 0.05
@@ -376,10 +384,10 @@ def write_fixture(dest: Path) -> None:
     _write_csv(
         census / "pre_enrollment_rate.csv",
         ["pref", "name", "male_4yr", "female_4yr", "male_2yr", "female_2yr"],
-        [[13, "fixture_pref", "0.4500", "0.4000", "0.2500", "0.3000"]],
+        [[13, "fixture_pref", "0.4000", "0.3500", "0.3500", "0.4000"]],
     )
 
-    # 2. Stations & city boundaries
+    # 2. Stations & city boundaries (column 1 uses t/f per real city_boundary.csv and S3 Task 2)
     _write_csv(
         proc / "base_station.csv",
         ["station_id", "lon", "lat"],
@@ -394,8 +402,8 @@ def write_fixture(dest: Path) -> None:
         proc / "city_boundary.csv",
         ["gcode", "daitoshi", "pop", "area", "pop_ratio", "office_ratio", "lon", "lat"],
         [
-            ["13101", "true", "250000", "11.6", "21551.7", "48000.0", "139.7530000", "35.6840000"],
-            ["13102", "false", "85000", "10.2", "8333.3", "15000.0", "139.7450000", "35.6760000"],
+            ["13101", "t", "250000", "11.6", "21551.7", "48000.0", "139.7530000", "35.6840000"],
+            ["13102", "f", "85000", "10.2", "8333.3", "15000.0", "139.7450000", "35.6760000"],
         ],
     )
 
@@ -430,7 +438,10 @@ def write_fixture(dest: Path) -> None:
     # 4. Meshes & facilities:
     #    13101 meshes: 53394528, 53394610, 53394632 (shared)
     #    13102 meshes: 53393586, 53394632 (shared)
-    #    Note: 13102 has no hospitals so HOSPITAL moves in 13102 exercise weighted building fallback across two meshes.
+    #    - 13102 has no hospitals -> HOSPITAL moves in 13102 hit zero_weights (Task 9).
+    #    - 13102 has no restaurants while having positive EATING econ weights and buildings in both
+    #      53393586 and 53394632 -> EATING moves in 13102 exercise weighted building fallback (Task 10).
+    #    - Both 13101 and 13102 have retail shops in shared mesh 53394632 -> shared-mesh isolation (Task 10).
     econ_header = ["mcode", "gcode"] + [f"ec_{i}" for i in range(16)]
     econ_vals_a = [120, 80, 60, 50, 200, 90, 40, 110, 150, 130, 95, 45, 105, 55, 420, 380]
     econ_vals_b = [90, 60, 45, 40, 160, 75, 35, 85, 120, 110, 80, 35, 90, 45, 310, 290]
@@ -467,8 +478,6 @@ def write_fixture(dest: Path) -> None:
             _telepoint_row(1, "13101", 139.7345000, 35.6855000),  # -> 53394528
             _telepoint_row(2, "13101", 139.7595000, 35.6775000),  # -> 53394610
             _telepoint_row(3, "13101", 139.7835000, 35.6938000),  # -> 53394632
-            _telepoint_row(4, "13102", 139.7095000, 35.6522000),  # -> 53393586
-            _telepoint_row(5, "13102", 139.7855000, 35.6948000),  # -> 53394632
         ],
     )
     _write_csv(

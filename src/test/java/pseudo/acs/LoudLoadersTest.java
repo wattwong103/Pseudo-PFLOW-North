@@ -4,12 +4,17 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.util.Collections;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
@@ -93,6 +98,27 @@ public class LoudLoadersTest {
 	}
 
 	@Test
+	public void unreadable_school_reference_parent_throws(@TempDir Path tmp) throws IOException {
+		assumeTrue(FileSystems.getDefault().supportedFileAttributeViews().contains("posix"));
+		assumeTrue(!"root".equals(System.getProperty("user.name")));
+
+		Path lockedDir = tmp.resolve("locked_school_dir");
+		Files.createDirectories(lockedDir);
+		Path target = lockedDir.resolve("primary_13.csv");
+		Files.copy(FIXTURE.resolve("processing/school/primary_13.csv"), target);
+
+		Files.setPosixFilePermissions(lockedDir, Collections.emptySet());
+		try {
+			SchoolRefAccessor acs = new SchoolRefAccessor();
+			UncheckedIOException ex = assertThrows(UncheckedIOException.class,
+					() -> acs.load(target.toString(), ELabor.PRIMARY_SCHOOL));
+			assertNamesFile(ex, target);
+		} finally {
+			Files.setPosixFilePermissions(lockedDir, PosixFilePermissions.fromString("rwxr-xr-x"));
+		}
+	}
+
+	@Test
 	public void mnl_param_loader_throws_on_truncated_row(@TempDir Path tmp) throws IOException {
 		Path broken = writeTruncatedCopy(
 				FIXTURE.resolve("processing/mnl/labor_params.csv"),
@@ -123,6 +149,46 @@ public class LoudLoadersTest {
 		RuntimeException ex = assertThrows(RuntimeException.class,
 				() -> new CensusODAccessor(broken.toString(), country));
 		assertNamesFile(ex, broken);
+	}
+
+	@Test
+	public void trailing_empty_nan_and_header_only_inputs_throw(@TempDir Path tmp) throws IOException {
+		// Trailing empty column in MNL params must not be silently dropped by split.
+		Path mnlTrailing = tmp.resolve("trailing_mnl.csv");
+		Files.writeString(mnlTrailing,
+				"c,t,b0,b1,b2,b3,b4,b5,b6,b7\n1,100,-2.5,0.05,0.40,-0.10,0.02,0.15,0.20,\n",
+				StandardCharsets.UTF_8);
+		MNLParamAccessor mnl = new MNLParamAccessor();
+		assertNamesFile(assertThrows(IllegalArgumentException.class,
+				() -> mnl.add(mnlTrailing.toString(), ELabor.WORKER)), mnlTrailing);
+
+		// NaN rate in HolydayAccessor must throw.
+		Path nanHoliday = tmp.resolve("nan_holiday.csv");
+		Files.writeString(nanHoliday, "pref,gender,idx,pct\n13,1,0,NaN\n", StandardCharsets.UTF_8);
+		assertNamesFile(assertThrows(IllegalArgumentException.class,
+				() -> new HolydayAccessor(nanHoliday.toString())), nanHoliday);
+
+		// Enrolment shares summing above 1.0 must throw.
+		Path badEdu = tmp.resolve("bad_edu.csv");
+		Files.writeString(badEdu, "pref,name,m4,f4,m2,f2\n13,x,0.7,0.3,0.5,0.2\n", StandardCharsets.UTF_8);
+		assertNamesFile(assertThrows(IllegalArgumentException.class,
+				() -> new EducationAccessor(badEdu.toString())), badEdu);
+
+		// Header-only required CSV must throw.
+		Path headerOnlyLabor = tmp.resolve("header_only_labor.csv");
+		Files.writeString(headerOnlyLabor, "gcode,pref,gender,band,w,j,n\n", StandardCharsets.UTF_8);
+		assertNamesFile(assertThrows(IllegalArgumentException.class,
+				() -> new LaborAccessor(headerOnlyLabor.toString())), headerOnlyLabor);
+
+		// Non-UTF8 (Shift-JIS) bytes in unused label column of EducationAccessor stay readable.
+		Path sjisEdu = tmp.resolve("sjis_edu.csv");
+		byte[] rawBytes = new byte[]{
+				'p', ',', 'n', ',', 'a', ',', 'b', ',', 'c', ',', 'd', '\n',
+				'1', '3', ',', (byte) 0x93, (byte) 0x8C, ',', '0', '.', '4', ',', '0', '.', '4', ',', '0', '.', '2', ',', '0', '.', '2', '\n'
+		};
+		Files.write(sjisEdu, rawBytes);
+		EducationAccessor eduOk = new EducationAccessor(sjisEdu.toString());
+		assertNotNull(eduOk.get(13));
 	}
 
 	@Test
@@ -167,6 +233,7 @@ public class LoudLoadersTest {
 
 		ModeAccessor mode = new ModeAccessor(proc.resolve("act_transport.csv").toString());
 		assertNotNull(mode.get(EPTCity.BIG3, EGender.MALE, EPurpose.OFFICE, 35, 2500.0));
+		assertNotNull(mode.get(EPTCity.NO_BIG3, EGender.FEMALE, EPurpose.SHOPPING, 42, 1200.0));
 
 		MkChainAccessor mk = new MkChainAccessor(proc.resolve("markov/fixture_trip_labor_male_prob.csv").toString());
 		assertEquals9(mk.getProbs(8 * 3600, EPurpose.HOME));

@@ -2,6 +2,7 @@ package pseudo.res;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.util.Arrays;
 import java.util.List;
@@ -44,5 +45,6 @@ public class CityMeshOrderTest {
 		assertEquals(m1.hashCode(), m2.hashCode());
 		assertFalse(m1.equals(null));
 		assertFalse(m1.equals("53394610"));
+		assertThrows(NullPointerException.class, () -> new GMesh(null, new LonLat(139.75, 35.68)));
 	}
 }

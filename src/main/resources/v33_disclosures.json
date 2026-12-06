@@ -31,5 +31,10 @@
   {"id": "E2-slot-jitter", "what": "Each non-stay transition drawn in quarter-hour slot i receives transition_s = i + s.nextInt(900) from the person's ACTIVITY stream and writes V3.3 hand-off files (activities_<gcode>.csv and daysin_<gcode>.csv) with place_kind, place_fallback, labor_today, and dropped_activities.", "pr": "S2c"},
   {"id": "A5", "what": "Unchanged and disclosed: student Markov transition tables have one table per school tier without gender split.", "pr": "S2c"},
   {"id": "A9", "what": "Unchanged and disclosed: activity transitions step across 03:00..24:00 as a first-order weekday Markov chain.", "pr": "S2c"},
-  {"id": "N2-N3", "what": "Unchanged and disclosed: inter-city MNL destination choice uses Euclidean degree distance as fitted, and constant gender/senior terms cancel across candidate cities.", "pr": "S2c"}
+  {"id": "N2-N3", "what": "Unchanged and disclosed: inter-city MNL destination choice uses Euclidean degree distance as fitted, and constant gender/senior terms cancel across candidate cities.", "pr": "S2c"},
+  {"id": "X6", "what": "Plain TripGenerator draws main-trip, station-access, and station-egress modes from per-person SplitMix64 streams (Streams.of(runNumber, TRIP_PLAIN, personId)) instead of ThreadLocalRandom, breaking station distance ties deterministically by smallest station node id.", "pr": "S2d"},
+  {"id": "X7", "what": "Plain TripGenerator reads kept person attributes from tables/persons and daily activity hand-offs from days/<runNumber>/activities without calling PersonAccessor.loadActivity or reading car.<pref> / bike.<pref>.", "pr": "S2d"},
+  {"id": "X8", "what": "Plain TripGenerator lists municipality activity hand-off files sorted deterministically by file name.", "pr": "S2d"},
+  {"id": "S2-no-trip-resampling", "what": "Plain TripGenerator processes every person in the activity hand-off without a second mfactor sampling pass, recording all-zero mode-table lookups under note mode_row_all_zero.", "pr": "S2d"},
+  {"id": "E3-tables-v1-daytype-by-point", "what": "TablesWriter emits linked ppflow_tables_v1 CSV tables (days, stays, trips, legs) after merging consecutive equal-point equal-purpose stays, with day_type classified by DayType.of from distinct formatted stay points numbered 1, 2, 3 in order of first appearance.", "pr": "S2d"}
 ]

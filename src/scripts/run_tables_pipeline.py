@@ -67,6 +67,17 @@ def _resolve_java_bin() -> str:
         candidate = Path(java_home) / "bin" / ("java.exe" if os.name == "nt" else "java")
         if candidate.is_file():
             return str(candidate)
+    if sys.platform == "darwin" and Path("/usr/libexec/java_home").is_file():
+        res = subprocess.run(
+            ["/usr/libexec/java_home", "-v", "21"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            cand = Path(res.stdout.strip()) / "bin" / "java"
+            if cand.is_file():
+                return str(cand)
     found = shutil.which("java")
     return found or "java"
 

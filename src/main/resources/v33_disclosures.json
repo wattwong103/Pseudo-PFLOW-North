@@ -1,0 +1,12 @@
+[
+  {"id": "X1", "what": "PopulationGenerator lists household files sorted by file name and draws from per-person SplitMix64 streams (Streams.of(seed, draw, personId)) so output is independent of file order and co-run municipalities.", "pr": "S2a"},
+  {"id": "X3", "what": "GMesh implements hashCode consistent with equals and City.getMeshes() returns meshes sorted by mesh code instead of HashSet iteration order.", "pr": "S2a"},
+  {"id": "P1", "what": "PopulationGenerator reads and validates household family_type from column 9 (1..16) without testing column 8 or defaulting to 16, and rejects member gender codes outside {1, 2}.", "pr": "S2a"},
+  {"id": "P2", "what": "Malformed household rows or out-of-range household numbers (< 0 or >= 10_000_000) stop PopulationGenerator with file name and line number instead of printing a stack trace and continuing.", "pr": "S2a"},
+  {"id": "P5", "what": "Municipalities missing labour or prefecture enrolment rate tables stop PopulationGenerator instead of leaving members as UNDEFINED.", "pr": "S2a"},
+  {"id": "P8", "what": "LaborAccessor, HolydayAccessor, EducationAccessor, SchoolRefAccessor (when file exists), MNLParamAccessor, ModeAccessor and CensusODAccessor throw unchecked exceptions naming file and line on I/O or parse failure.", "pr": "S2a"},
+  {"id": "S8", "what": "Roulette.choice throws Roulette.NoWeight on empty, negative, non-finite or all-zero weights; only Markov transition lookups and S2 plain mode lookups use Roulette.choiceOrFirst.", "pr": "S2a"},
+  {"id": "E1", "what": "PopulationGenerator emits 64-bit person_id (gcode * 10^9 + household_number * 100 + slot), preserves slot, role and age_class, and omits the day-off draw so workers remain 21 in population files.", "pr": "S2a"},
+  {"id": "P7", "what": "Unchanged and disclosed: age-class codes above 216 map to 85..89.", "pr": "S2a"},
+  {"id": "6a", "what": "Unchanged and disclosed: ages 18..21 draw enrolment before the labour rate table (open in design 10.4).", "pr": "S2a"}
+]

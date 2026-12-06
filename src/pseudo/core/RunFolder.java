@@ -133,6 +133,27 @@ public final class RunFolder {
 				.resolve("activity_counts.json");
 	}
 
+	public Path claimPlain(long runNumber) {
+		requireNonNegativeRunNumber(runNumber);
+		return claim("plain_" + runNumber);
+	}
+
+	public Path plainTablesDir(long runNumber) {
+		requireNonNegativeRunNumber(runNumber);
+		return dir.resolve("days")
+				.resolve(Long.toString(runNumber))
+				.resolve("plain")
+				.resolve("tables");
+	}
+
+	public Path plainTripCountsFile(long runNumber) {
+		requireNonNegativeRunNumber(runNumber);
+		return dir.resolve("days")
+				.resolve(Long.toString(runNumber))
+				.resolve("plain")
+				.resolve("trip_counts.json");
+	}
+
 	public List<Path> listActivitiesFiles(long runNumber) {
 		requireNonNegativeRunNumber(runNumber);
 		Path actRoot = dir.resolve("days").resolve(Long.toString(runNumber)).resolve("activities");

@@ -103,9 +103,28 @@ def check_1(release, table=None, city=None, key=None):
             and (key is None or f.key == key)]
 
 
+@pytest.fixture(scope="session")
+def modes_lock_reads(tmp_path_factory):
+    """Whether taking away a file's permission bits stops this process reading it. They do not on Windows,
+    where os.chmod sets only the read-only flag, nor for root on POSIX."""
+    probe = tmp_path_factory.mktemp("mode-probe") / "probe.txt"
+    probe.write_text("x")
+    os.chmod(probe, 0)
+    try:
+        probe.read_text()
+    except PermissionError:
+        return True
+    finally:
+        os.chmod(probe, stat.S_IRWXU)
+    return False
+
+
 @pytest.fixture
-def restore_modes():
-    """Give back read permission to every path a test locks, so tmp_path can be cleaned up."""
+def restore_modes(modes_lock_reads):
+    """Give back read permission to every path a test locks, so tmp_path can be cleaned up. A test that locks
+    paths is skipped where permission bits do not stop reads, since its lock would not hold there."""
+    if not modes_lock_reads:
+        pytest.skip("permission bits do not stop reads here (Windows, or running as root)")
     locked = []
     yield locked
     for path in reversed(locked):

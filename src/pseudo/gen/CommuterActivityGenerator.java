@@ -13,7 +13,12 @@ import pseudo.acs.DataAccessor;
 import pseudo.acs.MNLParamAccessor;
 import pseudo.acs.MkChainAccessor;
 import pseudo.acs.PersonAccessor;
+import pseudo.acs.PersonsTableAccessor.HouseholdRow;
+import pseudo.acs.PersonsTableAccessor.PersonRow;
+import pseudo.core.FailureCounts;
 import pseudo.core.Stream;
+import pseudo.gen.ActivityGenerator.GeneratedActivity;
+import pseudo.gen.ActivityGenerator.PersonDayPlan;
 import pseudo.pre.AnchorChooser;
 import pseudo.res.Activity;
 import pseudo.res.EGender;
@@ -48,6 +53,98 @@ public class CommuterActivityGenerator extends AbstractActivityGenerator {
 		this.odAcs = odAcs;
 	}
 	
+	private static ETransition filterFreeTransition(ETransition transition) {
+		if (transition != ETransition.STAY
+				&& transition != ETransition.HOME
+				&& transition != ETransition.SHOPPING
+				&& transition != ETransition.EATING
+				&& transition != ETransition.HOSPITAL
+				&& transition != ETransition.FREE
+				&& transition != ETransition.BUSINESS) {
+			return ETransition.FREE;
+		}
+		return transition;
+	}
+
+	@Override
+	protected PersonDayPlan generateV33PersonDay(
+			V33PersonInput in, Stream s, FailureCounts counts) {
+		PersonRow pr = in.person();
+		HouseholdRow hh = in.household();
+		String gcode = pr.gcode;
+		boolean carAccess = pr.carAccessBool();
+		GLonLat home = new GLonLat(hh.homeLon, hh.homeLat, gcode);
+		EGender gender = EGender.getType(pr.gender);
+		MkChainAccessor mkAcs = mrkAcsMap.get(EMarkov.LABOR).get(gender);
+		boolean senior = pr.age >= 65;
+
+		List<GeneratedActivity> acts = new ArrayList<>();
+		acts.add(new GeneratedActivity(
+				1, 0L, EPurpose.HOME.getId(), home.getLon(), home.getLat(), "home", 0));
+
+		EPurpose prePurpose = EPurpose.HOME;
+		GLonLat curloc = home;
+		int dropped = 0;
+
+		for (int i = 3 * 3600; i < 24 * 3600; i += timeInterval) {
+			List<Double> probs = mkAcs.getProbs(i, prePurpose);
+			int choice = Roulette.choiceOrFirst(probs, s.nextDouble());
+			ETransition transition = mkAcs.getTransition(choice);
+			if (transition == ETransition.STAY) {
+				continue;
+			}
+
+			ChosenDestination dest;
+			EPurpose purpose;
+			if (transition == ETransition.HOME) {
+				purpose = EPurpose.HOME;
+				dest = new ChosenDestination(home, "home", 0);
+			} else if (transition == ETransition.OFFICE) {
+				purpose = EPurpose.OFFICE;
+				if ("work".equals(pr.anchorType) && pr.anchorLon != null && pr.anchorLat != null) {
+					dest = new ChosenDestination(
+							new GLonLat(pr.anchorLon, pr.anchorLat, gcode), "work", 0);
+				} else {
+					dropped++;
+					counts.add(gcode, "no_anchor", pr.personId, carAccess);
+					counts.note(gcode, "dropped_activities", 1L);
+					continue;
+				}
+			} else {
+				transition = filterFreeTransition(transition);
+				purpose = transition.getPurpose();
+				try {
+					dest = chooseFreeDestinationDetailed(
+							curloc, transition, senior, gender, ELabor.WORKER, s::nextDouble);
+				} catch (Roulette.NoWeight e) {
+					dropped++;
+					counts.add(gcode, "zero_weights", pr.personId, carAccess);
+					counts.note(gcode, "dropped_activities", 1L);
+					continue;
+				}
+				if (dest == null) {
+					dropped++;
+					counts.add(gcode, "no_destination", pr.personId, carAccess);
+					counts.note(gcode, "dropped_activities", 1L);
+					continue;
+				}
+			}
+
+			curloc = dest.point();
+			acts.add(new GeneratedActivity(
+					acts.size() + 1,
+					i,
+					purpose.getId(),
+					curloc.getLon(),
+					curloc.getLat(),
+					dest.placeKind(),
+					dest.placeFallback()));
+			prePurpose = purpose;
+		}
+
+		return new PersonDayPlan(pr.personId, in.laborToday(), dropped, acts);
+	}
+
 	private class ActivityTask implements Callable<Integer> {
 		private final int id;
 		private final List<HouseHold> households;
@@ -68,16 +165,7 @@ public class CommuterActivityGenerator extends AbstractActivityGenerator {
 		}
 
 		private ETransition freeTransitionFilter(ETransition transition) {
-			if (	transition != ETransition.STAY && 
-					transition != ETransition.HOME && 
-					transition != ETransition.SHOPPING &&  
-					transition != ETransition.EATING &&  
-					transition != ETransition.HOSPITAL &&  
-					transition != ETransition.FREE && 
-					transition != ETransition.BUSINESS) {
-				transition = ETransition.FREE;
-			}
-			return transition;
+			return filterFreeTransition(transition);
 		}
 		
 		private int createActivities(HouseHold household, Person person, Stream s) {
@@ -97,43 +185,44 @@ public class CommuterActivityGenerator extends AbstractActivityGenerator {
 			GLonLat curloc = home;
 			Activity preAct = homeAct;
 			for (int i = 3*3600; i < 3600*24; i += timeInterval) {
-				ETransition transition = null;
 				List<Double> probs = mkAcs.getProbs(i, prePurpose);
 
 				double randomValue = s.nextDouble();
 				int choice = Roulette.choiceOrFirst(probs, randomValue);
-				transition = mkAcs.getTransition(choice);
-				
-				EPurpose purpose = transition.getPurpose();
+				ETransition transition = mkAcs.getTransition(choice);
 				
 				if (transition != ETransition.STAY) {
-					// choice destination
+					EPurpose purpose;
+					GLonLat nextLoc;
 					try {
 						if (transition == ETransition.HOME) {
-							curloc = home;
+							purpose = EPurpose.HOME;
+							nextLoc = home;
 						}else if (transition == ETransition.OFFICE) {
-							curloc = person.hasOffice() ? person.getOffice() : choiceOffice(home, gender, s); 
-							person.setOffice(curloc);
+							purpose = EPurpose.OFFICE;
+							nextLoc = person.hasOffice() ? person.getOffice() : choiceOffice(home, gender, s); 
+							person.setOffice(nextLoc);
 						}else {
 							transition = freeTransitionFilter(transition);
-							curloc = choiceFreeDestination(curloc, transition, senior, gender, person.getLabor(), s::nextDouble);
+							purpose = transition.getPurpose();
+							nextLoc = choiceFreeDestination(curloc, transition, senior, gender, person.getLabor(), s::nextDouble);
 						}
 					} catch (Roulette.NoWeight e) {
-						curloc = null;
+						nextLoc = null;
+						purpose = null;
 					}
-					if (curloc == null) {
-						person.getActivities().clear();
-						person.addAcitivity(homeAct);
-						return 3;
+					if (nextLoc == null) {
+						continue;
 					}
 					
-					// Create an activity
+					curloc = nextLoc;
 					preAct = CommuterActivityGenerator.createActivity(preAct, curloc, i, 3600*24, purpose);
 					person.getActivities().add(preAct);
 					
 					prePurpose = purpose;
 				}
 			}
+			finalizeActivityDurations(person.getActivities(), 24 * 3600);
 			return 0;
 		}
 		

@@ -1,0 +1,435 @@
+package pseudo.gen;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Properties;
+
+import jp.ac.ut.csis.pflow.geom2.LonLat;
+import jp.ac.ut.csis.pflow.geom2.Mesh;
+import jp.ac.ut.csis.pflow.geom2.MeshUtils;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.opengis.referencing.FactoryException;
+
+import pseudo.acs.CensusODAccessor;
+import pseudo.acs.HolydayAccessor;
+import pseudo.acs.MNLParamAccessor;
+import pseudo.acs.MkChainAccessor;
+import pseudo.acs.PersonsTableAccessor;
+import pseudo.acs.PersonsTableAccessor.HouseholdRow;
+import pseudo.acs.PersonsTableAccessor.PersonRow;
+import pseudo.acs.SchoolRefAccessor;
+import pseudo.core.FailureCounts;
+import pseudo.core.PersonId;
+import pseudo.core.PointFormat;
+import pseudo.core.RunFolder;
+import pseudo.gen.ActivityGenerator.GeneratedActivity;
+import pseudo.gen.ActivityGenerator.PersonDayPlan;
+import pseudo.gen.ActivityGenerator.RunResult;
+import pseudo.res.Activity;
+import pseudo.res.City;
+import pseudo.res.Country;
+import pseudo.res.ECity;
+import pseudo.res.EGender;
+import pseudo.res.ELabor;
+import pseudo.res.EMarkov;
+import pseudo.res.EPTCity;
+import pseudo.res.EPurpose;
+import pseudo.res.ETransition;
+import pseudo.res.Facility;
+import pseudo.res.GLonLat;
+import pseudo.res.GMesh;
+import pseudo.res.HouseHold;
+import pseudo.res.Person;
+
+public class ActivityFailuresTest {
+
+	private static final Path FIXTURE_ROOT = Paths.get("src", "test", "resources", "fixture_v33");
+	private static final Path FIXTURE_CENSUS = FIXTURE_ROOT.resolve("census");
+	private static final Path FIXTURE_PROC = FIXTURE_ROOT.resolve("processing");
+	private static final int[] ALL_PURPOSES = {1, 2, 3, 4, 100, 200, 300, 400, 500};
+	private static final int[] ALL_TRANSITIONS = {0, 1, 2, 3, 100, 200, 300, 400, 500};
+
+	private static Path writeDeterministicMarkov(Path file, Map<Integer, Integer> slotToTransition)
+			throws IOException {
+		StringBuilder sb = new StringBuilder();
+		for (int slot = 0; slot < 96; slot++) {
+			int hh = (slot * 15) / 60;
+			int mm = (slot * 15) % 60;
+			sb.append(String.format(java.util.Locale.ROOT, "%02d:%02d", hh, mm));
+			int forcedTrans = slotToTransition.getOrDefault(slot, 0);
+			for (int p : ALL_PURPOSES) {
+				sb.append(',').append(p);
+				for (int t : ALL_TRANSITIONS) {
+					sb.append(' ').append(t).append(' ')
+							.append(t == forcedTrans ? "1.0000" : "0.0000");
+				}
+			}
+			sb.append('\n');
+		}
+		Files.writeString(file, sb.toString(), StandardCharsets.UTF_8);
+		return file;
+	}
+
+	private static MNLParamAccessor loadFixtureMnl() {
+		MNLParamAccessor mnl = new MNLParamAccessor();
+		mnl.add(FIXTURE_PROC.resolve("mnl/labor_params.csv").toString(), ELabor.WORKER);
+		mnl.add(FIXTURE_PROC.resolve("mnl/nolabor_params.csv").toString(), ELabor.NO_LABOR);
+		String s1 = FIXTURE_PROC.resolve("mnl/student1_params.csv").toString();
+		mnl.add(s1, ELabor.PRE_SCHOOL);
+		mnl.add(s1, ELabor.PRIMARY_SCHOOL);
+		mnl.add(s1, ELabor.SECONDARY_SCHOOL);
+		String s2 = FIXTURE_PROC.resolve("mnl/student2_params.csv").toString();
+		mnl.add(s2, ELabor.HIGH_SCHOOL);
+		mnl.add(s2, ELabor.JUNIOR_COLLEGE);
+		mnl.add(s2, ELabor.COLLEGE);
+		return mnl;
+	}
+
+	@Test
+	public void a_failed_destination_keeps_the_rest_of_the_day(@TempDir Path tmp) throws IOException {
+		// Build a city with positive SHOPPING and EATING econ weights and a shop,
+		// where EATING has NO restaurants and NO buildings -> unfound destination ("no_destination")!
+		Country country = new Country();
+		City city = new City(country, "13101", EPTCity.BIG3, ECity.UPPER10,
+				10.0, 1000.0, 1000.0, new LonLat(139.7500000, 35.6800000));
+		Mesh mesh = MeshUtils.createMesh(3, 139.7500000, 35.6800000);
+		GMesh gmesh = new GMesh(mesh);
+		List<Double> econ = new ArrayList<>();
+		for (int i = 0; i < 16; i++) {
+			econ.add(100.0);
+		}
+		gmesh.setEconomics(econ);
+		gmesh.addRetail(new Facility(1, 139.7520000, 35.6810000, "13101", 100.0));
+		// Note: 0 restaurants and 0 buildings (gmesh.getFacilities() is empty) -> EATING fails with null!
+		city.addMesh(gmesh);
+
+		// Slot 36 (09:00) -> SHOPPING (100), Slot 48 (12:00) -> EATING (200, fails!), Slot 68 (17:00) -> HOME (1)
+		Map<Integer, Integer> schedule = new HashMap<>();
+		schedule.put(36, 100);
+		schedule.put(48, 200);
+		schedule.put(68, 1);
+		Path mkFile = writeDeterministicMarkov(tmp.resolve("mk_fail_mid.csv"), schedule);
+
+		Map<EMarkov, Map<EGender, MkChainAccessor>> mrkMap = new HashMap<>();
+		Map<EGender, MkChainAccessor> byGender = new HashMap<>();
+		byGender.put(EGender.MALE, new MkChainAccessor(mkFile.toString()));
+		mrkMap.put(EMarkov.NOLABOR_JUNIOR, byGender);
+
+		Properties prop = new Properties();
+		prop.setProperty("run.number", "1");
+		prop.setProperty("numThreads", "1");
+		NonCommuterActivityGenerator gen = new NonCommuterActivityGenerator(
+				country, mrkMap, loadFixtureMnl(), prop);
+
+		long pid = PersonId.of("13101", 1, 1);
+		HouseholdRow hh = new HouseholdRow("13101_1", "13101", 139.7500000, 35.6800000, 16, 1, 0);
+		PersonRow person = new PersonRow(pid, "13101_1", "13101", 35, 1, 35, "head", 23, 0, 0,
+				null, null, null, 1.0);
+
+		FailureCounts counts = new FailureCounts();
+		List<PersonDayPlan> plans = gen.assignV33(
+				List.of(new AbstractActivityGenerator.V33PersonInput(person, hh, 23)), counts);
+
+		assertEquals(1, plans.size());
+		PersonDayPlan plan = plans.get(0);
+		assertEquals(1, plan.droppedActivities(), "only the failed EATING move is dropped");
+		assertEquals(3, plan.activities().size(), "HOME -> SHOPPING -> HOME stays intact");
+		assertEquals(1, plan.activities().get(0).purpose());
+		assertEquals(100, plan.activities().get(1).purpose());
+		assertEquals(1, plan.activities().get(2).purpose());
+		assertEquals(1L, counts.failureCount("13101", "no_destination"));
+		assertEquals(1L, counts.noteCount("13101", "dropped_activities"));
+	}
+
+	@Test
+	public void a_cleared_day_no_longer_happens(@TempDir Path tmp) throws IOException, FactoryException {
+		// Check both V3.3 plans across fixture runs AND legacy Activity durations when a later move fails.
+		RunFolder rf = ActivityStreamsTest.prepareRunThroughPersonFacts(tmp, "run_no_clear");
+		HolydayAccessor holyday = new HolydayAccessor(FIXTURE_CENSUS.resolve("pre_holiday_rate.csv").toString());
+
+		for (long runNum = 1L; runNum <= 5L; runNum++) {
+			RunResult res = ActivityGenerator.generate(
+					rf, ActivityStreamsTest.fixtureProps(rf.dir(), runNum, 2), runNum, holyday);
+			for (List<PersonDayPlan> plans : res.plansByCity().values()) {
+				for (PersonDayPlan p : plans) {
+					assertFalse(p.activities().isEmpty());
+					assertEquals(0L, p.activities().get(0).transitionS());
+					assertEquals(1, p.activities().get(0).purpose());
+				}
+			}
+		}
+
+		// Also verify on legacy assign(List<HouseHold>) that if every destination fails,
+		// the single HOME Activity retains duration 86400 (never shortened in place).
+		Country country = new Country();
+		new City(country, "13101", EPTCity.BIG3, ECity.UPPER10,
+				10.0, 1000.0, 1000.0, new LonLat(139.7500000, 35.6800000));
+		Map<Integer, Integer> schedule = Map.of(36, 100, 48, 200);
+		Path mkFile = writeDeterministicMarkov(tmp.resolve("mk_all_fail.csv"), schedule);
+		Map<EMarkov, Map<EGender, MkChainAccessor>> mrkMap = Map.of(
+				EMarkov.NOLABOR_JUNIOR, Map.of(EGender.MALE, new MkChainAccessor(mkFile.toString())));
+		NonCommuterActivityGenerator gen = new NonCommuterActivityGenerator(country, mrkMap, loadFixtureMnl());
+
+		HouseHold hh = new HouseHold("13101_1", 16, "13101", new GLonLat(139.7500000, 35.6800000, "13101"));
+		Person p = new Person(hh, PersonId.of("13101", 1, 1), 35, EGender.MALE, ELabor.NO_LABOR);
+		gen.assign(List.of(hh));
+
+		assertEquals(1, p.getActivities().size());
+		Activity only = p.getActivities().get(0);
+		assertEquals(EPurpose.HOME, only.getPurpose());
+		assertEquals(0L, only.getStartTime());
+		assertEquals(86400L, only.getDuration(), "home activity duration must never be shortened below 86400");
+	}
+
+	@Test
+	public void a_worker_without_an_anchor_drops_the_work_move_and_is_counted(@TempDir Path tmp)
+			throws IOException {
+		Country country = new Country();
+		City city = new City(country, "13101", EPTCity.BIG3, ECity.UPPER10,
+				10.0, 1000.0, 1000.0, new LonLat(139.7500000, 35.6800000));
+		Mesh mesh = MeshUtils.createMesh(3, 139.7500000, 35.6800000);
+		GMesh gmesh = new GMesh(mesh);
+		List<Double> econ = new ArrayList<>();
+		for (int i = 0; i < 16; i++) {
+			econ.add(100.0);
+		}
+		gmesh.setEconomics(econ);
+		gmesh.addRetail(new Facility(1, 139.7520000, 35.6810000, "13101", 100.0));
+		city.addMesh(gmesh);
+
+		// Slot 32 -> OFFICE (2, no anchor -> dropped), Slot 40 -> OFFICE (2, no anchor -> dropped again),
+		// Slot 52 -> SHOPPING (100, succeeds!), Slot 68 -> HOME (1, succeeds!)
+		Map<Integer, Integer> schedule = new HashMap<>();
+		schedule.put(32, 2);
+		schedule.put(40, 2);
+		schedule.put(52, 100);
+		schedule.put(68, 1);
+		Path mkFile = writeDeterministicMarkov(tmp.resolve("mk_no_anchor.csv"), schedule);
+
+		Map<EMarkov, Map<EGender, MkChainAccessor>> mrkMap = Map.of(
+				EMarkov.LABOR, Map.of(EGender.MALE, new MkChainAccessor(mkFile.toString())));
+		CensusODAccessor odAcs = new CensusODAccessor(
+				FIXTURE_PROC.resolve("city_census_od.csv").toString(), country);
+		CommuterActivityGenerator gen = new CommuterActivityGenerator(
+				country, mrkMap, loadFixtureMnl(), odAcs);
+
+		long pid = PersonId.of("13101", 7, 1);
+		HouseholdRow hh = new HouseholdRow("13101_7", "13101", 139.7500000, 35.6800000, 16, 1, 1);
+		PersonRow workerNoAnchor = new PersonRow(
+				pid, "13101_7", "13101", 40, 1, 40, "head", 21, 1, 0, null, null, null, 1.0);
+
+		FailureCounts counts = new FailureCounts();
+		List<PersonDayPlan> plans = gen.assignV33(
+				List.of(new AbstractActivityGenerator.V33PersonInput(workerNoAnchor, hh, 21)), counts);
+
+		PersonDayPlan plan = plans.get(0);
+		assertEquals(2, plan.droppedActivities(), "both OFFICE moves without anchor must be dropped");
+		assertEquals(3, plan.activities().size(), "HOME -> SHOPPING -> HOME stays remain");
+		assertEquals(1, plan.activities().get(0).purpose());
+		assertEquals(100, plan.activities().get(1).purpose());
+		assertEquals(1, plan.activities().get(2).purpose());
+
+		// Person counted once under no_anchor even though 2 OFFICE moves failed; carAccess=1 split recorded.
+		assertEquals(1L, counts.failureCount("13101", "no_anchor"));
+		assertEquals(0L, counts.failureCountByCarAccess("13101", "no_anchor", false));
+		assertEquals(1L, counts.failureCountByCarAccess("13101", "no_anchor", true));
+		assertEquals(2L, counts.noteCount("13101", "dropped_activities"));
+	}
+
+	@Test
+	public void all_zero_destination_weights_drop_the_activity_with_reason_zero_weights(@TempDir Path tmp)
+			throws IOException, FactoryException {
+		// Direct test: HOSPITAL (300) in a city with 0 hospitals has all-zero hospital capacities -> zero_weights.
+		Country country = new Country();
+		City city = new City(country, "13102", EPTCity.NO_BIG3, ECity.UNDER10,
+				10.0, 1000.0, 1000.0, new LonLat(139.7450000, 35.6760000));
+		Mesh mesh = MeshUtils.createMesh(3, 139.7450000, 35.6760000);
+		GMesh gmesh = new GMesh(mesh);
+		List<Double> econ = new ArrayList<>();
+		for (int i = 0; i < 16; i++) {
+			econ.add(100.0);
+		}
+		gmesh.setEconomics(econ);
+		gmesh.addRetail(new Facility(1, 139.7460000, 35.6770000, "13102", 100.0));
+		gmesh.addFacility(new Facility(2, 139.7465000, 35.6775000, "13102", 200.0));
+		city.addMesh(gmesh);
+
+		Map<Integer, Integer> schedule = Map.of(34, 300, 50, 100, 68, 1);
+		Path mkFile = writeDeterministicMarkov(tmp.resolve("mk_zero_w.csv"), schedule);
+		Map<EMarkov, Map<EGender, MkChainAccessor>> mrkMap = Map.of(
+				EMarkov.NOLABOR_JUNIOR, Map.of(EGender.FEMALE, new MkChainAccessor(mkFile.toString())));
+		NonCommuterActivityGenerator gen = new NonCommuterActivityGenerator(
+				country, mrkMap, loadFixtureMnl());
+
+		long pid = PersonId.of("13102", 1, 2);
+		HouseholdRow hh = new HouseholdRow("13102_1", "13102", 139.7450000, 35.6760000, 3, 2, 0);
+		PersonRow person = new PersonRow(
+				pid, "13102_1", "13102", 35, 2, 35, "spouse", 23, 0, 0, null, null, null, 1.0);
+
+		FailureCounts counts = new FailureCounts();
+		PersonDayPlan plan = gen.assignV33(
+				List.of(new AbstractActivityGenerator.V33PersonInput(person, hh, 23)), counts).get(0);
+
+		assertEquals(1, plan.droppedActivities());
+		assertEquals(3, plan.activities().size(), "HOSPITAL dropped by zero_weights; SHOPPING and HOME kept");
+		assertEquals(100, plan.activities().get(1).purpose());
+		assertEquals(1L, counts.failureCount("13102", "zero_weights"));
+
+		// Also verify over fixture runs 1..5 that 13102 records zero_weights / no_anchor without crashing.
+		RunFolder rf = ActivityStreamsTest.prepareRunThroughPersonFacts(tmp, "run_fixture_zw");
+		HolydayAccessor holyday = new HolydayAccessor(FIXTURE_CENSUS.resolve("pre_holiday_rate.csv").toString());
+		long totalZeroWeights = 0L;
+		long totalNoAnchor = 0L;
+		for (long runNum = 1L; runNum <= 5L; runNum++) {
+			RunResult res = ActivityGenerator.generate(
+					rf, ActivityStreamsTest.fixtureProps(rf.dir(), runNum, 2), runNum, holyday);
+			assertNotNull(res.failureCounts());
+			totalZeroWeights += res.failureCounts().failureCount("13102", "zero_weights");
+			totalNoAnchor += res.failureCounts().failureCount("13102", "no_anchor");
+		}
+		assertTrue(totalZeroWeights >= 1L || totalNoAnchor >= 1L,
+				"fixture 13102 must record structured failure counts across 5 simulated days");
+	}
+
+	@Test
+	public void work_moves_go_to_the_anchor_point(@TempDir Path tmp) throws IOException, FactoryException {
+		RunFolder rf = ActivityStreamsTest.prepareRunThroughPersonFacts(tmp, "run_anchor_pts");
+		Map<Long, PersonRow> personById = new HashMap<>();
+		for (String gcode : new String[]{"13101", "13102"}) {
+			for (PersonRow p : PersonsTableAccessor.readPersons(rf.personsFile(gcode))) {
+				personById.put(p.personId, p);
+			}
+		}
+
+		HolydayAccessor holyday = new HolydayAccessor(FIXTURE_CENSUS.resolve("pre_holiday_rate.csv").toString());
+		int checkedWorkMoves = 0;
+		int checkedSchoolMoves = 0;
+
+		for (long runNum = 1L; runNum <= 5L; runNum++) {
+			RunResult res = ActivityGenerator.generate(
+					rf, ActivityStreamsTest.fixtureProps(rf.dir(), runNum, 4), runNum, holyday);
+			for (List<PersonDayPlan> cityPlans : res.plansByCity().values()) {
+				for (PersonDayPlan plan : cityPlans) {
+					PersonRow pr = personById.get(plan.personId());
+					for (GeneratedActivity act : plan.activities()) {
+						if (act.purpose() == ETransition.OFFICE.getId()) {
+							assertEquals("work", pr.anchorType);
+							assertEquals("work", act.placeKind());
+							assertEquals(0, act.placeFallback());
+							assertEquals(PointFormat.lonLat(pr.anchorLon), PointFormat.lonLat(act.lon()),
+									"work move must land on person's anchor_lon");
+							assertEquals(PointFormat.lonLat(pr.anchorLat), PointFormat.lonLat(act.lat()),
+									"work move must land on person's anchor_lat");
+							checkedWorkMoves++;
+						} else if (act.purpose() == ETransition.SCHOOL.getId()) {
+							assertEquals("school", pr.anchorType);
+							assertEquals("school", act.placeKind());
+							assertEquals(0, act.placeFallback());
+							assertEquals(PointFormat.lonLat(pr.anchorLon), PointFormat.lonLat(act.lon()),
+									"school move must land on person's anchor_lon");
+							assertEquals(PointFormat.lonLat(pr.anchorLat), PointFormat.lonLat(act.lat()),
+									"school move must land on person's anchor_lat");
+							checkedSchoolMoves++;
+						}
+					}
+				}
+			}
+		}
+
+		assertTrue(checkedWorkMoves > 0, "expected work moves in fixture");
+		assertTrue(checkedSchoolMoves > 0, "expected school moves in fixture");
+	}
+
+	@Test
+	public void no_stay_has_purpose_school_for_a_worker(@TempDir Path tmp) throws IOException, FactoryException {
+		// Direct test of register claim 5:
+		// 1) Worker Markov chain forces SCHOOL (3) at slot 32 -> must be filtered to FREE (400).
+		// 2) Student Markov chain forces OFFICE (2) at slot 32 and BUSINESS (500) at slot 40 -> both become FREE (400).
+		Country country = new Country();
+		City city = new City(country, "13101", EPTCity.BIG3, ECity.UPPER10,
+				10.0, 1000.0, 1000.0, new LonLat(139.7500000, 35.6800000));
+		Mesh mesh = MeshUtils.createMesh(3, 139.7500000, 35.6800000);
+		GMesh gmesh = new GMesh(mesh);
+		List<Double> econ = new ArrayList<>();
+		for (int i = 0; i < 16; i++) {
+			econ.add(100.0);
+		}
+		gmesh.setEconomics(econ);
+		gmesh.addFacility(new Facility(1, 139.7520000, 35.6810000, "13101", 250.0));
+		city.addMesh(gmesh);
+
+		Path workerMk = writeDeterministicMarkov(tmp.resolve("mk_worker_school.csv"), Map.of(32, 3, 68, 1));
+		CensusODAccessor odAcs = new CensusODAccessor(
+				FIXTURE_PROC.resolve("city_census_od.csv").toString(), country);
+		CommuterActivityGenerator commuter = new CommuterActivityGenerator(
+				country,
+				Map.of(EMarkov.LABOR, Map.of(EGender.MALE, new MkChainAccessor(workerMk.toString()))),
+				loadFixtureMnl(),
+				odAcs);
+
+		HouseholdRow hh = new HouseholdRow("13101_1", "13101", 139.7500000, 35.6800000, 16, 1, 0);
+		PersonRow worker = new PersonRow(
+				PersonId.of("13101", 1, 1), "13101_1", "13101", 35, 1, 35, "head", 21, 0, 0,
+				"work", 139.7520000, 35.6810000, 1.0);
+		PersonDayPlan workerPlan = commuter.assignV33(
+				List.of(new AbstractActivityGenerator.V33PersonInput(worker, hh, 21)),
+				new FailureCounts()).get(0);
+		assertEquals(400, workerPlan.activities().get(1).purpose(),
+				"worker SCHOOL transition must be filtered to FREE (400) before reading purpose");
+
+		Path studentMk = writeDeterministicMarkov(
+				tmp.resolve("mk_student_office_biz.csv"), Map.of(32, 2, 40, 500, 68, 1));
+		StudentActivityGenerator studentGen = new StudentActivityGenerator(
+				country,
+				Map.of(EMarkov.STUDENT2, Map.of(EGender.MALE, new MkChainAccessor(studentMk.toString()))),
+				loadFixtureMnl(),
+				odAcs,
+				new SchoolRefAccessor());
+		PersonRow student = new PersonRow(
+				PersonId.of("13101", 2, 5), "13101_1", "13101", 19, 1, 15, "child", 15, 0, 0,
+				"school", 139.7520000, 35.6810000, 1.0);
+		PersonDayPlan studentPlan = studentGen.assignV33(
+				List.of(new AbstractActivityGenerator.V33PersonInput(student, hh, 15)),
+				new FailureCounts()).get(0);
+		assertEquals(400, studentPlan.activities().get(1).purpose(),
+				"student OFFICE transition must become FREE (400)");
+		assertEquals(400, studentPlan.activities().get(2).purpose(),
+				"student BUSINESS transition must become FREE (400)");
+
+		// Also verify across 10 full fixture runs: no worker ever has purpose 3, and no student has 2 or 500.
+		RunFolder rf = ActivityStreamsTest.prepareRunThroughPersonFacts(tmp, "run_claim5_fixture");
+		HolydayAccessor holyday = new HolydayAccessor(FIXTURE_CENSUS.resolve("pre_holiday_rate.csv").toString());
+		for (long runNum = 1L; runNum <= 10L; runNum++) {
+			RunResult res = ActivityGenerator.generate(
+					rf, ActivityStreamsTest.fixtureProps(rf.dir(), runNum, 4), runNum, holyday);
+			for (List<PersonDayPlan> plans : res.plansByCity().values()) {
+				for (PersonDayPlan p : plans) {
+					if (p.laborToday() == 21) {
+						for (GeneratedActivity a : p.activities()) {
+							assertTrue(a.purpose() != 3, "worker must never get SCHOOL purpose 3");
+						}
+					} else if (p.laborToday() >= 11 && p.laborToday() <= 16) {
+						for (GeneratedActivity a : p.activities()) {
+							assertTrue(a.purpose() != 2 && a.purpose() != 500,
+									"student must never get OFFICE (2) or BUSINESS (500) purpose");
+						}
+					}
+				}
+			}
+		}
+	}
+}

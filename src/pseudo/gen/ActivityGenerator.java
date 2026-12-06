@@ -28,18 +28,16 @@ import pseudo.acs.PersonsTableAccessor.HouseholdRow;
 import pseudo.acs.PersonsTableAccessor.PersonRow;
 import pseudo.acs.SchoolRefAccessor;
 import pseudo.core.Draw;
+import pseudo.core.FailureCounts;
 import pseudo.core.PointFormat;
 import pseudo.core.RunFolder;
 import pseudo.core.Streams;
+import pseudo.gen.AbstractActivityGenerator.V33PersonInput;
 import pseudo.pre.PersonFactsGenerator;
 import pseudo.pre.PersonFactsGenerator.ReferenceData;
-import pseudo.res.Activity;
 import pseudo.res.EGender;
 import pseudo.res.ELabor;
 import pseudo.res.EMarkov;
-import pseudo.res.GLonLat;
-import pseudo.res.HouseHold;
-import pseudo.res.Person;
 import util.PathResolver;
 import utils.ConfigLoader;
 
@@ -112,18 +110,24 @@ public class ActivityGenerator {
 	public static final class RunResult {
 		private final long runNumber;
 		private final Map<String, List<PersonDayPlan>> plansByCity;
+		private final FailureCounts failureCounts;
 
-		RunResult(long runNumber, Map<String, List<PersonDayPlan>> plansByCity) {
+		RunResult(
+				long runNumber,
+				Map<String, List<PersonDayPlan>> plansByCity,
+				FailureCounts failureCounts) {
 			this.runNumber = runNumber;
 			Map<String, List<PersonDayPlan>> copy = new TreeMap<>();
 			for (Map.Entry<String, List<PersonDayPlan>> e : plansByCity.entrySet()) {
 				copy.put(e.getKey(), Collections.unmodifiableList(new ArrayList<>(e.getValue())));
 			}
 			this.plansByCity = Collections.unmodifiableMap(copy);
+			this.failureCounts = Objects.requireNonNull(failureCounts, "failureCounts");
 		}
 
 		public long runNumber() { return runNumber; }
 		public Map<String, List<PersonDayPlan>> plansByCity() { return plansByCity; }
+		public FailureCounts failureCounts() { return failureCounts; }
 	}
 
 	public static int drawLaborToday(PersonRow person, HolydayAccessor holydayAcs, long runNumber) {
@@ -230,6 +234,7 @@ public class ActivityGenerator {
 		}
 
 		Map<String, List<PersonDayPlan>> plansByCity = new TreeMap<>();
+		FailureCounts failureCounts = new FailureCounts();
 
 		for (Map.Entry<Integer, List<Path>> prefEntry : filesByPref.entrySet()) {
 			int prefInt = prefEntry.getKey();
@@ -255,15 +260,15 @@ public class ActivityGenerator {
 
 			for (Path personsFile : prefEntry.getValue()) {
 				String gcode = extractGcode(personsFile);
+				failureCounts.ensureCity(gcode);
+
 				Map<String, HouseholdRow> households = PersonsTableAccessor.readHouseholds(
 						run.householdsFile(gcode));
 				List<PersonRow> persons = PersonsTableAccessor.readPersons(personsFile);
 
-				List<HouseHold> workerHH = new ArrayList<>();
-				List<HouseHold> nolaborHH = new ArrayList<>();
-				List<HouseHold> studentHH = new ArrayList<>();
-				Map<Long, Integer> laborTodayByPerson = new HashMap<>(persons.size());
-				List<Person> allCreatedPersons = new ArrayList<>(persons.size());
+				List<V33PersonInput> workerInputs = new ArrayList<>();
+				List<V33PersonInput> nolaborInputs = new ArrayList<>();
+				List<V33PersonInput> studentInputs = new ArrayList<>();
 
 				for (PersonRow pr : persons) {
 					HouseholdRow hhRow = households.get(pr.householdId);
@@ -271,74 +276,41 @@ public class ActivityGenerator {
 						throw new IllegalArgumentException(
 								"Missing household " + pr.householdId + " for person " + pr.personId);
 					}
-					int laborToday = drawLaborToday(pr, holydayAcs, runNumber);
-					laborTodayByPerson.put(pr.personId, laborToday);
+					if (EGender.getType(pr.gender) == null) {
+						throw new IllegalArgumentException("Invalid gender: " + pr.gender);
+					}
 
+					int laborToday = drawLaborToday(pr, holydayAcs, runNumber);
 					ELabor effectiveLabor = ELabor.getType(laborToday);
 					if (effectiveLabor == null) {
 						throw new IllegalArgumentException("Unsupported labor_today: " + laborToday);
 					}
-					EGender gender = EGender.getType(pr.gender);
-					if (gender == null) {
-						throw new IllegalArgumentException("Invalid gender: " + pr.gender);
-					}
 
-					HouseHold singleHh = new HouseHold(
-							pr.householdId,
-							hhRow.familyType,
-							gcode,
-							new GLonLat(hhRow.homeLon, hhRow.homeLat, gcode));
-					Person personObj = new Person(singleHh, pr.personId, pr.age, gender, effectiveLabor);
-					personObj.setCarOwner(pr.carAccessBool());
-					personObj.setBikeOwner(pr.bicycleBool());
-					allCreatedPersons.add(personObj);
-
+					V33PersonInput input = new V33PersonInput(pr, hhRow, laborToday);
 					if (effectiveLabor == ELabor.WORKER) {
-						workerHH.add(singleHh);
+						workerInputs.add(input);
 					} else if (effectiveLabor == ELabor.NO_LABOR) {
-						nolaborHH.add(singleHh);
+						nolaborInputs.add(input);
 					} else if (isStudentLabor(effectiveLabor)) {
-						studentHH.add(singleHh);
+						studentInputs.add(input);
 					} else {
 						throw new IllegalArgumentException(
 								"Unsimulated labor code in persons table: " + pr.labor);
 					}
 				}
 
-				commuter.assign(workerHH);
-				nonCommuter.assign(nolaborHH);
-				student.assign(studentHH);
-
-				allCreatedPersons.sort(Comparator.comparingLong(Person::getId));
-				List<PersonDayPlan> cityPlans = new ArrayList<>(allCreatedPersons.size());
-				for (Person p : allCreatedPersons) {
-					List<Activity> acts = p.getActivities();
-					List<GeneratedActivity> genActs = new ArrayList<>(acts.size());
-					int seq = 1;
-					for (Activity a : acts) {
-						String kind = (seq == 1 || a.getPurpose().getId() == 1) ? "home" : "building";
-						genActs.add(new GeneratedActivity(
-								seq++,
-								a.getStartTime(),
-								a.getPurpose().getId(),
-								a.getX(),
-								a.getY(),
-								kind,
-								0));
-					}
-					cityPlans.add(new PersonDayPlan(
-							p.getId(),
-							laborTodayByPerson.get(p.getId()),
-							0,
-							genActs));
-				}
+				List<PersonDayPlan> cityPlans = new ArrayList<>(persons.size());
+				cityPlans.addAll(commuter.assignV33(workerInputs, failureCounts));
+				cityPlans.addAll(nonCommuter.assignV33(nolaborInputs, failureCounts));
+				cityPlans.addAll(student.assignV33(studentInputs, failureCounts));
+				cityPlans.sort(Comparator.comparingLong(PersonDayPlan::personId));
 
 				writeInterimActivities(run, runNumber, gcode, cityPlans);
 				plansByCity.put(gcode, cityPlans);
 			}
 		}
 
-		return new RunResult(runNumber, plansByCity);
+		return new RunResult(runNumber, plansByCity, failureCounts);
 	}
 
 	private static void writeInterimActivities(
@@ -356,7 +328,7 @@ public class ActivityGenerator {
 		try {
 			Files.createDirectories(outFile.getParent());
 			try (BufferedWriter bw = Files.newBufferedWriter(outFile, StandardCharsets.UTF_8)) {
-				bw.write("person_id,seq,transition_s,purpose,lon,lat,labor_today\n");
+				bw.write("person_id,seq,transition_s,purpose,lon,lat,place_kind,place_fallback,labor_today,dropped_activities\n");
 				for (PersonDayPlan plan : plans) {
 					for (GeneratedActivity a : plan.activities()) {
 						bw.write(Long.toString(plan.personId()));
@@ -371,7 +343,13 @@ public class ActivityGenerator {
 						bw.write(',');
 						bw.write(PointFormat.lonLat(a.lat()));
 						bw.write(',');
+						bw.write(a.placeKind());
+						bw.write(',');
+						bw.write(Integer.toString(a.placeFallback()));
+						bw.write(',');
 						bw.write(Integer.toString(plan.laborToday()));
+						bw.write(',');
+						bw.write(Integer.toString(plan.droppedActivities()));
 						bw.write('\n');
 					}
 				}

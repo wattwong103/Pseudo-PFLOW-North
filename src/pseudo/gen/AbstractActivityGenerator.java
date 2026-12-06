@@ -13,9 +13,13 @@ import jp.ac.ut.csis.pflow.geom2.ILonLat;
 import jp.ac.ut.csis.pflow.routing4.logic.Dijkstra;
 import pseudo.acs.MNLParamAccessor;
 import pseudo.acs.MkChainAccessor;
+import pseudo.acs.PersonsTableAccessor.HouseholdRow;
+import pseudo.acs.PersonsTableAccessor.PersonRow;
 import pseudo.core.Draw;
+import pseudo.core.FailureCounts;
 import pseudo.core.Stream;
 import pseudo.core.Streams;
+import pseudo.gen.ActivityGenerator.PersonDayPlan;
 import pseudo.res.Activity;
 import pseudo.res.City;
 import pseudo.res.Country;
@@ -46,6 +50,38 @@ public abstract class AbstractActivityGenerator {
 	protected final int timeInterval;
 	protected final int MAX_SEARCH_DISTANDE;
 	protected final long runNumber;
+
+	public static final class V33PersonInput {
+		private final PersonRow person;
+		private final HouseholdRow household;
+		private final int laborToday;
+
+		public V33PersonInput(PersonRow person, HouseholdRow household, int laborToday) {
+			this.person = Objects.requireNonNull(person, "person");
+			this.household = Objects.requireNonNull(household, "household");
+			this.laborToday = laborToday;
+		}
+
+		public PersonRow person() { return person; }
+		public HouseholdRow household() { return household; }
+		public int laborToday() { return laborToday; }
+	}
+
+	public static final class ChosenDestination {
+		private final GLonLat point;
+		private final String placeKind;
+		private final int placeFallback;
+
+		public ChosenDestination(GLonLat point, String placeKind, int placeFallback) {
+			this.point = Objects.requireNonNull(point, "point");
+			this.placeKind = Objects.requireNonNull(placeKind, "placeKind");
+			this.placeFallback = placeFallback;
+		}
+
+		public GLonLat point() { return point; }
+		public String placeKind() { return placeKind; }
+		public int placeFallback() { return placeFallback; }
+	}
 
 	public AbstractActivityGenerator(
 			Country japan,
@@ -91,17 +127,31 @@ public abstract class AbstractActivityGenerator {
 		return (time / interval) * interval;
 	}
 
+	/**
+	 * Creates the next activity without mutating {@code preActivity} in place (register A2);
+	 * consecutive stay durations are finalized once via {@link #finalizeActivityDurations}.
+	 */
 	protected static Activity createActivity(
 			Activity preActivity,
 			GLonLat dest,
 			int startTime,
 			int endTime,
 			EPurpose purpose) {
-		long preDuration = startTime - preActivity.getStartTime();
-		preActivity.setDuration(preDuration);
-
 		int duration = endTime - startTime;
 		return new Activity(dest, startTime, duration, purpose);
+	}
+
+	protected static void finalizeActivityDurations(List<Activity> acts, int endOfDay) {
+		if (acts == null || acts.isEmpty()) {
+			return;
+		}
+		for (int idx = 0; idx + 1 < acts.size(); idx++) {
+			Activity cur = acts.get(idx);
+			Activity next = acts.get(idx + 1);
+			cur.setDuration(next.getStartTime() - cur.getStartTime());
+		}
+		Activity last = acts.get(acts.size() - 1);
+		last.setDuration(endOfDay - last.getStartTime());
 	}
 
 	protected int setMotif(Person person) {
@@ -180,14 +230,38 @@ public abstract class AbstractActivityGenerator {
 		}
 	}
 
+	public static String wantedPlaceKind(ETransition transition) {
+		if (transition == ETransition.HOSPITAL) {
+			return "hospital";
+		} else if (transition == ETransition.SHOPPING) {
+			return "shop";
+		} else if (transition == ETransition.EATING) {
+			return "restaurant";
+		} else {
+			return "building";
+		}
+	}
+
 	protected List<Facility> getFacilities(ETransition transition, GMesh mesh) {
 		return facilitiesFor(transition, mesh);
 	}
 
 	public static GLonLat choiceDestination(
 			City city, ETransition transition, EGender gender, DoubleSupplier rng) {
+		ChosenDestination chosen = chooseDestinationDetailed(city, transition, gender, rng);
+		return chosen != null ? chosen.point() : null;
+	}
+
+	public static ChosenDestination chooseDestinationDetailed(
+			City city, ETransition transition, EGender gender, DoubleSupplier rng) {
 		Objects.requireNonNull(rng, "rng");
+		if (city == null) {
+			return null;
+		}
 		List<GMesh> meshes = city.getMeshes();
+		if (meshes.isEmpty()) {
+			return null;
+		}
 		List<Double> meshCapacities = meshCapacities(transition, meshes, gender);
 
 		Set<Integer> excludedMeshes = new HashSet<>();
@@ -221,7 +295,8 @@ public abstract class AbstractActivityGenerator {
 					}
 					int facilityChoice = Roulette.choice(facilityCapacities, rng.getAsDouble());
 					Facility fac = facilities.get(facilityChoice);
-					return new GLonLat(fac, city.getId());
+					return new ChosenDestination(
+							new GLonLat(fac, city.getId()), wantedPlaceKind(transition), 0);
 				} else {
 					excludedMeshes.add(filteredIndices.get(choice));
 				}
@@ -237,7 +312,8 @@ public abstract class AbstractActivityGenerator {
 				}
 				int facilityChoice = Roulette.choice(facilityCapacities, rng.getAsDouble());
 				Facility fac = allFacilities.get(facilityChoice);
-				return new GLonLat(fac, city.getId());
+				return new ChosenDestination(
+						new GLonLat(fac, city.getId()), "building", 1);
 			}
 		}
 
@@ -247,8 +323,20 @@ public abstract class AbstractActivityGenerator {
 	// Only for commute / same-city
 	public static GLonLat choiceDestination2(
 			GLonLat origin, City city, ETransition transition, EGender gender, DoubleSupplier rng) {
+		ChosenDestination chosen = chooseDestination2Detailed(origin, city, transition, gender, rng);
+		return chosen != null ? chosen.point() : null;
+	}
+
+	public static ChosenDestination chooseDestination2Detailed(
+			GLonLat origin, City city, ETransition transition, EGender gender, DoubleSupplier rng) {
 		Objects.requireNonNull(rng, "rng");
+		if (city == null) {
+			return null;
+		}
 		List<GMesh> meshes = city.getMeshes();
+		if (meshes.isEmpty()) {
+			return null;
+		}
 		List<Double> capacities = meshCapacities(transition, meshes, gender);
 		Set<Integer> excludedMeshes = new HashSet<>();
 
@@ -284,7 +372,8 @@ public abstract class AbstractActivityGenerator {
 					}
 					int facilityChoice = Roulette.choice(facilityCapacities, rng.getAsDouble());
 					Facility fac = facilities.get(facilityChoice);
-					return new GLonLat(fac, city.getId());
+					return new ChosenDestination(
+							new GLonLat(fac, city.getId()), wantedPlaceKind(transition), 0);
 				} else {
 					excludedMeshes.add(filteredIndices.get(choice));
 				}
@@ -300,14 +389,15 @@ public abstract class AbstractActivityGenerator {
 				}
 				int facilityChoice = Roulette.choice(facilityCapacities, rng.getAsDouble());
 				Facility fac = allFacilities.get(facilityChoice);
-				return new GLonLat(fac, city.getId());
+				return new ChosenDestination(
+						new GLonLat(fac, city.getId()), "building", 1);
 			}
 		}
 
 		return null;
 	}
 
-	protected GLonLat choiceFreeDestination(
+	protected ChosenDestination chooseFreeDestinationDetailed(
 			GLonLat origin,
 			ETransition transition,
 			boolean senior,
@@ -360,12 +450,23 @@ public abstract class AbstractActivityGenerator {
 
 		if (dcity != null) {
 			if (!city.getId().equals(dcity.getId())) {
-				return choiceDestination(dcity, transition, gender, rng);
+				return chooseDestinationDetailed(dcity, transition, gender, rng);
 			} else {
-				return choiceDestination2(origin, dcity, transition, gender, rng);
+				return chooseDestination2Detailed(origin, dcity, transition, gender, rng);
 			}
 		}
 		return null;
+	}
+
+	protected GLonLat choiceFreeDestination(
+			GLonLat origin,
+			ETransition transition,
+			boolean senior,
+			EGender gender,
+			ELabor labor,
+			DoubleSupplier rng) {
+		ChosenDestination chosen = chooseFreeDestinationDetailed(origin, transition, senior, gender, labor, rng);
+		return chosen != null ? chosen.point() : null;
 	}
 
 	protected GLonLat choiceFreeDestination(
@@ -382,10 +483,16 @@ public abstract class AbstractActivityGenerator {
 
 		List<City> cities = new ArrayList<>(japan.searchCities(threshold, city));
 		cities.sort(Comparator.comparing(City::getId));
+		if (cities.isEmpty()) {
+			return null;
+		}
 		List<GMesh> meshes = new ArrayList<>();
 
 		for (City ecity : cities) {
 			meshes.addAll(ecity.getMeshes());
+		}
+		if (meshes.isEmpty()) {
+			return null;
 		}
 		List<Double> meshCapacities = getMeshCapacity(transition, meshes, gender);
 
@@ -445,6 +552,68 @@ public abstract class AbstractActivityGenerator {
 
 	protected abstract Callable<Integer> createTask(
 			Map<Integer, Integer> mapMotif, int id, List<HouseHold> households);
+
+	protected PersonDayPlan generateV33PersonDay(
+			V33PersonInput input, Stream s, FailureCounts failureCounts) {
+		throw new UnsupportedOperationException(
+				getClass().getSimpleName() + " does not implement generateV33PersonDay");
+	}
+
+	public List<PersonDayPlan> assignV33(List<V33PersonInput> inputs, FailureCounts failureCounts) {
+		Objects.requireNonNull(inputs, "inputs");
+		Objects.requireNonNull(failureCounts, "failureCounts");
+		if (inputs.isEmpty()) {
+			return Collections.emptyList();
+		}
+
+		int numThreads = resolveNumThreads();
+		int listSize = inputs.size();
+		int taskNum = numThreads * 10;
+		int stepSize = listSize / taskNum + (listSize % taskNum != 0 ? 1 : 0);
+
+		List<Callable<List<PersonDayPlan>>> tasks = new ArrayList<>();
+		for (int i = 0; i < listSize; i += stepSize) {
+			int end = Math.min(listSize, i + stepSize);
+			List<V33PersonInput> slice = inputs.subList(i, end);
+			tasks.add(() -> {
+				List<PersonDayPlan> out = new ArrayList<>(slice.size());
+				for (V33PersonInput in : slice) {
+					Stream s = activityStream(in.person().personId);
+					out.add(generateV33PersonDay(in, s, failureCounts));
+				}
+				return out;
+			});
+		}
+
+		ExecutorService es = Executors.newFixedThreadPool(numThreads);
+		List<Future<List<PersonDayPlan>>> futures;
+		try {
+			futures = es.invokeAll(tasks);
+		} catch (InterruptedException ex) {
+			Thread.currentThread().interrupt();
+			throw new RuntimeException("Activity generation tasks interrupted", ex);
+		} finally {
+			es.shutdown();
+		}
+
+		List<PersonDayPlan> combined = new ArrayList<>(listSize);
+		for (Future<List<PersonDayPlan>> f : futures) {
+			try {
+				combined.addAll(f.get());
+			} catch (ExecutionException ex) {
+				Throwable cause = ex.getCause();
+				if (cause instanceof RuntimeException) {
+					throw (RuntimeException) cause;
+				}
+				throw new RuntimeException("Activity generation task failed", cause);
+			} catch (InterruptedException ex) {
+				Thread.currentThread().interrupt();
+				throw new RuntimeException("Activity generation task interrupted", ex);
+			}
+		}
+		combined.sort(Comparator.comparingLong(PersonDayPlan::personId));
+		return combined;
+	}
 
 	protected int resolveNumThreads() {
 		int availableCores = Runtime.getRuntime().availableProcessors();

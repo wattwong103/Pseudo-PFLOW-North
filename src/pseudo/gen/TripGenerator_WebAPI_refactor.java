@@ -102,9 +102,19 @@ public class TripGenerator_WebAPI_refactor {
 	private final AtomicInteger toursDecidedCount = new AtomicInteger();
 	private final AtomicInteger tourFallbackCount = new AtomicInteger();
 	private final AtomicInteger modeChangedCount = new AtomicInteger();
+	private final AtomicInteger toursCheckedCount = new AtomicInteger();
+	private final AtomicInteger toursStrandedCount = new AtomicInteger();
 
 	int tourFallbacks() {
 		return tourFallbackCount.get();
+	}
+
+	int toursCheckedForVehicles() {
+		return toursCheckedCount.get();
+	}
+
+	int toursWithStrandedVehicle() {
+		return toursStrandedCount.get();
 	}
 
 	// Mixed-route diagnostic counters (shared across TripTask threads)
@@ -541,6 +551,80 @@ public class TripGenerator_WebAPI_refactor {
 			return bike == from[k] ? car * places + to[k] : -1;
 		}
 		return s;
+	}
+
+	/**
+	 * True when every CAR (BICYCLE) leg starts where the car (bike) is and, on a closed tour,
+	 * both end at from[0]. Tour mode guarantees it unless a tour fell back; trip mode does not
+	 * track vehicles, so this measures how often it strands one.
+	 */
+	static boolean vehiclesConsistent(ETransport[] modes, int[] from, int[] to, boolean closed) {
+		if (modes.length == 0) {
+			return true;
+		}
+		int car = from[0], bike = from[0];
+		for (int k = 0; k < modes.length; k++) {
+			if (modes[k] == ETransport.CAR) {
+				if (car != from[k]) {
+					return false;
+				}
+				car = to[k];
+			} else if (modes[k] == ETransport.BICYCLE) {
+				if (bike != from[k]) {
+					return false;
+				}
+				bike = to[k];
+			}
+		}
+		return !closed || (car == from[0] && bike == from[0]);
+	}
+
+	/**
+	 * A tour's moving legs as place ids. Ids are exact coordinates; a leg that does not move
+	 * keeps the place it starts from. A tour is closed when it starts at HOME and ends on a
+	 * return HOME, and then the arrival home is the tour's origin (place 0) even if its
+	 * coordinates differ in the last bit. A day that starts away from home (the activity
+	 * generators never make one) leaves its first tour open: the vehicles start where the
+	 * person is, with no end constraint.
+	 */
+	static final class TourPlaces {
+		final List<Leg> moving = new ArrayList<>();
+		final int[] from;
+		final int[] to;
+		final boolean closed;
+
+		TourPlaces(List<Leg> tour) {
+			for (Leg leg : tour) {
+				if (leg.moving()) {
+					moving.add(leg);
+				}
+			}
+			from = new int[moving.size()];
+			to = new int[moving.size()];
+			Leg last = tour.get(tour.size() - 1);
+			closed = tour.get(0).pre.getPurpose() == EPurpose.HOME && last.next.getPurpose() == EPurpose.HOME;
+			Map<String, Integer> ids = new HashMap<>();
+			int here = placeId(ids, tour.get(0).pre.getLocation());
+			int k = 0;
+			for (Leg leg : tour) {
+				if (!leg.moving()) {
+					continue;
+				}
+				from[k] = here;
+				here = (closed && leg == last) ? 0 : placeId(ids, leg.next.getLocation());
+				to[k++] = here;
+			}
+		}
+
+		private static int placeId(Map<String, Integer> ids, GLonLat ll) {
+			String key = Double.toString(ll.getLon()) + "," + Double.toString(ll.getLat());
+			Integer id = ids.get(key);
+			if (id == null) {
+				id = ids.size();
+				ids.put(key, id);
+			}
+			return id;
+		}
 	}
 
 	/** One leg of a person's day: the cost of every mode first, the decided mode afterwards. */
@@ -1214,6 +1298,7 @@ public class TripGenerator_WebAPI_refactor {
 						} else {
 							decideByTrip(t);
 						}
+						checkVehicles(t);
 					}
 					// (3) trips and trajectory with the decided modes
 					for (List<Leg> t : tours) {
@@ -1281,40 +1366,16 @@ public class TripGenerator_WebAPI_refactor {
 		 * tour returns home (solveTour). When no sequence is feasible, leg by leg, counted.
 		 */
 		private void decideTour(List<Leg> tour) {
-			List<Leg> moving = new ArrayList<>();
-			for (Leg leg : tour) {
-				if (leg.moving()) {
-					moving.add(leg);
-				}
-			}
+			TourPlaces tp = new TourPlaces(tour);
+			List<Leg> moving = tp.moving;
 			if (moving.isEmpty()) {
 				return;
-			}
-			// Place ids by exact coordinates; a leg that does not move keeps the place it starts from.
-			Map<String, Integer> placeIds = new HashMap<>();
-			int[] from = new int[moving.size()];
-			int[] to = new int[moving.size()];
-			// A tour is closed when it starts at HOME and ends on a return HOME: the arrival home is
-			// the tour's origin (place 0) even if its coordinates differ in the last bit. A day that
-			// starts away from home (the activity generators never make one) leaves its first tour
-			// open: the vehicles start where the person is, with no end constraint.
-			Leg last = tour.get(tour.size() - 1);
-			boolean closed = tour.get(0).pre.getPurpose() == EPurpose.HOME && last.next.getPurpose() == EPurpose.HOME;
-			int here = placeId(placeIds, tour.get(0).pre.getLocation());
-			int k = 0;
-			for (Leg leg : tour) {
-				if (!leg.moving()) {
-					continue;
-				}
-				from[k] = here;
-				here = (closed && leg == last) ? 0 : placeId(placeIds, leg.next.getLocation());
-				to[k++] = here;
 			}
 			List<Map<ETransport, Double>> costs = new ArrayList<>();
 			for (Leg leg : moving) {
 				costs.add(leg.withSurcharge());
 			}
-			ETransport[] modes = solveTour(costs, from, to, closed);
+			ETransport[] modes = solveTour(costs, tp.from, tp.to, tp.closed);
 			toursDecidedCount.incrementAndGet();
 			if (modes == null) {
 				tourFallbackCount.incrementAndGet();
@@ -1330,14 +1391,20 @@ public class TripGenerator_WebAPI_refactor {
 			}
 		}
 
-		private int placeId(Map<String, Integer> ids, GLonLat ll) {
-			String key = Double.toString(ll.getLon()) + "," + Double.toString(ll.getLat());
-			Integer id = ids.get(key);
-			if (id == null) {
-				id = ids.size();
-				ids.put(key, id);
+		/** Diagnostics for the sample-run report: does the decided day strand a vehicle? */
+		private void checkVehicles(List<Leg> tour) {
+			TourPlaces tp = new TourPlaces(tour);
+			if (tp.moving.isEmpty()) {
+				return;
 			}
-			return id;
+			ETransport[] modes = new ETransport[tp.moving.size()];
+			for (int i = 0; i < modes.length; i++) {
+				modes[i] = tp.moving.get(i).mode;
+			}
+			toursCheckedCount.incrementAndGet();
+			if (!vehiclesConsistent(modes, tp.from, tp.to, tp.closed)) {
+				toursStrandedCount.incrementAndGet();
+			}
 		}
 
 		/** Step (3): trips and trajectory for one leg with its decided mode (af998a4's loop body). */
@@ -2169,6 +2236,8 @@ public class TripGenerator_WebAPI_refactor {
 		System.out.println("  Tours decided jointly: " + worker.toursDecidedCount.get()
 			+ ", of which no feasible sequence (decided leg by leg): " + worker.tourFallbackCount.get());
 		System.out.println("  Legs whose mode differs from their cheapest alone: " + worker.modeChangedCount.get());
+		System.out.println("  Tours with a vehicle used from where it is not, or not back home: "
+			+ worker.toursStrandedCount.get() + " of " + worker.toursCheckedCount.get());
 		System.out.println("---");
 	}
 }

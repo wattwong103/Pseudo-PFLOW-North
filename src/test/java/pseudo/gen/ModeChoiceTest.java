@@ -428,6 +428,38 @@ public class ModeChoiceTest {
 		assertEquals(Arrays.asList(WALK, WALK), modes(p));
 	}
 
+	@Test
+	public void vehicleUseIsCheckedAgainstWhereTheVehicleIs() {
+		int[] from = {0, 1}, to = {1, 0};
+		assertTrue(TripGenerator_WebAPI_refactor.vehiclesConsistent(new ETransport[] {CAR, CAR}, from, to, true));
+		assertTrue(TripGenerator_WebAPI_refactor.vehiclesConsistent(new ETransport[] {WALK, MIX}, from, to, true));
+		assertTrue(!TripGenerator_WebAPI_refactor.vehiclesConsistent(new ETransport[] {CAR, WALK}, from, to, true),
+				"car left at the office");
+		assertTrue(TripGenerator_WebAPI_refactor.vehiclesConsistent(new ETransport[] {CAR, WALK}, from, new int[] {1, 2}, false),
+				"an open tour may end anywhere");
+		assertTrue(!TripGenerator_WebAPI_refactor.vehiclesConsistent(new ETransport[] {WALK, BIKE}, from, to, true),
+				"the bike used from a place it is not");
+		assertTrue(TripGenerator_WebAPI_refactor.vehiclesConsistent(
+				new ETransport[] {ETransport.NOT_DEFINED, WALK}, from, to, true), "a leg with no mode moves no vehicle");
+	}
+
+	@Test
+	public void strandedVehicleToursAreCountedInTripAndTourMode() throws Exception {
+		// The pinned trip-mode day: car out, walk home, so the car is left at the office.
+		int[] calls = {0};
+		TripGenerator_WebAPI_refactor trip = generator(roadLine(600), Arrays.asList(0.0, 1.0), calls);
+		process(trip, commuter(27L, "13101"));
+		assertEquals(1, trip.toursCheckedForVehicles());
+		assertEquals(1, trip.toursWithStrandedVehicle());
+
+		set("tour.enabled", "true");
+		calls[0] = 0;
+		TripGenerator_WebAPI_refactor tour = generator(roadLine(600), Arrays.asList(0.0, 1.0), calls);
+		process(tour, commuter(28L, "13101"));
+		assertEquals(1, tour.toursCheckedForVehicles());
+		assertEquals(0, tour.toursWithStrandedVehicle());
+	}
+
 	// ---------------------------------------------------------------- C1: car extra cost
 
 	@Test

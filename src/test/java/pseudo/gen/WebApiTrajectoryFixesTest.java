@@ -438,6 +438,30 @@ public class WebApiTrajectoryFixesTest {
 		assertEquals(GOLDEN_CAR_DRAWS, dump(person));
 	}
 
+	@Test
+	public void votScalingWithEveryFactorAtOneGivesTheSameOutputAsAllOff() throws Exception {
+		// vot.scaling on with no factor set, an empty target list with surcharges set, and the
+		// cost log on: every cost equals today's, so the full dump equals the all-off golden.
+		TripGenerator_WebAPI_refactor.prop.setProperty("vot.scaling", "true");
+		TripGenerator_WebAPI_refactor.prop.setProperty("car.extraCost.parking", "1000");
+		TripGenerator_WebAPI_refactor.prop.setProperty("car.extraCost.delayPerTrip", "1000");
+		TripGenerator_WebAPI_refactor.prop.setProperty("debug.costLog", "true");
+		int[] calls = {0};
+		TripGenerator_WebAPI_refactor gen = scriptedGenerator(roadLine(600), java.util.Arrays.asList(0.0, 1.0), calls);
+		Person person = new Person(null, 9L, 40, EGender.MALE, ELabor.WORKER);
+		GLonLat home = new GLonLat(LON_A, LAT_ROAD, "13101");
+		GLonLat office = new GLonLat(LON_B, LAT_ROAD, "13101");
+		person.getActivities().add(new Activity(home, 0L, 8L * 3600L, EPurpose.HOME));
+		person.getActivities().add(new Activity(office, 8L * 3600L, 12L * 3600L, EPurpose.OFFICE));
+		person.getActivities().add(new Activity(office, 12L * 3600L, 13L * 3600L, EPurpose.EATING));
+		person.getActivities().add(new Activity(home, 18L * 3600L, 24L * 3600L, EPurpose.HOME));
+
+		gen.new TripTask(0, Collections.singletonList(person)).process(person);
+
+		assertEquals(2, calls[0]);
+		assertEquals(GOLDEN_CAR_DRAWS, dump(person));
+	}
+
 	// Trip mode leaves the car at the office and walks home: the stranded car tour mode prevents.
 	private static final String GOLDEN_CAR_DRAWS = ""
 			+ "T 1.0 CAR CAR OFFICE dep=28692 arr=28800 139.7,35.68 -> 139.706,35.68\n"

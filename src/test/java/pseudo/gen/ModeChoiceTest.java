@@ -18,9 +18,13 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Random;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -43,9 +47,9 @@ import pseudo.res.Trip;
  * value-of-time scaling (C2). Every switch is off by default; the all-off output is pinned in
  * WebApiTrajectoryFixesTest (validCoordinates..., carAvailabilityIsDrawnPerLeg...).
  *
- * The tour solver and the cost formulas are tested as pure functions, because the offline
- * generator has no WebAPI session and so can never offer MIX (transit). The rest runs offline
- * through TripTask.process on a three-node road line.
+ * The tour solver and the cost formulas are tested as pure functions. The offline generator has
+ * no WebAPI session, so MIX (transit) is reached only by seeding the route cache. The rest runs
+ * offline through TripTask.process on a three-node road line.
  */
 public class ModeChoiceTest {
 
@@ -706,5 +710,143 @@ public class ModeChoiceTest {
 		}
 		TripGenerator_WebAPI_refactor.prop = p;
 		generator(new Network(), Collections.emptyList(), new int[1]); // every key is valid
+	}
+
+	// ---------------------------------------------------------------- agy review of PR #31
+
+	private static JsonNode transitCandidate(int fare, double minutes) throws IOException {
+		return new ObjectMapper().readTree(String.format(Locale.ROOT,
+				"{\"num_station\":2,\"fare\":%d,\"total_time\":%s,\"features\":[]}", fare, minutes));
+	}
+
+	@Test
+	public void theTransitCandidateIsPickedAtTheLegsValueOfTime() throws Exception {
+		// Fast and dear (500 yen, 20 min) against slow and cheap (200 yen, 50 min): the fast one
+		// wins above 600 yen/h. BUSINESS (2000 yen/h) must pick it, SCHOOL (500 yen/h) the slow one,
+		// and the MIX cost must be the picked candidate's at the leg's own VOT.
+		set("vot.scaling", "true", "fare.per.hour", "1000",
+				"vot.purpose.BUSINESS", "2.0", "vot.purpose.SCHOOL", "0.5", "min.transit.distance", "1000");
+		TripGenerator_WebAPI_refactor gen = generator(new Network(), Collections.emptyList(), new int[1]);
+		Person p = commuter(50L, "13101");
+		TripGenerator_WebAPI_refactor.TripTask task = gen.new TripTask(0, Collections.singletonList(p));
+		Map<String, String> params = new LinkedHashMap<>();
+		params.put("StartLongitude", "139.700");
+		params.put("StartLatitude", "35.680");
+		params.put("GoalLongitude", "139.760");
+		params.put("GoalLatitude", "35.680");
+		params.put("AppTime", "0800");
+		params.put("TransportCode", "3");
+		gen.routeCache.put(task.buildCacheKey(params),
+				Arrays.asList(transitCandidate(500, 20), transitCandidate(200, 50)));
+
+		double high = gen.vot(ELabor.WORKER, EPurpose.BUSINESS);
+		double low = gen.vot(ELabor.WORKER, EPurpose.SCHOOL);
+		assertEquals(2000.0, high, 1e-9);
+		assertEquals(500.0, low, 1e-9);
+
+		JsonNode[] picked = new JsonNode[1];
+		Map<ETransport, Double> c = task.evaluateOptions(p, Boolean.FALSE, high, 5000, null, params, picked);
+		assertEquals(500, picked[0].get("fare").asInt(), "high VOT takes the fast candidate");
+		assertEquals(500 + 20 / 60.0 * 2000, c.get(MIX), 1e-6);
+
+		picked[0] = null;
+		c = task.evaluateOptions(p, Boolean.FALSE, low, 5000, null, params, picked);
+		assertEquals(200, picked[0].get("fare").asInt(), "low VOT takes the slow, cheap candidate");
+		assertEquals(200 + 50 / 60.0 * 500, c.get(MIX), 1e-6);
+	}
+
+	@Test
+	public void aBadParkingOrDelayChargeFailsFastNamingTheKey() throws Exception {
+		for (String key : Arrays.asList("car.extraCost.parking", "car.extraCost.delayPerTrip")) {
+			for (String bad : Arrays.asList("-1", "NaN", "Infinity", "-Infinity", "abc")) {
+				TripGenerator_WebAPI_refactor.prop = new Properties();
+				set(key, bad);
+				IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+						() -> generator(new Network(), Collections.emptyList(), new int[1]), key + "=" + bad);
+				assertTrue(e.getMessage() != null && e.getMessage().contains(key), key + "=" + bad + ": " + e.getMessage());
+			}
+			TripGenerator_WebAPI_refactor.prop = new Properties();
+			set(key, "0");
+			generator(new Network(), Collections.emptyList(), new int[1]);
+		}
+	}
+
+	/** home(A) -> office(B) -> home(A) -> shopping(B) -> home(A): two tours, no car owned. */
+	private static Person twoTourDay(long id, String gcode) {
+		Person p = new Person(null, id, 40, EGender.MALE, ELabor.WORKER);
+		p.getActivities().add(new Activity(at(LON_A, gcode), 0L, 8L * 3600L, EPurpose.HOME));
+		p.getActivities().add(new Activity(at(LON_B, gcode), 8L * 3600L, 4L * 3600L, EPurpose.OFFICE));
+		p.getActivities().add(new Activity(at(LON_A, gcode), 12L * 3600L, 2L * 3600L, EPurpose.HOME));
+		p.getActivities().add(new Activity(at(LON_B, gcode), 14L * 3600L, 2L * 3600L, EPurpose.SHOPPING));
+		p.getActivities().add(new Activity(at(LON_A, gcode), 16L * 3600L, 8L * 3600L, EPurpose.HOME));
+		return p;
+	}
+
+	@Test
+	public void aTwoTourDayIsCostedPerTourWithParkingDelayAndItsOwnVot() throws Exception {
+		// 1.2 km of road: car fare 212 yen + about 107 s; walking 870 s x fatigue 1.5.
+		// Office tour at 1500 yen/h: car 2 x 257 + parking 300 + delay 2 x 10 = 834, walk 2 x 543.
+		// Shopping tour at 500 yen/h: car 2 x 227 + 320 = 774, walk 2 x 181. One car draw a day.
+		set("tour.enabled", "true", "debug.costLog", "true", "vot.scaling", "true", "fare.per.hour", "1000",
+				"vot.purpose.OFFICE", "1.5", "vot.purpose.SHOPPING", "0.5",
+				"car.extraCost.targetPrefs", "13", "car.extraCost.parking", "300", "car.extraCost.delayPerTrip", "10");
+		int[] calls = {0};
+		TripGenerator_WebAPI_refactor gen = generator(roadLine(600), Arrays.asList(0.0), calls);
+		Person p = twoTourDay(51L, "13101");
+
+		process(gen, p);
+
+		assertEquals(Arrays.asList(CAR, CAR, WALK, WALK), modes(p));
+		assertEquals(1, calls[0], "car availability is drawn once for the day");
+		assertEquals(0, gen.tourFallbacks());
+		Path log = tmp.resolve("costlog_two_tours.csv");
+		gen.flushCostLog(log.toString(), false);
+		List<String> lines = Files.readAllLines(log, StandardCharsets.UTF_8);
+		assertEquals(5, lines.size(), String.join("\n", lines));
+		List<String> header = Arrays.asList(lines.get(0).split(","));
+		int purpose = header.indexOf("cost_purpose"), vot = header.indexOf("vot"),
+				extra = header.indexOf("car_extra"), fin = header.indexOf("mode_final");
+		String[][] expected = {
+				{String.valueOf(EPurpose.OFFICE.getId()), "1500.0", "310.0", "CAR"},
+				{String.valueOf(EPurpose.OFFICE.getId()), "1500.0", "10.0", "CAR"},
+				{String.valueOf(EPurpose.SHOPPING.getId()), "500.0", "310.0", "WALK"},
+				{String.valueOf(EPurpose.SHOPPING.getId()), "500.0", "10.0", "WALK"}};
+		for (int i = 0; i < expected.length; i++) {
+			String[] row = lines.get(i + 1).split(",", -1);
+			assertArrayEquals(expected[i], new String[] {row[purpose], row[vot], row[extra], row[fin]}, lines.get(i + 1));
+		}
+	}
+
+	@Test
+	public void theCostLogAppendedAcrossBatchesHasOneHeader() throws Exception {
+		set("debug.costLog", "true", "vot.scaling", "true", "vot.purpose.OFFICE", "1.5",
+				"car.extraCost.targetPrefs", "13", "car.extraCost.parking", "300");
+		int[] calls = {0};
+		TripGenerator_WebAPI_refactor gen = generator(roadLine(600), Arrays.asList(0.0, 0.0, 0.0, 0.0), calls);
+		Path log = tmp.resolve("costlog/0/costlog_13101.csv");
+
+		process(gen, commuter(60L, "13101"));
+		gen.flushCostLog(log.toString(), false);
+		process(gen, commuter(61L, "13101"));
+		gen.flushCostLog(log.toString(), true);
+
+		List<String> lines = Files.readAllLines(log, StandardCharsets.UTF_8);
+		assertEquals(5, lines.size(), String.join("\n", lines));
+		assertEquals("person_id,trip_id,orig_gcode,dest_gcode,purpose,cost_purpose,distance_m,car_avail,vot,"
+				+ "cost_car,car_extra,cost_walk,cost_bicycle,cost_mix,mode_baseline,mode_final,decision", lines.get(0));
+		for (int i = 1; i < lines.size(); i++) {
+			assertTrue(!lines.get(i).startsWith("person_id"), "header repeated at line " + i);
+		}
+		assertTrue(lines.get(1).startsWith("60,") && lines.get(2).startsWith("60,"), lines.get(1));
+		assertTrue(lines.get(3).startsWith("61,") && lines.get(4).startsWith("61,"), lines.get(3));
+		List<String> header = Arrays.asList(lines.get(0).split(","));
+		String[] out = lines.get(3).split(",", -1), back = lines.get(4).split(",", -1);
+		assertEquals(String.valueOf(EPurpose.OFFICE.getId()), out[header.indexOf("cost_purpose")]);
+		assertEquals("1500.0", out[header.indexOf("vot")]);
+		assertEquals("300.0", out[header.indexOf("car_extra")], "parking on the office arrival");
+		assertEquals("0.0", back[header.indexOf("car_extra")], "no parking at home");
+		assertEquals(String.valueOf(EPurpose.OFFICE.getId()), back[header.indexOf("cost_purpose")],
+				"the way home is costed at the tour's main purpose");
+		assertEquals("1500.0", back[header.indexOf("vot")]);
 	}
 }

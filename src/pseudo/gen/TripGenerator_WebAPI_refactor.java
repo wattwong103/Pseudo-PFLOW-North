@@ -150,8 +150,9 @@ public class TripGenerator_WebAPI_refactor {
 	private final AtomicInteger precheckPassCount = new AtomicInteger();
 
 	// Feature B: GetMixedRoute response cache
-	// Configurable via routeCache.maxEntries (default 10000, 0 = disabled)
-	private final ConcurrentHashMap<String, List<JsonNode>> routeCache = new ConcurrentHashMap<>();
+	// Configurable via routeCache.maxEntries (default 10000, 0 = disabled). Package-private so
+	// ModeChoiceTest can seed it and reach the MIX path offline.
+	final ConcurrentHashMap<String, List<JsonNode>> routeCache = new ConcurrentHashMap<>();
 	private final int routeCacheMaxEntries;
 	private final AtomicInteger cacheHitCount = new AtomicInteger();
 	private final AtomicInteger cacheMissCount = new AtomicInteger();
@@ -213,8 +214,8 @@ public class TripGenerator_WebAPI_refactor {
 				}
 			}
 		}
-		this.extraParking = Double.parseDouble(prop.getProperty("car.extraCost.parking", "0"));
-		this.extraDelayPerTrip = Double.parseDouble(prop.getProperty("car.extraCost.delayPerTrip", "0"));
+		this.extraParking = nonNegative("car.extraCost.parking", prop.getProperty("car.extraCost.parking", "0"));
+		this.extraDelayPerTrip = nonNegative("car.extraCost.delayPerTrip", prop.getProperty("car.extraCost.delayPerTrip", "0"));
 		this.costLogEnabled = Boolean.parseBoolean(prop.getProperty("debug.costLog", "false"));
 		this.votScaling = Boolean.parseBoolean(prop.getProperty("vot.scaling", "false"));
 		readVotFactors(prop, votLabor, votPurpose);
@@ -701,6 +702,20 @@ public class TripGenerator_WebAPI_refactor {
 		return v;
 	}
 
+	/** A finite charge of 0 or more yen; anything else names the key and stops the run. */
+	private static double nonNegative(String key, String value) {
+		double v;
+		try {
+			v = Double.parseDouble(value.trim());
+		} catch (NumberFormatException e) {
+			throw new IllegalArgumentException(key + " must be a number of yen (0 or more), got: " + value, e);
+		}
+		if (!(v >= 0) || Double.isInfinite(v)) {
+			throw new IllegalArgumentException(key + " must be a number of yen (0 or more), got: " + value);
+		}
+		return v;
+	}
+
 	private static String fmtCost(Double v) {
 		return v == null ? "" : String.format(Locale.ROOT, "%.1f", v);
 	}
@@ -809,7 +824,7 @@ public class TripGenerator_WebAPI_refactor {
 		 *                     otherwise the availability already drawn for the person's day
 		 * @param vot          yen per hour for the time terms (fare.per.hour unless vot.scaling)
 		 */
-		private Map<ETransport, Double> evaluateOptions(Person person, Boolean carAvailable, double vot, double distance, Route route, Map<String, String> mixedparams, JsonNode[] mixedResultsHolder){
+		Map<ETransport, Double> evaluateOptions(Person person, Boolean carAvailable, double vot, double distance, Route route, Map<String, String> mixedparams, JsonNode[] mixedResultsHolder){
 			Map<ETransport, Double> choices = new LinkedHashMap<>();
 
 			if(route!=null){
@@ -890,7 +905,8 @@ public class TripGenerator_WebAPI_refactor {
 						}
 					}
 
-					mixedResultsHolder[0] = selectBestTransitCandidate(candidates);
+					// Selection runs after the cache, so cached candidates are re-scored at this leg's VOT.
+					mixedResultsHolder[0] = selectBestTransitCandidate(candidates, vot);
 					if (mixedResultsHolder[0] == null) {
 						mixedNoStationCount.incrementAndGet();
 					} else {
@@ -908,7 +924,8 @@ public class TripGenerator_WebAPI_refactor {
 			return choices;
 		}
 
-		private JsonNode selectBestTransitCandidate(List<JsonNode> candidates) {
+		/** @param vot yen per hour for generalized_cost: the leg's VOT, the same one that prices MIX. */
+		private JsonNode selectBestTransitCandidate(List<JsonNode> candidates, double vot) {
 			JsonNode best = null;
 			double bestScore = Double.MAX_VALUE;
 
@@ -943,7 +960,7 @@ public class TripGenerator_WebAPI_refactor {
 						score = transfers + time * 0.001; // tiebreak by time
 						break;
 					default: // generalized_cost
-						score = fare + time / 60.0 * FARE_PER_HOUR + transfers * transferPenalty;
+						score = fare + time / 60.0 * vot + transfers * transferPenalty;
 						break;
 				}
 
@@ -1577,7 +1594,7 @@ public class TripGenerator_WebAPI_refactor {
 		 * (0.005 degree grid), time to 30-minute intervals. The 500m bucket is within
 		 * MaxRadius (1000m), so the API finds largely the same set of nearby stops.
 		 */
-		private String buildCacheKey(Map<String, String> params) {
+		String buildCacheKey(Map<String, String> params) {
 			double oLon = Double.parseDouble(params.get("StartLongitude"));
 			double oLat = Double.parseDouble(params.get("StartLatitude"));
 			double dLon = Double.parseDouble(params.get("GoalLongitude"));

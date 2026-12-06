@@ -85,7 +85,7 @@ The current production pipeline uses the CSIS WebAPI for transit and road routin
 | 3 | `pseudo.gen.TripGenerator_WebAPI_refactor` | Activity → Trip + Trajectory CSV (WebAPI routing) |
 | 4 | `pseudo.gen.FileJoinner` | Trajectory CSV → ZIP per city |
 | 5 | `pseudo.aggr.MeshVolumeCalculator` | Trajectory → 500m mesh population per 10 min |
-| 6 | `pseudo.aggr.LinkVolumeCalculator` | Trajectory → Link volume per hour |
+| 6 | `pseudo.aggr.LinkVolumeCalculator` | Trajectory → people by bicycle, car or bus per road link and hour (walking and rail left out; not a vehicle count) |
 
 Step 3 creates a WebAPI session per prefecture, routes each trip through the CSIS road/transit network, and produces both trip and trajectory data in a single pass. Features include:
 - Automatic session refresh (configurable interval, default 15 min)

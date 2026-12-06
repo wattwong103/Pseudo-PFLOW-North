@@ -48,6 +48,7 @@ import java.io.*;
 import java.util.*;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
@@ -81,6 +82,30 @@ public class TripGenerator_WebAPI_refactor {
 	private final String transportCode;
 	private final String transitSelection;
 	private final double transferPenalty;
+
+	// Mode-choice upgrade (PPFLOW-1206). Every switch is off by default, which keeps today's
+	// trip-by-trip choice and its output byte for byte. The evaluate / decide / build split and
+	// the tour, extra-car-cost and cost-log options follow posedora/Pseudo-PFLOW@3f95589; the
+	// tour decision (vehicle tracking) and the VOT scaling are new.
+	private final boolean tourEnabled;          // tour.enabled
+	private final boolean carAvailPerPerson;    // car.availability.perPerson (trip mode)
+	private final Set<String> extraCostPrefs;   // car.extraCost.targetPrefs, two-digit codes
+	private final double extraParking;          // car.extraCost.parking, yen per non-home arrival
+	private final double extraDelayPerTrip;     // car.extraCost.delayPerTrip, yen per target leg
+	private final boolean costLogEnabled;       // debug.costLog
+	private final boolean votScaling;           // vot.scaling
+	private final Map<ELabor, Double> votLabor = new EnumMap<>(ELabor.class);
+	private final Map<EPurpose, Double> votPurpose = new EnumMap<>(EPurpose.class);
+	private final double walkElderlyFactor;     // walk.elderlyFactor
+	private final int walkElderlyAge;           // walk.elderlyAge
+	private final ConcurrentLinkedQueue<String> costLogRows = new ConcurrentLinkedQueue<>();
+	private final AtomicInteger toursDecidedCount = new AtomicInteger();
+	private final AtomicInteger tourFallbackCount = new AtomicInteger();
+	private final AtomicInteger modeChangedCount = new AtomicInteger();
+
+	int tourFallbacks() {
+		return tourFallbackCount.get();
+	}
 
 	// Mixed-route diagnostic counters (shared across TripTask threads)
 	private final AtomicInteger mixedQueryCount = new AtomicInteger();
@@ -165,6 +190,21 @@ public class TripGenerator_WebAPI_refactor {
 			throw new IllegalArgumentException("api.transit.selection must be one of: generalized_cost, min_time, min_fare, min_transfers; got: " + transitSelection);
 		}
 		this.transferPenalty = Double.parseDouble(prop.getProperty("api.transit.transferPenalty", "0"));
+		this.tourEnabled = Boolean.parseBoolean(prop.getProperty("tour.enabled", "false"));
+		this.carAvailPerPerson = Boolean.parseBoolean(prop.getProperty("car.availability.perPerson", "false"));
+		this.extraCostPrefs = new HashSet<>();
+		for (String p : prop.getProperty("car.extraCost.targetPrefs", "").split(",")) {
+			if (!p.trim().isEmpty()) {
+				this.extraCostPrefs.add(String.format("%02d", Integer.parseInt(p.trim())));
+			}
+		}
+		this.extraParking = Double.parseDouble(prop.getProperty("car.extraCost.parking", "0"));
+		this.extraDelayPerTrip = Double.parseDouble(prop.getProperty("car.extraCost.delayPerTrip", "0"));
+		this.costLogEnabled = Boolean.parseBoolean(prop.getProperty("debug.costLog", "false"));
+		this.votScaling = Boolean.parseBoolean(prop.getProperty("vot.scaling", "false"));
+		readVotFactors(prop, votLabor, votPurpose);
+		this.walkElderlyFactor = positive("walk.elderlyFactor", prop.getProperty("walk.elderlyFactor", "1.0"));
+		this.walkElderlyAge = Integer.parseInt(prop.getProperty("walk.elderlyAge", "65").trim());
 		this.transitStops = transitStops;
 		this.precheckRadius = Double.parseDouble(maxRadius);
 		this.routeCacheMaxEntries = Integer.parseInt(
@@ -332,6 +372,259 @@ public class TripGenerator_WebAPI_refactor {
 	protected double getRandom() {
 		return ThreadLocalRandom.current().nextDouble();
 	}
+
+	// ------------------------------------------------------------ mode-choice upgrade: costs
+
+	/**
+	 * Value of time (yen per hour) for one person and purpose. With vot.scaling off it is
+	 * fare.per.hour, as before; with it on, fare.per.hour x vot.labor.&lt;ELabor&gt; x
+	 * vot.purpose.&lt;EPurpose&gt;, each factor 1.0 unless set (Pang's TripGenerator_WebAPI_GTFS
+	 * calculateVOT, made config-driven and without its rounding to 0.1 yen).
+	 */
+	double vot(ELabor labor, EPurpose purpose) {
+		if (!votScaling) {
+			return FARE_PER_HOUR;
+		}
+		return FARE_PER_HOUR * votLabor.getOrDefault(labor, 1.0) * votPurpose.getOrDefault(purpose, 1.0);
+	}
+
+	private double purposeFactor(EPurpose purpose) {
+		return votPurpose.getOrDefault(purpose, 1.0);
+	}
+
+	/**
+	 * The purpose a whole tour is costed at when vot.scaling is on: among the tour's non-HOME
+	 * activities, the one with the highest vot.purpose factor (ties: the first). A tour with no
+	 * non-HOME activity keeps its first purpose (HOME). Trip rows keep their own purposes.
+	 */
+	EPurpose tourMainPurpose(List<EPurpose> purposes) {
+		EPurpose best = null;
+		for (EPurpose p : purposes) {
+			if (p == null || p == EPurpose.HOME) {
+				continue;
+			}
+			if (best == null || purposeFactor(p) > purposeFactor(best)) {
+				best = p;
+			}
+		}
+		return best != null ? best : (purposes.isEmpty() ? null : purposes.get(0));
+	}
+
+	/** Walking cost of a road route: as before, times walk.elderlyFactor above walk.elderlyAge. */
+	double walkCost(double lengthM, int age, double vot) {
+		double walktime = lengthM / 1.38;
+		double walkcost = walktime / 3600 * vot * FATIGUE_INDEX_WALK;
+		return age > walkElderlyAge ? walkcost * walkElderlyFactor : walkcost;
+	}
+
+	/** True when a city code lies in one of the target prefectures (first two digits; a
+	 *  four-digit code is a prefecture below 10 without its leading zero). */
+	static boolean inTargetPref(String gcode, Set<String> prefs) {
+		if (gcode == null || prefs.isEmpty()) {
+			return false;
+		}
+		String g = gcode.trim();
+		if (g.length() == 4) {
+			g = "0" + g;
+		}
+		return g.length() >= 2 && prefs.contains(g.substring(0, 2));
+	}
+
+	/**
+	 * Surcharge on the car option of one leg: parking on arrival at a non-home destination in a
+	 * target prefecture, and the delay cost on a leg that enters or leaves one. posedora charged
+	 * parking once per tour; per arrival keeps the tour solver's state to vehicle positions.
+	 */
+	static double carExtraCost(boolean origTarget, boolean destTarget, boolean destIsHome, double parking, double delay) {
+		double extra = 0;
+		if (destTarget && !destIsHome) {
+			extra += parking;
+		}
+		if (origTarget || destTarget) {
+			extra += delay;
+		}
+		return extra;
+	}
+
+	// ------------------------------------------------------------ mode-choice upgrade: tours
+
+	/** Mode order of the legacy cost map; the solver breaks ties in this order. */
+	static final ETransport[] TOUR_MODES = {ETransport.CAR, ETransport.WALK, ETransport.BICYCLE, ETransport.MIX};
+
+	/**
+	 * Cheapest mode sequence for one tour's moving legs, where a vehicle can only be used from
+	 * where it is: CAR (BICYCLE) on leg k needs the car (bike) at from[k], and moves it to to[k].
+	 * WALK and MIX are always allowed. Both vehicles start at from[0]; on a closed tour (one that
+	 * returns home) both must be back at from[0] at the end, on an open one anywhere.
+	 *
+	 * Dynamic programming over (leg, car place, bike place); a mode missing from a leg's cost map
+	 * is not available there (CAR only on a car day, BICYCLE only for a bike owner). Ties go to
+	 * the earlier mode in TOUR_MODES order, deciding from the first leg on.
+	 *
+	 * @param costs per leg, the cost of every available mode (surcharges included)
+	 * @param from  place id of each leg's origin (from[k+1] == to[k])
+	 * @param to    place id of each leg's destination
+	 * @return the modes, or null when no sequence is feasible (e.g. a leg with no mode at all)
+	 */
+	static ETransport[] solveTour(List<Map<ETransport, Double>> costs, int[] from, int[] to, boolean closed) {
+		int n = costs.size();
+		if (n == 0) {
+			return new ETransport[0];
+		}
+		int places = 0;
+		for (int k = 0; k < n; k++) {
+			places = Math.max(places, Math.max(from[k], to[k]) + 1);
+		}
+		int states = places * places; // car * places + bike
+		// best[k][s]: cheapest cost of legs k..n-1 starting in state s (backward recursion, so the
+		// forward walk can pick, at each leg, the first mode in TOUR_MODES order that is optimal).
+		double[][] best = new double[n + 1][states];
+		for (int s = 0; s < states; s++) {
+			int car = s / places, bike = s % places;
+			best[n][s] = (!closed || (car == from[0] && bike == from[0])) ? 0 : Double.POSITIVE_INFINITY;
+		}
+		for (int k = n - 1; k >= 0; k--) {
+			for (int s = 0; s < states; s++) {
+				double b = Double.POSITIVE_INFINITY;
+				for (ETransport m : TOUR_MODES) {
+					int t = move(s, m, k, from, to, places);
+					if (t >= 0 && costs.get(k).containsKey(m)) {
+						b = Math.min(b, costs.get(k).get(m) + best[k + 1][t]);
+					}
+				}
+				best[k][s] = b;
+			}
+		}
+		int s = from[0] * places + from[0];
+		if (best[0][s] == Double.POSITIVE_INFINITY) {
+			return null;
+		}
+		ETransport[] modes = new ETransport[n];
+		for (int k = 0; k < n; k++) {
+			ETransport pick = null;
+			int next = -1;
+			double pickCost = Double.POSITIVE_INFINITY;
+			for (ETransport m : TOUR_MODES) {
+				int t = move(s, m, k, from, to, places);
+				if (t >= 0 && costs.get(k).containsKey(m)) {
+					double c = costs.get(k).get(m) + best[k + 1][t];
+					if (c < pickCost) {
+						pickCost = c;
+						pick = m;
+						next = t;
+					}
+				}
+			}
+			modes[k] = pick;
+			s = next;
+		}
+		return modes;
+	}
+
+	/** State after taking mode m on leg k from state s, or -1 when the vehicle is elsewhere. */
+	private static int move(int s, ETransport m, int k, int[] from, int[] to, int places) {
+		int car = s / places, bike = s % places;
+		if (m == ETransport.CAR) {
+			return car == from[k] ? to[k] * places + bike : -1;
+		}
+		if (m == ETransport.BICYCLE) {
+			return bike == from[k] ? car * places + to[k] : -1;
+		}
+		return s;
+	}
+
+	/** One leg of a person's day: the cost of every mode first, the decided mode afterwards. */
+	static final class Leg {
+		final Activity pre;
+		final Activity next;
+		final int tripId;
+		final double distance;
+		final boolean finite;
+		Route route;
+		Map<ETransport, Double> costs = new LinkedHashMap<>(); // before the car surcharge
+		final JsonNode[] transit = new JsonNode[1];
+		double carExtra;                                       // car surcharge on this leg
+		double vot;
+		EPurpose costPurpose;
+		ETransport baseline = ETransport.NOT_DEFINED;          // cheapest alone, with surcharge
+		ETransport mode = ETransport.NOT_DEFINED;              // final decision
+		String decision = "";                                  // trip, tour or fallback
+
+		Leg(Activity pre, Activity next, int tripId) {
+			this.pre = pre;
+			this.next = next;
+			this.tripId = tripId;
+			this.distance = DistanceUtils.distance(pre.getLocation(), next.getLocation());
+			this.finite = isFinite(pre.getLocation()) && isFinite(next.getLocation());
+		}
+
+		/** A leg that needs a mode: distance &gt; 0, or a non-finite coordinate (NaN is not &gt; 0). */
+		boolean moving() {
+			return distance > 0 || !finite;
+		}
+
+		Map<ETransport, Double> withSurcharge() {
+			Map<ETransport, Double> c = new LinkedHashMap<>(costs);
+			if (carExtra != 0 && c.containsKey(ETransport.CAR)) {
+				c.put(ETransport.CAR, c.get(ETransport.CAR) + carExtra);
+			}
+			return c;
+		}
+	}
+
+	private static void readVotFactors(Properties prop, Map<ELabor, Double> labor, Map<EPurpose, Double> purpose) {
+		for (String key : prop.stringPropertyNames()) {
+			if (key.startsWith("vot.labor.")) {
+				String name = key.substring("vot.labor.".length());
+				try {
+					labor.put(ELabor.valueOf(name), positive(key, prop.getProperty(key)));
+				} catch (IllegalArgumentException e) {
+					throw new IllegalArgumentException("Unknown or invalid " + key + " (labor classes: "
+							+ Arrays.toString(ELabor.values()) + "): " + e.getMessage(), e);
+				}
+			} else if (key.startsWith("vot.purpose.")) {
+				String name = key.substring("vot.purpose.".length());
+				try {
+					purpose.put(EPurpose.valueOf(name), positive(key, prop.getProperty(key)));
+				} catch (IllegalArgumentException e) {
+					throw new IllegalArgumentException("Unknown or invalid " + key + " (purposes: "
+							+ Arrays.toString(EPurpose.values()) + "): " + e.getMessage(), e);
+				}
+			}
+		}
+	}
+
+	private static double positive(String key, String value) {
+		double v = Double.parseDouble(value.trim());
+		if (!(v > 0) || Double.isInfinite(v)) {
+			throw new IllegalArgumentException(key + " must be a positive number, got: " + value);
+		}
+		return v;
+	}
+
+	private static String fmtCost(Double v) {
+		return v == null ? "" : String.format(Locale.ROOT, "%.1f", v);
+	}
+
+	/** Write and clear the cost-log rows collected so far (debug.costLog=true). */
+	public void flushCostLog(String fileName, boolean append) throws IOException {
+		File f = new File(fileName);
+		if (f.getParentFile() != null) {
+			f.getParentFile().mkdirs();
+		}
+		try (BufferedWriter bw = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(f, append), "UTF-8"))) {
+			if (!append) {
+				bw.write("person_id,trip_id,orig_gcode,dest_gcode,purpose,cost_purpose,distance_m,car_avail,vot,"
+						+ "cost_car,car_extra,cost_walk,cost_bicycle,cost_mix,mode_baseline,mode_final,decision");
+				bw.newLine();
+			}
+			String row;
+			while ((row = costLogRows.poll()) != null) {
+				bw.write(row);
+				bw.newLine();
+			}
+		}
+	}
 	
 	class TripTask implements Callable<Integer> {
 		private int id;
@@ -400,26 +693,41 @@ public class TripGenerator_WebAPI_refactor {
 			calendar.setTimeInMillis(trajectoryEpochMs(baseYear()) + date.getTime());
 		}
 
-		private ETransport determineTransportMode(Person person, double distance, Route route, Map<String, String> mixedparams, JsonNode[] mixedResultsHolder){
-			ETransport nextMode;
+		/** Mode with the lowest cost; ties go to the first inserted (CAR, WALK, BICYCLE, MIX), as before. */
+		private ETransport chooseMin(Map<ETransport, Double> choices) {
+			return choices.entrySet()
+					.stream()
+					.min(Comparator.comparing(Map.Entry::getValue))
+					.map(Map.Entry::getKey)
+					.orElse(ETransport.NOT_DEFINED);
+		}
 
+		/**
+		 * Generalized cost (yen) of every available mode for one leg, without choosing: the former
+		 * determineTransportMode minus its final pick.
+		 *
+		 * @param carAvailable null = draw car availability for this leg (trip mode, as before);
+		 *                     otherwise the availability already drawn for the person's day
+		 * @param vot          yen per hour for the time terms (fare.per.hour unless vot.scaling)
+		 */
+		private Map<ETransport, Double> evaluateOptions(Person person, Boolean carAvailable, double vot, double distance, Route route, Map<String, String> mixedparams, JsonNode[] mixedResultsHolder){
 			Map<ETransport, Double> choices = new LinkedHashMap<>();
 
 			if(route!=null){
 				double roadtime = route.getCost(); // seconds
 				double roadfare = FARE_INIT + route.getLength() / 1000 * FARE_PER_KILOMETER; // length in meters, 150 as initial cost to avoid short distance car travel
-				double roadcost = roadfare + roadtime / 3600 * FARE_PER_HOUR;
-				if(person.hasCar() || getRandom() < CAR_AVAILABILITY){
+				double roadcost = roadfare + roadtime / 3600 * vot;
+				boolean car = (carAvailable != null) ? carAvailable : (person.hasCar() || getRandom() < CAR_AVAILABILITY);
+				if(car){
 					choices.put(ETransport.CAR, roadcost);
 				}
 
 				double walktime = route.getLength() / 1.38;
-				double walkcost = walktime / 3600 * FARE_PER_HOUR * FATIGUE_INDEX_WALK;
-				choices.put(ETransport.WALK, walkcost);
+				choices.put(ETransport.WALK, walkCost(route.getLength(), person.getAge(), vot));
 
 				if(person.hasBike()){
 					double biketime = walktime / 2;
-					double bikecost = biketime / 3600 * FARE_PER_HOUR * FATIGUE_INDEX_BICYCLE;
+					double bikecost = biketime / 3600 * vot * FATIGUE_INDEX_BICYCLE;
 					choices.put(ETransport.BICYCLE, bikecost);
 				}
 			}
@@ -490,7 +798,7 @@ public class TripGenerator_WebAPI_refactor {
 						mixedTransitAvailable.incrementAndGet();
 						double mixedfare = mixedResultsHolder[0].get("fare").asDouble();
 						double mixedtime = mixedResultsHolder[0].get("total_time").asDouble();
-						double mixedcost = mixedfare + mixedtime / 60 * FARE_PER_HOUR;
+						double mixedcost = mixedfare + mixedtime / 60 * vot;
 						choices.put(ETransport.MIX, mixedcost);
 					}
 				}
@@ -498,17 +806,7 @@ public class TripGenerator_WebAPI_refactor {
 				mixedBelowDistThreshold.incrementAndGet();
 			}
 
-			nextMode = choices.entrySet()
-					.stream()
-					.min(Comparator.comparing(Map.Entry::getValue))
-					.map(Map.Entry::getKey)
-					.orElse(ETransport.NOT_DEFINED);
-
-			if (nextMode == ETransport.MIX) {
-				mixedSelectedCount.incrementAndGet();
-			}
-
-			return nextMode;
+			return choices;
 		}
 
 		private JsonNode selectBestTransitCandidate(List<JsonNode> candidates) {
@@ -877,130 +1175,44 @@ public class TripGenerator_WebAPI_refactor {
 					points.add(stay1);
 					person.addTrajectory(points);
 				} else {
+					// Car availability: trip mode draws it per routed leg inside evaluateOptions (null), as
+					// before; tour mode and car.availability.perPerson draw it once for the person's day.
+					Boolean carToday = (tourEnabled || carAvailPerPerson)
+							? Boolean.valueOf(person.hasCar() || getRandom() < CAR_AVAILABILITY) : null;
+
+					// (1) every leg's route and the cost of every mode, tour by tour (a tour ends on a
+					//     return home; the day's last tour may be open)
+					List<List<Leg>> tours = new ArrayList<>();
+					List<Leg> tour = new ArrayList<>();
 					for (int i = 1; i < activities.size(); i++) {
-						List<SPoint> subpoints = new ArrayList<>();
-
-						Activity next = activities.get(i);
-						GLonLat oll = pre.getLocation();
-						GLonLat dll = next.getLocation();
-
-						long startTime = next.getStartTime();
-						long endTime = startTime;
-
-						EPurpose purpose = next.getPurpose();
-						double distance = DistanceUtils.distance(oll, dll);
-
-						int currentTripId = ++tripCounter;
-						// A NaN distance (NaN coordinate) is not > 0, so the guard is part of the test.
-						boolean finiteLeg = isFinite(oll) && isFinite(dll);
-
-						if (distance > 0 || !finiteLeg) {
-							ETransport nextMode;
-							JsonNode[] mixedResultsHolder = new JsonNode[1];
-							Route route = null;
-
-							if (finiteLeg) {
-								Map<String, String> mixedparams = getStringStringMap(oll, dll, startTime);
-								route = routing.getRoute(drm, oll.getLon(), oll.getLat(), dll.getLon(), dll.getLat());
-								nextMode = determineTransportMode(person, distance, route, mixedparams, mixedResultsHolder);
-							} else {
-								// No road route and no WebAPI query for a bad coordinate. NOT_DEFINED is
-								// what determineTransportMode returns when neither gives a mode, so the
-								// leg goes down that same no-route path below; the person is kept.
-								nonFiniteCoordSkipCount.incrementAndGet();
-								nextMode = ETransport.NOT_DEFINED;
-							}
-
-							int multiplier = calculateMultiplier(nextMode);
-							long travelTime = 0;
-
-							if (nextMode == ETransport.WALK || nextMode == ETransport.BICYCLE || nextMode == ETransport.CAR) {
-								travelTime = calculateTravelTime(route, multiplier);
-								// The traveller departs early enough to arrive when the
-								// activity starts, so the leg occupies
-								// [activityStart - travelTime, activityStart]. Stamping it
-								// [activityStart, activityStart + travelTime] put the whole
-								// trajectory one travelTime behind the Trip written below.
-								long depTime = next.getStartTime() - travelTime;
-								startTime = depTime;
-								endTime   = next.getStartTime();
-
-								List<Node> nodes = route.listNodes();
-								Map<Node, Date> timeMap = TrajectoryUtils.putTimeStamp(nodes, new Date(startTime * 1000), new Date(endTime * 1000));
-								addSubpoints(nodes, timeMap, nextMode, purpose, subpoints);
-
-								List<Link> links = route.listLinks();
-								assignLinksToSubpoints(subpoints, links);
-								points.addAll(subpoints);
-
-								Trip trip = new Trip(nextMode, purpose, depTime, oll, dll);
-								trip.setTripId(currentTripId);
-								trip.setSubtripId(0);
-								trip.setArrTime(depTime + travelTime);
-								stampTripId(subpoints, currentTripId);
-								person.addTrip(trip);
-							} else if (nextMode == ETransport.MIX) {
-								if (mixedResultsHolder[0].path("features").get(0) == null) {
-									System.out.println("empty mixed results!");
-								}
-								List<Trip> mixedTrips = handleMixedTransport(nextMode, purpose, mixedResultsHolder, subpoints, points, next, route, startTime, endTime, oll, dll);
-
-								// Assign tripId, subtripId, and compute repMode for mixed subtrips
-								ETransport repMode = ETransport.NOT_DEFINED;
-								for (int s = 0; s < mixedTrips.size(); s++) {
-									Trip t = mixedTrips.get(s);
-									t.setTripId(currentTripId);
-									t.setSubtripId(s);
-									repMode = Trip.computeRepMode(repMode, t.getTransport());
-								}
-								if (!mixedTrips.isEmpty()) {
-									// Arrival is the next activity's start, as in the walk/car branch above.
-									// Not first-leg dep + total_time: processMixedTransportFeatures advances
-									// each leg's dep by its own travel time first (pre-existing), which would
-									// push the arrival past the activity start.
-									mixedTrips.get(mixedTrips.size() - 1).setArrTime(next.getStartTime());
-								}
-								for (Trip t : mixedTrips) {
-									t.setRepMode(repMode);
-									person.addTrip(t);
-								}
-								stampTripId(subpoints, currentTripId);
-							} else {
-								Trip trip = new Trip(ETransport.NOT_DEFINED, next.getPurpose(), next.getStartTime(), pre.getLocation(), pre.getLocation());
-								trip.setTripId(currentTripId);
-								trip.setSubtripId(0);
-								trip.setArrTime(next.getStartTime());
-								person.addTrip(trip);
-								Calendar cl = Calendar.getInstance();
-								Date startDate = new Date(next.getStartTime());
-								configureCalendar(cl, startDate);
-								startDate = cl.getTime();
-								SPoint nd0 = new SPoint(pre.getLocation().getLon(), pre.getLocation().getLat(), startDate, ETransport.NOT_DEFINED, EPurpose.HOME);
-								nd0.setTripId(currentTripId);
-								points.add(nd0);
-								Date endDate = new Date(next.getStartTime() + 300);
-								configureCalendar(cl, endDate);
-								endDate = cl.getTime();
-								SPoint nd1 = new SPoint(pre.getLocation().getLon(), pre.getLocation().getLat(), endDate, ETransport.NOT_DEFINED, EPurpose.HOME);
-								nd1.setTripId(currentTripId);
-								points.add(nd1);
-							}
-						} else {
-							Trip trip = new Trip(ETransport.NOT_DEFINED, next.getPurpose(), next.getStartTime(), pre.getLocation(), pre.getLocation());
-							trip.setTripId(currentTripId);
-							trip.setSubtripId(0);
-							trip.setArrTime(next.getStartTime());
-							person.addTrip(trip);
-							Calendar cl = Calendar.getInstance();
-							Date startDate = new Date(next.getStartTime());
-							configureCalendar(cl, startDate);
-							startDate = cl.getTime();
-							SPoint z = new SPoint(pre.getLocation().getLon(), pre.getLocation().getLat(), startDate, ETransport.NOT_DEFINED, next.getPurpose());
-							z.setTripId(currentTripId);
-							points.add(z);
+						tour.add(new Leg(activities.get(i - 1), activities.get(i), ++tripCounter));
+						if (activities.get(i).getPurpose() == EPurpose.HOME || i == activities.size() - 1) {
+							tours.add(tour);
+							tour = new ArrayList<>();
 						}
-
-						pre = next;
+					}
+					for (List<Leg> t : tours) {
+						EPurpose tourPurpose = votScaling ? tourMainPurpose(destinationPurposes(t)) : null;
+						for (Leg leg : t) {
+							evaluateLeg(person, leg, carToday, votScaling ? tourPurpose : leg.next.getPurpose());
+						}
+					}
+					// (2) the modes: trip by trip (as before) or tour by tour
+					for (List<Leg> t : tours) {
+						if (tourEnabled) {
+							decideTour(t);
+						} else {
+							decideByTrip(t);
+						}
+					}
+					// (3) trips and trajectory with the decided modes
+					for (List<Leg> t : tours) {
+						for (Leg leg : t) {
+							buildLeg(person, leg, points);
+							if (costLogEnabled) {
+								logLeg(person, leg);
+							}
+						}
 					}
 				}
 				person.addTrajectory(points);
@@ -1009,6 +1221,250 @@ public class TripGenerator_WebAPI_refactor {
 			}
 
 			return 0;
+		}
+
+		private List<EPurpose> destinationPurposes(List<Leg> tour) {
+			List<EPurpose> p = new ArrayList<>();
+			for (Leg leg : tour) {
+				p.add(leg.next.getPurpose());
+			}
+			return p;
+		}
+
+		/** Step (1): route and the cost of every mode for one leg, as the old loop computed them. */
+		private void evaluateLeg(Person person, Leg leg, Boolean carToday, EPurpose costPurpose) {
+			GLonLat oll = leg.pre.getLocation();
+			GLonLat dll = leg.next.getLocation();
+			leg.costPurpose = costPurpose;
+			leg.vot = vot(person.getLabor(), costPurpose);
+			if (!leg.moving()) {
+				return;
+			}
+			if (leg.finite) {
+				Map<String, String> mixedparams = getStringStringMap(oll, dll, leg.next.getStartTime());
+				leg.route = routing.getRoute(drm, oll.getLon(), oll.getLat(), dll.getLon(), dll.getLat());
+				leg.costs = evaluateOptions(person, carToday, leg.vot, leg.distance, leg.route, mixedparams, leg.transit);
+				leg.carExtra = carExtraCost(inTargetPref(leg.pre.getGcode(), extraCostPrefs),
+						inTargetPref(leg.next.getGcode(), extraCostPrefs),
+						leg.next.getPurpose() == EPurpose.HOME, extraParking, extraDelayPerTrip);
+			} else {
+				// No road route and no WebAPI query for a bad coordinate (C3): the cost map stays
+				// empty, so the leg takes the no-route path below, as when no mode is available.
+				nonFiniteCoordSkipCount.incrementAndGet();
+			}
+			leg.baseline = chooseMin(leg.withSurcharge());
+		}
+
+		/** Step (2), trip mode: the cheapest mode leg by leg (as before when no surcharge is set). */
+		private void decideByTrip(List<Leg> tour) {
+			for (Leg leg : tour) {
+				if (leg.moving()) {
+					leg.mode = leg.baseline;
+					leg.decision = "trip";
+				}
+			}
+		}
+
+		/**
+		 * Step (2), tour mode: the cheapest mode sequence over the tour's moving legs in which the
+		 * car and the bike are used only from where they are, and end at the tour's origin when the
+		 * tour returns home (solveTour). When no sequence is feasible, leg by leg, counted.
+		 */
+		private void decideTour(List<Leg> tour) {
+			List<Leg> moving = new ArrayList<>();
+			for (Leg leg : tour) {
+				if (leg.moving()) {
+					moving.add(leg);
+				}
+			}
+			if (moving.isEmpty()) {
+				return;
+			}
+			// Place ids by exact coordinates; a leg that does not move keeps the place it starts from.
+			Map<String, Integer> placeIds = new HashMap<>();
+			int[] from = new int[moving.size()];
+			int[] to = new int[moving.size()];
+			int here = placeId(placeIds, tour.get(0).pre.getLocation());
+			int k = 0;
+			for (Leg leg : tour) {
+				if (!leg.moving()) {
+					continue;
+				}
+				from[k] = here;
+				here = placeId(placeIds, leg.next.getLocation());
+				to[k++] = here;
+			}
+			List<Map<ETransport, Double>> costs = new ArrayList<>();
+			for (Leg leg : moving) {
+				costs.add(leg.withSurcharge());
+			}
+			boolean closed = tour.get(tour.size() - 1).next.getPurpose() == EPurpose.HOME;
+			ETransport[] modes = solveTour(costs, from, to, closed);
+			toursDecidedCount.incrementAndGet();
+			if (modes == null) {
+				tourFallbackCount.incrementAndGet();
+				for (Leg leg : moving) {
+					leg.mode = leg.baseline;
+					leg.decision = "fallback";
+				}
+				return;
+			}
+			for (int i = 0; i < modes.length; i++) {
+				moving.get(i).mode = modes[i];
+				moving.get(i).decision = "tour";
+			}
+		}
+
+		private int placeId(Map<String, Integer> ids, GLonLat ll) {
+			String key = Double.toString(ll.getLon()) + "," + Double.toString(ll.getLat());
+			Integer id = ids.get(key);
+			if (id == null) {
+				id = ids.size();
+				ids.put(key, id);
+			}
+			return id;
+		}
+
+		/** Step (3): trips and trajectory for one leg with its decided mode (af998a4's loop body). */
+		private void buildLeg(Person person, Leg leg, List<SPoint> points) {
+			List<SPoint> subpoints = new ArrayList<>();
+			Activity pre = leg.pre;
+			Activity next = leg.next;
+			GLonLat oll = pre.getLocation();
+			GLonLat dll = next.getLocation();
+
+			long startTime = next.getStartTime();
+			long endTime = startTime;
+
+			EPurpose purpose = next.getPurpose();
+			int currentTripId = leg.tripId;
+
+			if (leg.moving()) {
+				ETransport nextMode = leg.mode;
+				JsonNode[] mixedResultsHolder = leg.transit;
+				Route route = leg.route;
+				if (nextMode != leg.baseline) {
+					modeChangedCount.incrementAndGet();
+				}
+				if (nextMode == ETransport.MIX) {
+					mixedSelectedCount.incrementAndGet();
+				}
+
+				int multiplier = calculateMultiplier(nextMode);
+				long travelTime = 0;
+
+				if (nextMode == ETransport.WALK || nextMode == ETransport.BICYCLE || nextMode == ETransport.CAR) {
+					travelTime = calculateTravelTime(route, multiplier);
+					// The traveller departs early enough to arrive when the
+					// activity starts, so the leg occupies
+					// [activityStart - travelTime, activityStart]. Stamping it
+					// [activityStart, activityStart + travelTime] put the whole
+					// trajectory one travelTime behind the Trip written below.
+					long depTime = next.getStartTime() - travelTime;
+					startTime = depTime;
+					endTime   = next.getStartTime();
+
+					List<Node> nodes = route.listNodes();
+					Map<Node, Date> timeMap = TrajectoryUtils.putTimeStamp(nodes, new Date(startTime * 1000), new Date(endTime * 1000));
+					addSubpoints(nodes, timeMap, nextMode, purpose, subpoints);
+
+					List<Link> links = route.listLinks();
+					assignLinksToSubpoints(subpoints, links);
+					points.addAll(subpoints);
+
+					Trip trip = new Trip(nextMode, purpose, depTime, oll, dll);
+					trip.setTripId(currentTripId);
+					trip.setSubtripId(0);
+					trip.setArrTime(depTime + travelTime);
+					stampTripId(subpoints, currentTripId);
+					person.addTrip(trip);
+				} else if (nextMode == ETransport.MIX) {
+					if (mixedResultsHolder[0].path("features").get(0) == null) {
+						System.out.println("empty mixed results!");
+					}
+					List<Trip> mixedTrips = handleMixedTransport(nextMode, purpose, mixedResultsHolder, subpoints, points, next, route, startTime, endTime, oll, dll);
+
+					// Assign tripId, subtripId, and compute repMode for mixed subtrips
+					ETransport repMode = ETransport.NOT_DEFINED;
+					for (int s = 0; s < mixedTrips.size(); s++) {
+						Trip t = mixedTrips.get(s);
+						t.setTripId(currentTripId);
+						t.setSubtripId(s);
+						repMode = Trip.computeRepMode(repMode, t.getTransport());
+					}
+					if (!mixedTrips.isEmpty()) {
+						// Arrival is the next activity's start, as in the walk/car branch above.
+						// Not first-leg dep + total_time: processMixedTransportFeatures advances
+						// each leg's dep by its own travel time first (pre-existing), which would
+						// push the arrival past the activity start.
+						mixedTrips.get(mixedTrips.size() - 1).setArrTime(next.getStartTime());
+					}
+					for (Trip t : mixedTrips) {
+						t.setRepMode(repMode);
+						person.addTrip(t);
+					}
+					stampTripId(subpoints, currentTripId);
+				} else {
+					Trip trip = new Trip(ETransport.NOT_DEFINED, next.getPurpose(), next.getStartTime(), pre.getLocation(), pre.getLocation());
+					trip.setTripId(currentTripId);
+					trip.setSubtripId(0);
+					trip.setArrTime(next.getStartTime());
+					person.addTrip(trip);
+					Calendar cl = Calendar.getInstance();
+					Date startDate = new Date(next.getStartTime());
+					configureCalendar(cl, startDate);
+					startDate = cl.getTime();
+					SPoint nd0 = new SPoint(pre.getLocation().getLon(), pre.getLocation().getLat(), startDate, ETransport.NOT_DEFINED, EPurpose.HOME);
+					nd0.setTripId(currentTripId);
+					points.add(nd0);
+					Date endDate = new Date(next.getStartTime() + 300);
+					configureCalendar(cl, endDate);
+					endDate = cl.getTime();
+					SPoint nd1 = new SPoint(pre.getLocation().getLon(), pre.getLocation().getLat(), endDate, ETransport.NOT_DEFINED, EPurpose.HOME);
+					nd1.setTripId(currentTripId);
+					points.add(nd1);
+				}
+			} else {
+				Trip trip = new Trip(ETransport.NOT_DEFINED, next.getPurpose(), next.getStartTime(), pre.getLocation(), pre.getLocation());
+				trip.setTripId(currentTripId);
+				trip.setSubtripId(0);
+				trip.setArrTime(next.getStartTime());
+				person.addTrip(trip);
+				Calendar cl = Calendar.getInstance();
+				Date startDate = new Date(next.getStartTime());
+				configureCalendar(cl, startDate);
+				startDate = cl.getTime();
+				SPoint z = new SPoint(pre.getLocation().getLon(), pre.getLocation().getLat(), startDate, ETransport.NOT_DEFINED, next.getPurpose());
+				z.setTripId(currentTripId);
+				points.add(z);
+			}
+		}
+
+		/** debug.costLog: one row per moving leg, with every mode's cost and the decision. */
+		private void logLeg(Person person, Leg l) {
+			if (!l.moving()) {
+				return;
+			}
+			Map<ETransport, Double> c = l.costs;
+			EPurpose p = l.next.getPurpose();
+			costLogRows.add(String.join(",",
+					String.valueOf(person.getId()),
+					String.valueOf(l.tripId),
+					String.valueOf(l.pre.getGcode()),
+					String.valueOf(l.next.getGcode()),
+					p == null ? "" : String.valueOf(p.getId()),
+					l.costPurpose == null ? "" : String.valueOf(l.costPurpose.getId()),
+					String.format(Locale.ROOT, "%.0f", l.distance),
+					c.containsKey(ETransport.CAR) ? "1" : "0",
+					String.format(Locale.ROOT, "%.1f", l.vot),
+					fmtCost(c.get(ETransport.CAR)),
+					fmtCost(c.containsKey(ETransport.CAR) ? l.carExtra : null),
+					fmtCost(c.get(ETransport.WALK)),
+					fmtCost(c.get(ETransport.BICYCLE)),
+					fmtCost(c.get(ETransport.MIX)),
+					l.baseline.name(),
+					l.mode.name(),
+					l.decision));
 		}
 
 		private Map<String, String> getStringStringMap(GLonLat oll, GLonLat dll, long startTime) {
@@ -1575,6 +2031,9 @@ public class TripGenerator_WebAPI_refactor {
 						boolean append = (processed > 0);
 						PersonAccessor.writeTrips(tripFileName, batch, append);
 						PersonAccessor.writeTrajectory(trajectoryFileName, batch, append);
+						if (worker.costLogEnabled) {
+							worker.flushCostLog(outputDir + "costlog/" + i + "/costlog_" + cityCode + ".csv", append);
+						}
 
 						// Release trip + trajectory data immediately after writing
 						for (Person p : batch) {
@@ -1681,6 +2140,20 @@ public class TripGenerator_WebAPI_refactor {
 		System.out.println("  Retry after refresh failed: " + worker.sessionRetryFailCount.get());
 		long sessionAge = (System.currentTimeMillis() - worker.sessionCreatedAt) / 1000;
 		System.out.println("  Final session age: " + sessionAge + "s");
+		System.out.println("  --- Mode choice ---");
+		System.out.println("  tour.enabled=" + worker.tourEnabled
+			+ ", car.availability.perPerson=" + worker.carAvailPerPerson
+			+ ", car.extraCost.targetPrefs=" + worker.extraCostPrefs
+			+ ", parking=" + worker.extraParking
+			+ ", delayPerTrip=" + worker.extraDelayPerTrip
+			+ ", vot.scaling=" + worker.votScaling
+			+ ", vot.labor=" + worker.votLabor
+			+ ", vot.purpose=" + worker.votPurpose
+			+ ", walk.elderlyFactor=" + worker.walkElderlyFactor + " (age > " + worker.walkElderlyAge + ")"
+			+ ", debug.costLog=" + worker.costLogEnabled);
+		System.out.println("  Tours decided jointly: " + worker.toursDecidedCount.get()
+			+ ", of which no feasible sequence (decided leg by leg): " + worker.tourFallbackCount.get());
+		System.out.println("  Legs whose mode differs from their cheapest alone: " + worker.modeChangedCount.get());
 		System.out.println("---");
 	}
 }

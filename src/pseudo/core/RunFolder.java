@@ -6,7 +6,14 @@ import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.List;
 import java.util.Properties;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 import util.PathResolver;
 
@@ -21,6 +28,9 @@ public final class RunFolder {
 	public static final String LEGACY_STAT_ROOT_KEY = "legacy.stat.root";
 	public static final String V33_CENSUS_ROOT_KEY = "v33.census.root";
 	public static final String START_FILE = "run_facts.start.json";
+
+	private static final Pattern PREF_DIR_PATTERN = Pattern.compile("[0-9]{2}");
+	private static final Pattern POP_FILE_PATTERN = Pattern.compile("population_([0-9]{5})\\.csv");
 
 	private final Path dir;
 
@@ -67,6 +77,67 @@ public final class RunFolder {
 
 	public Path populationFactsFile() {
 		return dir.resolve("facts").resolve("population_facts.json");
+	}
+
+	public Path householdsFile(String gcode) {
+		PersonId.of(gcode, 0L, 1);
+		String pref = gcode.substring(0, 2);
+		return dir.resolve("tables").resolve("households").resolve(pref)
+				.resolve("households_" + gcode + ".csv");
+	}
+
+	public Path personsFile(String gcode) {
+		PersonId.of(gcode, 0L, 1);
+		String pref = gcode.substring(0, 2);
+		return dir.resolve("tables").resolve("persons").resolve(pref)
+				.resolve("persons_" + gcode + ".csv");
+	}
+
+	public Path personFactsFile() {
+		return dir.resolve("facts").resolve("person_facts.json");
+	}
+
+	public List<Path> listPopulationFiles() {
+		Path popRoot = dir.resolve("population");
+		if (!Files.exists(popRoot)) {
+			return Collections.emptyList();
+		}
+		if (!Files.isDirectory(popRoot)) {
+			throw new IllegalStateException("Expected directory at " + popRoot);
+		}
+		List<Path> found = new ArrayList<>();
+		try {
+			List<Path> prefDirs;
+			try (java.util.stream.Stream<Path> s = Files.list(popRoot)) {
+				prefDirs = s.sorted(Comparator.comparing(p -> p.getFileName().toString()))
+						.collect(Collectors.toList());
+			}
+			for (Path prefDir : prefDirs) {
+				String prefName = prefDir.getFileName().toString();
+				if (!Files.isDirectory(prefDir) || !PREF_DIR_PATTERN.matcher(prefName).matches()) {
+					throw new IllegalStateException("Unexpected entry in population folder: " + prefDir);
+				}
+				List<Path> files;
+				try (java.util.stream.Stream<Path> s = Files.list(prefDir)) {
+					files = s.sorted(Comparator.comparing(p -> p.getFileName().toString()))
+							.collect(Collectors.toList());
+				}
+				for (Path file : files) {
+					String fileName = file.getFileName().toString();
+					Matcher m = POP_FILE_PATTERN.matcher(fileName);
+					if (!Files.isRegularFile(file) || !m.matches()
+							|| !m.group(1).substring(0, 2).equals(prefName)) {
+						throw new IllegalStateException(
+								"Unexpected file in population prefecture folder: " + file);
+					}
+					found.add(file);
+				}
+			}
+		} catch (IOException e) {
+			throw new UncheckedIOException("Failed to list population files in " + popRoot, e);
+		}
+		found.sort(Comparator.comparing(p -> p.getFileName().toString()));
+		return Collections.unmodifiableList(found);
 	}
 
 	public Path claim(String stepName) {

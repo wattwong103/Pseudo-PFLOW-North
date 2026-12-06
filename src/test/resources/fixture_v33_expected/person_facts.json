@@ -1,0 +1,161 @@
+{
+  "anchors": {
+    "13101": {},
+    "13102": {
+      "no_preschool_in_city": 3
+    }
+  },
+  "bicycle_rate_missing": [],
+  "population": [
+    {
+      "gcode": "13101",
+      "kept": 0,
+      "labor": 10,
+      "population": 5,
+      "simulated": false
+    },
+    {
+      "gcode": "13101",
+      "kept": 4,
+      "labor": 11,
+      "population": 8,
+      "simulated": true
+    },
+    {
+      "gcode": "13101",
+      "kept": 4,
+      "labor": 12,
+      "population": 8,
+      "simulated": true
+    },
+    {
+      "gcode": "13101",
+      "kept": 3,
+      "labor": 13,
+      "population": 5,
+      "simulated": true
+    },
+    {
+      "gcode": "13101",
+      "kept": 7,
+      "labor": 14,
+      "population": 13,
+      "simulated": true
+    },
+    {
+      "gcode": "13101",
+      "kept": 2,
+      "labor": 15,
+      "population": 3,
+      "simulated": true
+    },
+    {
+      "gcode": "13101",
+      "kept": 2,
+      "labor": 16,
+      "population": 3,
+      "simulated": true
+    },
+    {
+      "gcode": "13101",
+      "kept": 21,
+      "labor": 21,
+      "population": 42,
+      "simulated": true
+    },
+    {
+      "gcode": "13101",
+      "kept": 0,
+      "labor": 22,
+      "population": 8,
+      "simulated": false
+    },
+    {
+      "gcode": "13101",
+      "kept": 5,
+      "labor": 23,
+      "population": 10,
+      "simulated": true
+    },
+    {
+      "gcode": "13102",
+      "kept": 0,
+      "labor": 10,
+      "population": 1,
+      "simulated": false
+    },
+    {
+      "gcode": "13102",
+      "kept": 3,
+      "labor": 11,
+      "population": 5,
+      "simulated": true
+    },
+    {
+      "gcode": "13102",
+      "kept": 2,
+      "labor": 12,
+      "population": 4,
+      "simulated": true
+    },
+    {
+      "gcode": "13102",
+      "kept": 1,
+      "labor": 13,
+      "population": 1,
+      "simulated": true
+    },
+    {
+      "gcode": "13102",
+      "kept": 1,
+      "labor": 14,
+      "population": 2,
+      "simulated": true
+    },
+    {
+      "gcode": "13102",
+      "kept": 1,
+      "labor": 15,
+      "population": 2,
+      "simulated": true
+    },
+    {
+      "gcode": "13102",
+      "kept": 1,
+      "labor": 16,
+      "population": 1,
+      "simulated": true
+    },
+    {
+      "gcode": "13102",
+      "kept": 6,
+      "labor": 21,
+      "population": 12,
+      "simulated": true
+    },
+    {
+      "gcode": "13102",
+      "kept": 0,
+      "labor": 22,
+      "population": 3,
+      "simulated": false
+    },
+    {
+      "gcode": "13102",
+      "kept": 2,
+      "labor": 23,
+      "population": 3,
+      "simulated": true
+    }
+  ],
+  "population_seed": 1,
+  "rows_without_home_point": {
+    "13101": 0,
+    "13102": 0
+  },
+  "sampling_fraction": 0.5,
+  "schools_beyond_search_limit": {
+    "13101": 0,
+    "13102": 2
+  }
+}

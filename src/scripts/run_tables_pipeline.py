@@ -23,6 +23,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 START_FILE = "run_facts.start.json"
 PIPELINE_PROPS_FILE = "pipeline.properties"
@@ -110,6 +111,21 @@ def _git_output(repo: Path, *args: str) -> str:
     return res.stdout.strip()
 
 
+def strip_url_userinfo(url: str) -> str:
+    """Remove any embedded user or token credentials from a git remote URL."""
+    if "://" in url:
+        parts = urlsplit(url)
+        if parts.hostname:
+            host = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
+            netloc = f"{host}:{parts.port}" if parts.port is not None else host
+            return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+    elif "@" in url:
+        userinfo, rest = url.split("@", 1)
+        if ":" in userinfo:
+            return rest
+    return url
+
+
 def _detect_repository(repo: Path) -> str:
     res = subprocess.run(
         ["git", "config", "--get", "remote.origin.url"],
@@ -119,7 +135,7 @@ def _detect_repository(repo: Path) -> str:
         check=False,
     )
     url = res.stdout.strip()
-    return url if res.returncode == 0 and url else repo.resolve().name
+    return strip_url_userinfo(url) if res.returncode == 0 and url else repo.resolve().name
 
 
 def start(
@@ -129,6 +145,7 @@ def start(
     run_number: int,
     sampling_fraction: float,
     trip_step: str,
+    prefecture: int | None = None,
 ) -> dict:
     """Validate run_dir and repo, write run_facts.start.json, and return its dict."""
     if isinstance(population_seed, bool) or not isinstance(population_seed, int):
@@ -144,6 +161,10 @@ def start(
         raise ValueError(f"sampling_fraction must be in (0, 1], got {sampling_fraction!r}")
     if trip_step not in ALLOWED_TRIP_STEPS:
         raise ValueError(f"trip_step must be one of {ALLOWED_TRIP_STEPS}, got {trip_step!r}")
+    if prefecture is not None and (
+        isinstance(prefecture, bool) or not isinstance(prefecture, int) or prefecture <= 0
+    ):
+        raise ValueError(f"prefecture must be a positive int or None, got {prefecture!r}")
 
     run_dir = Path(run_dir)
     repo = Path(repo)
@@ -166,7 +187,7 @@ def start(
     repository = _detect_repository(repo)
     java_bin = _resolve_java_bin()
 
-    facts = {
+    facts: dict = {
         "generating_code": {
             "branch": branch,
             "clean": clean,
@@ -181,6 +202,8 @@ def start(
         "sampling_fraction": float(sampling_fraction),
         "trip_step": trip_step,
     }
+    if prefecture is not None:
+        facts["prefecture"] = int(prefecture)
 
     run_dir.mkdir(parents=True, exist_ok=True)
     with open(start_path, "x", encoding="utf-8", newline="") as f:
@@ -406,6 +429,7 @@ def main(argv: list[str] | None = None) -> int:
             args.run_number,
             args.sampling_fraction,
             args.trip_step,
+            prefecture=args.prefecture,
         )
         cfg_file = write_pipeline_properties(
             args.run_dir,

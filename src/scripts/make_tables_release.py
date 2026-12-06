@@ -22,12 +22,14 @@ if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
 from check_tables_release import Finding, _finding_line, check_release  # noqa: E402
+import merge_activity  # noqa: E402
 from run_tables_pipeline import (  # noqa: E402
     PIPELINE_PROPS_FILE,
     START_FILE,
     check_not_forbidden_tree,
     parse_properties_file,
     resolve_real_ancestors,
+    strip_url_userinfo,
 )
 import tables_report  # noqa: E402
 from tables_schema import LAYOUT  # noqa: E402
@@ -122,28 +124,51 @@ def _copy_table_tree(src_table_dir: Path, dst_table_dir: Path) -> set[str]:
     return cities
 
 
-def _load_layered_properties(repo: Path, run_dir: Path) -> tuple[dict[str, str], dict[str, str]]:
-    """Return (all_layered_props, explicit_pipeline_props)."""
+def _load_layered_properties(
+    repo: Path, run_dir: Path, prefecture: int | None = None
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Return (all_layered_props, repo_owned_layered_props).
+
+    all_layered_props falls back to FALLBACK_REPO_ROOT/src/main/resources/config.properties
+    for model setting defaults when a synthetic test repo has no config.properties of its own.
+    repo_owned_layered_props reads ONLY config files inside repo and run_dir so synthetic test
+    repos never inherit real workspace paths from FALLBACK_REPO_ROOT.
+    """
     layered: dict[str, str] = {}
-    base_candidates = [
-        repo / "src" / "main" / "resources" / "config.properties",
-        FALLBACK_REPO_ROOT / "src" / "main" / "resources" / "config.properties",
-    ]
-    for cand in base_candidates:
-        if cand.is_file():
-            layered.update(parse_properties_file(cand))
-            break
+    repo_owned: dict[str, str] = {}
+
+    repo_base = repo / "src" / "main" / "resources" / "config.properties"
+    fallback_base = FALLBACK_REPO_ROOT / "src" / "main" / "resources" / "config.properties"
+    if repo_base.is_file():
+        parsed = parse_properties_file(repo_base)
+        layered.update(parsed)
+        repo_owned.update(parsed)
+    elif fallback_base.is_file():
+        layered.update(parse_properties_file(fallback_base))
+
+    if prefecture is not None and int(prefecture) > 0:
+        pref_name = f"config.pref.{int(prefecture)}.properties"
+        repo_pref = repo / "src" / "main" / "resources" / pref_name
+        fallback_pref = FALLBACK_REPO_ROOT / "src" / "main" / "resources" / pref_name
+        if repo_pref.is_file():
+            parsed = parse_properties_file(repo_pref)
+            layered.update(parsed)
+            repo_owned.update(parsed)
+        elif fallback_pref.is_file():
+            layered.update(parse_properties_file(fallback_pref))
 
     local_cfg = repo / "src" / "main" / "resources" / "config.local.properties"
     if local_cfg.is_file():
-        layered.update(parse_properties_file(local_cfg))
+        parsed = parse_properties_file(local_cfg)
+        layered.update(parsed)
+        repo_owned.update(parsed)
 
-    explicit: dict[str, str] = {}
     pipe_cfg = run_dir / PIPELINE_PROPS_FILE
     if pipe_cfg.is_file():
-        explicit = parse_properties_file(pipe_cfg)
-        layered.update(explicit)
-    return layered, explicit
+        parsed = parse_properties_file(pipe_cfg)
+        layered.update(parsed)
+        repo_owned.update(parsed)
+    return layered, repo_owned
 
 
 def _build_settings(layered_props: dict[str, str]) -> tuple[dict, dict[str, int], dict[str, str]]:
@@ -166,6 +191,7 @@ def _build_settings(layered_props: dict[str, str]) -> tuple[dict, dict[str, int]
 
     # Omit path-bearing internal launcher keys and any credential-like keys from resolved.
     path_keys = {
+        "api.tls.trustStore",
         "v33.run.dir",
         "v33.census.root",
         "legacy.stat.root",
@@ -220,12 +246,19 @@ def _build_settings(layered_props: dict[str, str]) -> tuple[dict, dict[str, int]
     return settings, limits, zero_transit_reasons
 
 
-def _collect_input_hashes(explicit_props: dict[str, str]) -> dict[str, str]:
-    """Hash input tables and household files when explicit census/input directories are configured."""
+def _expand_pflow_home(raw: str) -> str:
+    value = raw.strip()
+    if "${PFLOW_HOME}" in value:
+        value = value.replace("${PFLOW_HOME}", merge_activity.default_pflow_home())
+    return value
+
+
+def _collect_input_hashes(repo_props: dict[str, str]) -> dict[str, str]:
+    """Hash input tables and household files from repo/run layered config (with ${PFLOW_HOME} expanded)."""
     hashes: dict[str, str] = {}
-    census_raw = explicit_props.get("v33.census.root") or explicit_props.get("legacy.stat.root")
-    if census_raw:
-        census_dir = Path(census_raw)
+    census_raw = repo_props.get("v33.census.root") or repo_props.get("legacy.stat.root")
+    if census_raw and census_raw.strip():
+        census_dir = Path(_expand_pflow_home(census_raw))
         if census_dir.is_dir():
             for rate_name in (
                 "pre_labor_rate.csv",
@@ -241,14 +274,20 @@ def _collect_input_hashes(explicit_props: dict[str, str]) -> dict[str, str]:
                     if p.is_file() and p.name.endswith(".csv"):
                         hashes[f"census/kajiwara/{p.name}"] = _sha256(p)
 
-    input_raw = explicit_props.get("inputDir")
-    if input_raw:
-        input_dir = Path(input_raw)
-        if input_dir.is_dir():
-            for p in sorted(input_dir.rglob("*")):
-                if p.is_file():
-                    rel = p.relative_to(input_dir).as_posix()
-                    hashes[f"input/{rel}"] = _sha256(p)
+    input_raw = repo_props.get("inputDir")
+    input_dir: Path | None = None
+    if input_raw and input_raw.strip():
+        input_dir = Path(_expand_pflow_home(input_raw))
+    else:
+        root_raw = repo_props.get("root")
+        if root_raw and root_raw.strip():
+            input_dir = Path(_expand_pflow_home(root_raw)) / "processing"
+
+    if input_dir is not None and input_dir.is_dir():
+        for p in sorted(input_dir.rglob("*")):
+            if p.is_file():
+                rel = p.relative_to(input_dir).as_posix()
+                hashes[f"input/{rel}"] = _sha256(p)
     return dict(sorted(hashes.items()))
 
 
@@ -365,8 +404,22 @@ def build(
 
     if trip_step not in ("plain", "routed"):
         raise ValueError(f"trip_step must be 'plain' or 'routed', got {trip_step!r}")
-    if not name or "/" in name or "\\" in name:
+    if (
+        not name
+        or name.strip() != name
+        or name in (".", "..")
+        or "/" in name
+        or "\\" in name
+    ):
         raise ValueError(f"Invalid release name: {name!r}")
+
+    target_name = f"{name}{BASELINE_SUFFIX}" if report_only else name
+    release_dir = dest_root / target_name
+    _check_not_in_census_person(dest_root / name)
+    _check_not_in_census_person(release_dir)
+    if report_only:
+        _check_not_in_releases(dest_root / name)
+        _check_not_in_releases(release_dir)
 
     start_file = run_dir / START_FILE
     if not start_file.is_file():
@@ -374,8 +427,6 @@ def build(
     start_facts = json.loads(start_file.read_text(encoding="utf-8"))
     resolved_repo = _verify_git_provenance(start_facts, repo)
 
-    target_name = f"{name}{BASELINE_SUFFIX}" if report_only else name
-    release_dir = dest_root / target_name
     if release_dir.exists() or (dest_root / name).exists():
         raise FileExistsError(f"Target release folder already exists under {dest_root}: {target_name}")
 
@@ -403,9 +454,13 @@ def build(
     if abs(float(person_facts["sampling_fraction"]) - sampling_fraction) > 1e-12:
         raise ValueError("sampling_fraction mismatch between start file and person_facts.json")
 
-    layered_props, explicit_props = _load_layered_properties(resolved_repo, run_dir)
+    prefecture = start_facts.get("prefecture")
+    layered_props, repo_props = _load_layered_properties(
+        resolved_repo, run_dir, int(prefecture) if prefecture is not None else None
+    )
+    layered_props["run.number"] = str(int(run_number))
     settings, limits, zero_transit_reasons = _build_settings(layered_props)
-    inputs = _collect_input_hashes(explicit_props)
+    inputs = _collect_input_hashes(repo_props)
     disclosures = _load_disclosures(resolved_repo)
 
     release_dir.mkdir(parents=True, exist_ok=False)
@@ -427,8 +482,10 @@ def build(
 
         check_nums = [str(i) for i in range(1, 9 if same_people_as is not None else 8)]
         gen_code_clean = {
-            k: start_facts["generating_code"][k]
-            for k in ("branch", "clean", "commit", "repository")
+            "branch": start_facts["generating_code"]["branch"],
+            "clean": start_facts["generating_code"]["clean"],
+            "commit": start_facts["generating_code"]["commit"],
+            "repository": strip_url_userinfo(str(start_facts["generating_code"]["repository"])),
         }
 
         facts: dict = {

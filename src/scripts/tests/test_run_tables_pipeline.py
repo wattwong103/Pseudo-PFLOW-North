@@ -95,3 +95,25 @@ def test_main_prints_four_commands_in_order_without_running_by_default(tmp_path,
     assert "pseudo.pre.PersonFactsGenerator" in lines[1]
     assert "pseudo.gen.ActivityGenerator" in lines[2]
     assert "pseudo.gen.TripGenerator" in lines[3]
+
+
+def test_start_strips_git_remote_userinfo_and_records_prefecture(tmp_path):
+    repo = _init_git_repo(tmp_path / "repo_remote")
+    subprocess.run(
+        [
+            "git",
+            "remote",
+            "add",
+            "origin",
+            "https://alice:ghp_supersecret_token_999@github.com/example/Pseudo-PFLOW.git",
+        ],
+        cwd=repo,
+        check=True,
+    )
+    run_dir = tmp_path / "run_pref"
+    facts = run_tables_pipeline.start(run_dir, repo, 1, 1, 0.5, "plain", prefecture=13)
+    raw = (run_dir / "run_facts.start.json").read_text(encoding="utf-8")
+    assert "ghp_supersecret_token_999" not in raw
+    assert "alice" not in raw
+    assert facts["generating_code"]["repository"] == "https://github.com/example/Pseudo-PFLOW.git"
+    assert facts["prefecture"] == 13

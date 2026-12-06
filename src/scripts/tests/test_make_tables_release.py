@@ -299,3 +299,95 @@ def test_same_people_as_is_passed_to_the_checker(tmp_path):
         )
     assert any(f.check == "8" for f in exc_info.value.findings)
     assert not (dest / "v3.3-plain-20261207-d3-s50").exists()
+
+
+def test_config_local_and_pflow_home_and_root_fallback_populate_input_hashes(tmp_path, monkeypatch):
+    repo = _init_git_repo(tmp_path / "repo_inputs")
+    fake_pflow_home = tmp_path / "pflow_home"
+    census_dir = fake_pflow_home / "data" / "census"
+    (census_dir / "kajiwara").mkdir(parents=True)
+    (census_dir / "pre_labor_rate.csv").write_text("col1,col2\n1,2\n", encoding="utf-8")
+    (census_dir / "kajiwara" / "13101_households.csv").write_text("h1,h2\n1,2\n", encoding="utf-8")
+
+    proc_dir = fake_pflow_home / "data_root" / "processing"
+    proc_dir.mkdir(parents=True)
+    (proc_dir / "city_boundary.csv").write_text("gcode\n13101\n", encoding="utf-8")
+
+    res_dir = repo / "src" / "main" / "resources"
+    res_dir.mkdir(parents=True)
+    (res_dir / "config.properties").write_text(
+        "legacy.stat.root=${PFLOW_HOME}/data/census/\n"
+        "api.tls.trustStore=${PFLOW_HOME}/certs/relay.p12\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "add base config"], cwd=repo, check=True, capture_output=True)
+
+    # gitignore config.local.properties as in real repo so repo stays clean.
+    (repo / ".gitignore").write_text("src/main/resources/config.local.properties\n", encoding="utf-8")
+    subprocess.run(["git", "add", ".gitignore"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "ignore local config"], cwd=repo, check=True, capture_output=True)
+
+    (res_dir / "config.local.properties").write_text(
+        "root=${PFLOW_HOME}/data_root\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setenv("PFLOW_HOME", fake_pflow_home.as_posix())
+    run_dir = _assemble_run_folder_from_example(tmp_path, repo, "run_local_inputs")
+    dest = tmp_path / "out"
+    rel = make_tables_release.build(run_dir, 1, "plain", dest, "v3.3-plain-20261207-inp-s50")
+
+    facts = json.loads((rel / "run_facts.json").read_text(encoding="utf-8"))
+    assert "census/pre_labor_rate.csv" in facts["inputs"]
+    assert "census/kajiwara/13101_households.csv" in facts["inputs"]
+    assert "input/city_boundary.csv" in facts["inputs"]
+    assert "api.tls.trustStore" not in facts["settings"]["resolved"]
+
+
+def test_prefecture_layer_and_multiday_run_number_sync_and_name_guards(tmp_path):
+    repo = _init_git_repo(tmp_path / "repo_pref")
+    res_dir = repo / "src" / "main" / "resources"
+    res_dir.mkdir(parents=True)
+    (res_dir / "config.properties").write_text("max.walk.distance=3000.0\n", encoding="utf-8")
+    (res_dir / "config.pref.13.properties").write_text("max.walk.distance=2500.0\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "add pref config"], cwd=repo, check=True, capture_output=True)
+
+    run_dir = _assemble_run_folder_from_example(tmp_path, repo, "run_pref_multiday", run_number=1)
+    # Record prefecture=13 in start file (as run_tables_pipeline --prefecture 13 writes).
+    start_path = run_dir / "run_facts.start.json"
+    sf = json.loads(start_path.read_text(encoding="utf-8"))
+    sf["prefecture"] = 13
+    start_path.write_text(json.dumps(sf, indent=2) + "\n", encoding="utf-8")
+
+    # Remove pipeline.properties override of max.walk.distance so config.pref.13.properties takes effect,
+    # while leaving run.number=1 in pipeline.properties and copying day 1 outputs to days/2/.
+    pipe_path = run_dir / "pipeline.properties"
+    filtered = [
+        ln for ln in pipe_path.read_text(encoding="utf-8").splitlines()
+        if not ln.startswith("max.walk.distance=")
+    ]
+    pipe_path.write_text("\n".join(filtered) + "\n", encoding="utf-8")
+    shutil.copytree(run_dir / "days" / "1", run_dir / "days" / "2")
+
+    dest = tmp_path / "out"
+    rel2 = make_tables_release.build(run_dir, 2, "plain", dest, "v3.3-plain-20261207-d2pref-s50")
+    facts = json.loads((rel2 / "run_facts.json").read_text(encoding="utf-8"))
+    assert facts["run_number"] == 2
+    assert facts["settings"]["resolved"]["run.number"] == "2"
+    assert facts["settings"]["max_walk_m"] == pytest.approx(2500.0)
+
+    # Destination and name edge-case guards:
+    # 1) dest_root=.../data/census with name="person" must be refused!
+    with pytest.raises(ValueError, match=r"data/census/person"):
+        make_tables_release.build(run_dir, 2, "plain", tmp_path / "data" / "census", "person")
+    # 2) report_only with dest_root=.../10_people and name="releases" must be refused!
+    with pytest.raises(ValueError, match=r"10_people/releases"):
+        make_tables_release.build(
+            run_dir, 2, "plain", tmp_path / "10_people", "releases", report_only=True
+        )
+    # 3) Whitespace-padded or dot names must be refused!
+    for bad_name in (" bad", "bad ", ".", ".."):
+        with pytest.raises(ValueError):
+            make_tables_release.build(run_dir, 2, "plain", dest, bad_name)

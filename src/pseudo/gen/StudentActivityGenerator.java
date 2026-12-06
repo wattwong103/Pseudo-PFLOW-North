@@ -17,6 +17,7 @@ import pseudo.acs.MNLParamAccessor;
 import pseudo.acs.MkChainAccessor;
 import pseudo.acs.PersonAccessor;
 import pseudo.acs.SchoolRefAccessor;
+import pseudo.core.Stream;
 import pseudo.pre.AnchorChooser;
 import pseudo.res.Activity;
 import pseudo.res.City;
@@ -106,7 +107,7 @@ public class StudentActivityGenerator extends AbstractActivityGenerator {
 			return transition;
 		}
 		
-		private GLonLat choiceSchool(GLonLat gloc, Person person) {
+		private GLonLat choiceSchool(GLonLat gloc, Person person, Stream s) {
 			ELabor labor = person.getLabor();
 			if (labor == ELabor.PRIMARY_SCHOOL) {
 				HouseHold household = person.getParent();
@@ -116,10 +117,10 @@ public class StudentActivityGenerator extends AbstractActivityGenerator {
 				return household.getSecondarySchool();
 			}
 			return AnchorChooser.choiceStudentDrawnSchool(
-					japan, odAcs, gloc, person.getGender(), labor, StudentActivityGenerator.this::getRandom);
+					japan, odAcs, gloc, person.getGender(), labor, s::nextDouble);
 		}
 			
-		private int createActivity(HouseHold household, Person person) {
+		private int createActivity(HouseHold household, Person person, Stream s) {
 			GLonLat home = new GLonLat(household.getHome(), household.getGcode());
 			EGender fixedGender = EGender.MALE;	// Fixed value
 			EGender gender = person.getGender();
@@ -141,20 +142,24 @@ public class StudentActivityGenerator extends AbstractActivityGenerator {
 				ETransition transition = null;
 				List<Double> probs = mkAcs.getProbs(i, prePurpose);
 
-				double randomValue = getRandom();
+				double randomValue = s.nextDouble();
 				int choice = Roulette.choiceOrFirst(probs, randomValue);
 				transition = mkAcs.getTransition(choice);
 				EPurpose purpose = transition.getPurpose();
 				
 				if (transition != ETransition.STAY) {
-					if (transition == ETransition.HOME) {
-						curloc = home;
-					}else if (transition == ETransition.SCHOOL) {
-						curloc = person.hasOffice() ? person.getOffice() : choiceSchool(curloc, person); 
-						person.setOffice(curloc);
-					}else {
-						transition = freeTransitionFilter(transition);
-						curloc = choiceFreeDestination(curloc, transition, true, gender, person.getLabor());
+					try {
+						if (transition == ETransition.HOME) {
+							curloc = home;
+						}else if (transition == ETransition.SCHOOL) {
+							curloc = person.hasOffice() ? person.getOffice() : choiceSchool(curloc, person, s); 
+							person.setOffice(curloc);
+						}else {
+							transition = freeTransitionFilter(transition);
+							curloc = choiceFreeDestination(curloc, transition, true, gender, person.getLabor(), s::nextDouble);
+						}
+					} catch (Roulette.NoWeight e) {
+						curloc = null;
 					}
 					
 					if (curloc == null) {
@@ -175,7 +180,8 @@ public class StudentActivityGenerator extends AbstractActivityGenerator {
 		
 		private void process(HouseHold household) {
 			for (Person person : household.getListPersons()) {
-				int res = createActivity(household, person);
+				Stream s = activityStream(person.getId());
+				int res = createActivity(household, person, s);
 				if (res == 0) {
 					int motif = setMotif(person);
 					synchronized(mapMotif) {
@@ -363,6 +369,7 @@ public class StudentActivityGenerator extends AbstractActivityGenerator {
 				System.err.println("Household directory not found: " + householdDir.getAbsolutePath());
 				continue;
 			}
+			Arrays.sort(houseFiles, Comparator.comparing(File::getName));
 			for (File file : houseFiles) {
 				if (file.getName().contains(".csv")) {
 					String name = file.getName();

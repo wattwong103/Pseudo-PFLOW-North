@@ -4,6 +4,8 @@ import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -13,6 +15,7 @@ import java.util.concurrent.Callable;
 import jp.ac.ut.csis.pflow.routing4.res.Network;
 import org.opengis.referencing.FactoryException;
 import pseudo.acs.*;
+import pseudo.core.Stream;
 import pseudo.res.Activity;
 import pseudo.res.EGender;
 import pseudo.res.ELabor;
@@ -73,7 +76,7 @@ public class NonCommuterActivityGenerator extends AbstractActivityGenerator {
 			return transition;
 		}
 
-		private int createActivities(HouseHold household, Person person) {
+		private int createActivities(HouseHold household, Person person, Stream s) {
 			GLonLat home = new GLonLat(household.getHome(), household.getGcode());
 			EGender gender = person.getGender();
 
@@ -94,7 +97,7 @@ public class NonCommuterActivityGenerator extends AbstractActivityGenerator {
 				ETransition transition = null;
 				List<Double> probs = mkAcs.getProbs(i, prePurpose);
 
-				double randomValue = getRandom();
+				double randomValue = s.nextDouble();
 				int choice = Roulette.choiceOrFirst(probs, randomValue);
 				transition = mkAcs.getTransition(choice);
 				transition = freeTransitionFilter(transition);
@@ -103,8 +106,13 @@ public class NonCommuterActivityGenerator extends AbstractActivityGenerator {
 
 				if (transition != ETransition.STAY) {
 					// choose a destination
-					curloc = transition!=ETransition.HOME ?
-							choiceFreeDestination(curloc, transition, senior, gender, person.getLabor()) : home;
+					try {
+						curloc = transition != ETransition.HOME
+								? choiceFreeDestination(curloc, transition, senior, gender, person.getLabor(), s::nextDouble)
+								: home;
+					} catch (Roulette.NoWeight e) {
+						curloc = null;
+					}
 					if (curloc == null) {
 						person.getActivities().clear();
 						person.addAcitivity(homeAct);
@@ -123,7 +131,8 @@ public class NonCommuterActivityGenerator extends AbstractActivityGenerator {
 
 		private void process(HouseHold household) {
 			for (Person person : household.getListPersons()) {
-				int res = createActivities(household, person);
+				Stream s = activityStream(person.getId());
+				int res = createActivities(household, person, s);
 				if (res == 0) {
 					int motif = setMotif(person);
 					synchronized(mapMotif) {
@@ -262,6 +271,7 @@ public class NonCommuterActivityGenerator extends AbstractActivityGenerator {
 				System.err.println("Household directory not found: " + householdDir.getAbsolutePath());
 				continue;
 			}
+			Arrays.sort(houseFiles, Comparator.comparing(File::getName));
 			for (File file : houseFiles) {
 				if (file.getName().contains(".csv")) {
 					// load household

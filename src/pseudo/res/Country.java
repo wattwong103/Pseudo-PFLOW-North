@@ -1,6 +1,7 @@
 package pseudo.res;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -55,6 +56,7 @@ public class Country{
 				res.add((City)e);
 			}
 		}
+		res.sort(Comparator.comparing(City::getId));
 		return res;
 	}
 	

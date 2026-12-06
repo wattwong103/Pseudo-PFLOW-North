@@ -13,6 +13,7 @@ import pseudo.acs.DataAccessor;
 import pseudo.acs.MNLParamAccessor;
 import pseudo.acs.MkChainAccessor;
 import pseudo.acs.PersonAccessor;
+import pseudo.core.Stream;
 import pseudo.pre.AnchorChooser;
 import pseudo.res.Activity;
 import pseudo.res.EGender;
@@ -62,8 +63,8 @@ public class CommuterActivityGenerator extends AbstractActivityGenerator {
 			this.total = error = 0;
 		}	
 		
-		private GLonLat choiceOffice(GLonLat home, EGender gender) {
-			return AnchorChooser.choiceOffice(japan, odAcs, home, gender, CommuterActivityGenerator.this::getRandom);
+		private GLonLat choiceOffice(GLonLat home, EGender gender, Stream s) {
+			return AnchorChooser.choiceOffice(japan, odAcs, home, gender, s::nextDouble);
 		}
 
 		private ETransition freeTransitionFilter(ETransition transition) {
@@ -79,7 +80,7 @@ public class CommuterActivityGenerator extends AbstractActivityGenerator {
 			return transition;
 		}
 		
-		private int createActivities(HouseHold household, Person person) {
+		private int createActivities(HouseHold household, Person person, Stream s) {
 			GLonLat home = new GLonLat(household.getHome(), household.getGcode());
 			EGender gender = person.getGender();
 		
@@ -99,7 +100,7 @@ public class CommuterActivityGenerator extends AbstractActivityGenerator {
 				ETransition transition = null;
 				List<Double> probs = mkAcs.getProbs(i, prePurpose);
 
-				double randomValue = getRandom();
+				double randomValue = s.nextDouble();
 				int choice = Roulette.choiceOrFirst(probs, randomValue);
 				transition = mkAcs.getTransition(choice);
 				
@@ -107,14 +108,18 @@ public class CommuterActivityGenerator extends AbstractActivityGenerator {
 				
 				if (transition != ETransition.STAY) {
 					// choice destination
-					if (transition == ETransition.HOME) {
-						curloc = home;
-					}else if (transition == ETransition.OFFICE) {
-						curloc = person.hasOffice() ? person.getOffice() : choiceOffice(home, gender); 
-						person.setOffice(curloc);
-					}else {
-						transition = freeTransitionFilter(transition);
-						curloc = choiceFreeDestination(curloc, transition, senior, gender, person.getLabor());
+					try {
+						if (transition == ETransition.HOME) {
+							curloc = home;
+						}else if (transition == ETransition.OFFICE) {
+							curloc = person.hasOffice() ? person.getOffice() : choiceOffice(home, gender, s); 
+							person.setOffice(curloc);
+						}else {
+							transition = freeTransitionFilter(transition);
+							curloc = choiceFreeDestination(curloc, transition, senior, gender, person.getLabor(), s::nextDouble);
+						}
+					} catch (Roulette.NoWeight e) {
+						curloc = null;
 					}
 					if (curloc == null) {
 						person.getActivities().clear();
@@ -129,15 +134,13 @@ public class CommuterActivityGenerator extends AbstractActivityGenerator {
 					prePurpose = purpose;
 				}
 			}
-//			if(person.getActivities().size()==1){
-//				System.out.println("===================================================");
-//			}
 			return 0;
 		}
 		
 		private void process(HouseHold household) {
 			for (Person person : household.getListPersons()) {
-				int res = createActivities(household, person);
+				Stream s = activityStream(person.getId());
+				int res = createActivities(household, person, s);
 				if (res == 0) {
 					int motif = setMotif(person);
 					synchronized(mapMotif) {
@@ -258,6 +261,7 @@ public class CommuterActivityGenerator extends AbstractActivityGenerator {
                 System.err.println("Household directory not found: " + householdDir.getAbsolutePath());
                 continue;
             }
+            Arrays.sort(houseFiles, Comparator.comparing(File::getName));
             for (File file : houseFiles) {
                 if (file.getName().contains(".csv")) {
                     List<HouseHold> households = PersonAccessor.load(file.getAbsolutePath(), new ELabor[]{ELabor.WORKER}, mfactor);

@@ -31,6 +31,7 @@ public final class RunFolder {
 
 	private static final Pattern PREF_DIR_PATTERN = Pattern.compile("[0-9]{2}");
 	private static final Pattern POP_FILE_PATTERN = Pattern.compile("population_([0-9]{5})\\.csv");
+	private static final Pattern PERSONS_FILE_PATTERN = Pattern.compile("persons_([0-9]{5})\\.csv");
 
 	private final Path dir;
 
@@ -135,6 +136,49 @@ public final class RunFolder {
 			}
 		} catch (IOException e) {
 			throw new UncheckedIOException("Failed to list population files in " + popRoot, e);
+		}
+		found.sort(Comparator.comparing(p -> p.getFileName().toString()));
+		return Collections.unmodifiableList(found);
+	}
+
+	public List<Path> listPersonsFiles() {
+		Path personsRoot = dir.resolve("tables").resolve("persons");
+		if (!Files.exists(personsRoot)) {
+			return Collections.emptyList();
+		}
+		if (!Files.isDirectory(personsRoot)) {
+			throw new IllegalStateException("Expected directory at " + personsRoot);
+		}
+		List<Path> found = new ArrayList<>();
+		try {
+			List<Path> prefDirs;
+			try (java.util.stream.Stream<Path> s = Files.list(personsRoot)) {
+				prefDirs = s.sorted(Comparator.comparing(p -> p.getFileName().toString()))
+						.collect(Collectors.toList());
+			}
+			for (Path prefDir : prefDirs) {
+				String prefName = prefDir.getFileName().toString();
+				if (!Files.isDirectory(prefDir) || !PREF_DIR_PATTERN.matcher(prefName).matches()) {
+					throw new IllegalStateException("Unexpected entry in persons folder: " + prefDir);
+				}
+				List<Path> files;
+				try (java.util.stream.Stream<Path> s = Files.list(prefDir)) {
+					files = s.sorted(Comparator.comparing(p -> p.getFileName().toString()))
+							.collect(Collectors.toList());
+				}
+				for (Path file : files) {
+					String fileName = file.getFileName().toString();
+					Matcher m = PERSONS_FILE_PATTERN.matcher(fileName);
+					if (!Files.isRegularFile(file) || !m.matches()
+							|| !m.group(1).substring(0, 2).equals(prefName)) {
+						throw new IllegalStateException(
+								"Unexpected file in persons prefecture folder: " + file);
+					}
+					found.add(file);
+				}
+			}
+		} catch (IOException e) {
+			throw new UncheckedIOException("Failed to list persons files in " + personsRoot, e);
 		}
 		found.sort(Comparator.comparing(p -> p.getFileName().toString()));
 		return Collections.unmodifiableList(found);

@@ -119,10 +119,11 @@ public class NonCommuterActivityGenerator extends AbstractActivityGenerator {
 			if (dest.placeFallback() == 1) {
 				counts.note(gcode, "place_fallback", 1L);
 			}
+			int transitionS = i + s.nextInt(timeInterval);
 			curloc = dest.point();
 			acts.add(new GeneratedActivity(
 					acts.size() + 1,
-					i,
+					transitionS,
 					purpose.getId(),
 					curloc.getLon(),
 					curloc.getLat(),
@@ -192,8 +193,9 @@ public class NonCommuterActivityGenerator extends AbstractActivityGenerator {
 						continue;
 					}
 
+					int transitionS = i + s.nextInt(timeInterval);
 					curloc = nextLoc;
-					preAct = NonCommuterActivityGenerator.createActivity(preAct, curloc, i, 3600*24, purpose);
+					preAct = NonCommuterActivityGenerator.createActivity(preAct, curloc, transitionS, 3600*24, purpose);
 					person.getActivities().add(preAct);
 
 					prePurpose = purpose;

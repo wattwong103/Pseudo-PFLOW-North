@@ -32,6 +32,7 @@ public final class RunFolder {
 	private static final Pattern PREF_DIR_PATTERN = Pattern.compile("[0-9]{2}");
 	private static final Pattern POP_FILE_PATTERN = Pattern.compile("population_([0-9]{5})\\.csv");
 	private static final Pattern PERSONS_FILE_PATTERN = Pattern.compile("persons_([0-9]{5})\\.csv");
+	private static final Pattern ACTIVITIES_FILE_PATTERN = Pattern.compile("activities_([0-9]{5})\\.csv");
 
 	private final Path dir;
 
@@ -96,6 +97,91 @@ public final class RunFolder {
 
 	public Path personFactsFile() {
 		return dir.resolve("facts").resolve("person_facts.json");
+	}
+
+	public Path claimActivities(long runNumber) {
+		requireNonNegativeRunNumber(runNumber);
+		return claim("activities_" + runNumber);
+	}
+
+	public Path activitiesFile(long runNumber, String gcode) {
+		requireNonNegativeRunNumber(runNumber);
+		PersonId.of(gcode, 0L, 1);
+		String pref = gcode.substring(0, 2);
+		return dir.resolve("days")
+				.resolve(Long.toString(runNumber))
+				.resolve("activities")
+				.resolve(pref)
+				.resolve("activities_" + gcode + ".csv");
+	}
+
+	public Path daysInFile(long runNumber, String gcode) {
+		requireNonNegativeRunNumber(runNumber);
+		PersonId.of(gcode, 0L, 1);
+		String pref = gcode.substring(0, 2);
+		return dir.resolve("days")
+				.resolve(Long.toString(runNumber))
+				.resolve("activities")
+				.resolve(pref)
+				.resolve("daysin_" + gcode + ".csv");
+	}
+
+	public Path activityCountsFile(long runNumber) {
+		requireNonNegativeRunNumber(runNumber);
+		return dir.resolve("days")
+				.resolve(Long.toString(runNumber))
+				.resolve("activity_counts.json");
+	}
+
+	public List<Path> listActivitiesFiles(long runNumber) {
+		requireNonNegativeRunNumber(runNumber);
+		Path actRoot = dir.resolve("days").resolve(Long.toString(runNumber)).resolve("activities");
+		if (!Files.exists(actRoot)) {
+			return Collections.emptyList();
+		}
+		if (!Files.isDirectory(actRoot)) {
+			throw new IllegalStateException("Expected directory at " + actRoot);
+		}
+		List<Path> found = new ArrayList<>();
+		try {
+			List<Path> prefDirs;
+			try (java.util.stream.Stream<Path> s = Files.list(actRoot)) {
+				prefDirs = s.sorted(Comparator.comparing(p -> p.getFileName().toString()))
+						.collect(Collectors.toList());
+			}
+			for (Path prefDir : prefDirs) {
+				String prefName = prefDir.getFileName().toString();
+				if (!Files.isDirectory(prefDir) || !PREF_DIR_PATTERN.matcher(prefName).matches()) {
+					throw new IllegalStateException("Unexpected entry in activities folder: " + prefDir);
+				}
+				List<Path> files;
+				try (java.util.stream.Stream<Path> s = Files.list(prefDir)) {
+					files = s.sorted(Comparator.comparing(p -> p.getFileName().toString()))
+							.filter(p -> p.getFileName().toString().startsWith("activities_"))
+							.collect(Collectors.toList());
+				}
+				for (Path file : files) {
+					String fileName = file.getFileName().toString();
+					Matcher m = ACTIVITIES_FILE_PATTERN.matcher(fileName);
+					if (!Files.isRegularFile(file) || !m.matches()
+							|| !m.group(1).substring(0, 2).equals(prefName)) {
+						throw new IllegalStateException(
+								"Unexpected file in activities prefecture folder: " + file);
+					}
+					found.add(file);
+				}
+			}
+		} catch (IOException e) {
+			throw new UncheckedIOException("Failed to list activities files in " + actRoot, e);
+		}
+		found.sort(Comparator.comparing(p -> p.getFileName().toString()));
+		return Collections.unmodifiableList(found);
+	}
+
+	private static void requireNonNegativeRunNumber(long runNumber) {
+		if (runNumber < 0L) {
+			throw new IllegalArgumentException("run.number must be >= 0, got " + runNumber);
+		}
 	}
 
 	public List<Path> listPopulationFiles() {

@@ -247,13 +247,27 @@ public class ActivityStreamsTest {
 
 		List<Path> relFilesA = listRelativeFiles(daysDirA);
 		List<Path> relFilesB = listRelativeFiles(daysDirB);
-		assertFalse(relFilesA.isEmpty(), "expected activity output files under days/1");
+		assertEquals(
+				Arrays.asList(
+						Paths.get("activities/13/activities_13101.csv"),
+						Paths.get("activities/13/activities_13102.csv"),
+						Paths.get("activities/13/daysin_13101.csv"),
+						Paths.get("activities/13/daysin_13102.csv"),
+						Paths.get("activity_counts.json")),
+				relFilesA);
 		assertEquals(relFilesA, relFilesB);
 		for (Path rel : relFilesA) {
 			assertArrayEquals(
 					Files.readAllBytes(daysDirA.resolve(rel)),
 					Files.readAllBytes(daysDirB.resolve(rel)),
 					"mismatch between JVM forks on " + rel);
+		}
+		for (String gcode : new String[]{"13101", "13102"}) {
+			assertEquals(
+					pseudo.acs.ActivityHandoffAccessor.read(
+							rfA.activitiesFile(1L, gcode), rfA.daysInFile(1L, gcode)),
+					pseudo.acs.ActivityHandoffAccessor.read(
+							rfB.activitiesFile(1L, gcode), rfB.daysInFile(1L, gcode)));
 		}
 
 		// Also verify ActivityGenerator.main validates RunFolder before opening missing input paths.

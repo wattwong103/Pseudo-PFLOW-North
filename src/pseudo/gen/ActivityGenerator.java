@@ -1,12 +1,12 @@
 package pseudo.gen;
 
-import java.io.BufferedWriter;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -20,6 +20,9 @@ import java.util.TreeMap;
 
 import org.opengis.referencing.FactoryException;
 
+import pseudo.acs.ActivityHandoffAccessor;
+import pseudo.acs.ActivityHandoffAccessor.ActivityRow;
+import pseudo.acs.ActivityHandoffAccessor.PersonDayInput;
 import pseudo.acs.HolydayAccessor;
 import pseudo.acs.MNLParamAccessor;
 import pseudo.acs.MkChainAccessor;
@@ -29,7 +32,6 @@ import pseudo.acs.PersonsTableAccessor.PersonRow;
 import pseudo.acs.SchoolRefAccessor;
 import pseudo.core.Draw;
 import pseudo.core.FailureCounts;
-import pseudo.core.PointFormat;
 import pseudo.core.RunFolder;
 import pseudo.core.Streams;
 import pseudo.gen.AbstractActivityGenerator.V33PersonInput;
@@ -45,7 +47,8 @@ import utils.ConfigLoader;
  * V3.3 mainline activity generator.
  * Reads kept persons and household coordinates from {@code tables/persons} and {@code tables/households},
  * draws each worker's daily working status from {@code Streams.of(runNumber, DAY_OFF, personId)},
- * and generates daily activity chains using {@code Streams.of(runNumber, ACTIVITY, personId)}.
+ * generates daily activity chains using {@code Streams.of(runNumber, ACTIVITY, personId)},
+ * and writes {@code activities_<gcode>.csv}, {@code daysin_<gcode>.csv}, and {@code activity_counts.json}.
  */
 public class ActivityGenerator {
 
@@ -162,7 +165,16 @@ public class ActivityGenerator {
 			Properties prop,
 			long runNumber,
 			HolydayAccessor holydayAcs) throws FactoryException {
+		Objects.requireNonNull(run, "run");
 		Objects.requireNonNull(prop, "prop");
+		if (runNumber < 0L) {
+			throw new IllegalArgumentException("run.number must be >= 0, got " + runNumber);
+		}
+		if (Files.exists(run.dir().resolve(".activities_" + runNumber + ".started"))) {
+			run.claimActivities(runNumber);
+		}
+		MkChainAccessor.parseTimeInterval(prop);
+		AbstractActivityGenerator.parseMinDistance(prop);
 		Path inputDir = resolveInputDir(prop);
 		ReferenceData ref = PersonFactsGenerator.loadReferenceData(inputDir);
 		return generate(run, prop, runNumber, holydayAcs, ref, inputDir, -1);
@@ -185,6 +197,15 @@ public class ActivityGenerator {
 			throw new IllegalArgumentException("run.number must be >= 0, got " + runNumber);
 		}
 
+		// Refuse a second start into the same runNumber immediately.
+		if (Files.exists(run.dir().resolve(".activities_" + runNumber + ".started"))) {
+			run.claimActivities(runNumber);
+		}
+
+		// Validate settings and persons inputs before claiming the step marker on a fresh runNumber.
+		MkChainAccessor.parseTimeInterval(prop);
+		AbstractActivityGenerator.parseMinDistance(prop);
+
 		List<Path> allPersonsFiles = run.listPersonsFiles();
 		if (allPersonsFiles.isEmpty()) {
 			throw new IllegalStateException("No persons files found in " + run.dir());
@@ -202,6 +223,8 @@ public class ActivityGenerator {
 			throw new IllegalStateException(
 					"No persons files found for prefecture " + prefFilter + " in " + run.dir());
 		}
+
+		run.claimActivities(runNumber);
 
 		Properties runProp = new Properties();
 		for (String name : prop.stringPropertyNames()) {
@@ -305,57 +328,58 @@ public class ActivityGenerator {
 				cityPlans.addAll(student.assignV33(studentInputs, failureCounts));
 				cityPlans.sort(Comparator.comparingLong(PersonDayPlan::personId));
 
-				writeInterimActivities(run, runNumber, gcode, cityPlans);
+				List<PersonDayInput> handoffRows = toHandoffInputs(cityPlans);
+				ActivityHandoffAccessor.write(
+						run.activitiesFile(runNumber, gcode),
+						run.daysInFile(runNumber, gcode),
+						handoffRows);
+
 				plansByCity.put(gcode, cityPlans);
 			}
 		}
 
+		writeActivityCounts(run.activityCountsFile(runNumber), failureCounts);
 		return new RunResult(runNumber, plansByCity, failureCounts);
 	}
 
-	private static void writeInterimActivities(
-			RunFolder run,
-			long runNumber,
-			String gcode,
-			List<PersonDayPlan> plans) {
-		String pref = gcode.substring(0, 2);
-		Path outFile = run.dir()
-				.resolve("days")
-				.resolve(Long.toString(runNumber))
-				.resolve("activities")
-				.resolve(pref)
-				.resolve("activities_" + gcode + ".csv");
-		try {
-			Files.createDirectories(outFile.getParent());
-			try (BufferedWriter bw = Files.newBufferedWriter(outFile, StandardCharsets.UTF_8)) {
-				bw.write("person_id,seq,transition_s,purpose,lon,lat,place_kind,place_fallback,labor_today,dropped_activities\n");
-				for (PersonDayPlan plan : plans) {
-					for (GeneratedActivity a : plan.activities()) {
-						bw.write(Long.toString(plan.personId()));
-						bw.write(',');
-						bw.write(Integer.toString(a.seq()));
-						bw.write(',');
-						bw.write(Long.toString(a.transitionS()));
-						bw.write(',');
-						bw.write(Integer.toString(a.purpose()));
-						bw.write(',');
-						bw.write(PointFormat.lonLat(a.lon()));
-						bw.write(',');
-						bw.write(PointFormat.lonLat(a.lat()));
-						bw.write(',');
-						bw.write(a.placeKind());
-						bw.write(',');
-						bw.write(Integer.toString(a.placeFallback()));
-						bw.write(',');
-						bw.write(Integer.toString(plan.laborToday()));
-						bw.write(',');
-						bw.write(Integer.toString(plan.droppedActivities()));
-						bw.write('\n');
-					}
-				}
+	private static List<PersonDayInput> toHandoffInputs(List<PersonDayPlan> plans) {
+		List<PersonDayInput> out = new ArrayList<>(plans.size());
+		for (PersonDayPlan plan : plans) {
+			List<ActivityRow> rows = new ArrayList<>(plan.activities().size());
+			for (GeneratedActivity a : plan.activities()) {
+				rows.add(new ActivityRow(
+						plan.personId(),
+						a.seq(),
+						a.transitionS(),
+						a.purpose(),
+						a.lon(),
+						a.lat(),
+						a.placeKind(),
+						a.placeFallback()));
 			}
+			out.add(new PersonDayInput(
+					plan.personId(),
+					plan.laborToday(),
+					plan.droppedActivities(),
+					rows));
+		}
+		return out;
+	}
+
+	private static void writeActivityCounts(Path path, FailureCounts counts) {
+		try {
+			Path parent = path.getParent();
+			if (parent != null) {
+				Files.createDirectories(parent);
+			}
+			Files.writeString(
+					path,
+					counts.toJson(),
+					StandardCharsets.UTF_8,
+					StandardOpenOption.CREATE_NEW,
+					StandardOpenOption.WRITE);
 		} catch (IOException e) {
-			throw new UncheckedIOException("Failed to write activity output " + outFile, e);
+			throw new UncheckedIOException("Failed to write activity_counts.json to " + path, e);
 		}
 	}
 

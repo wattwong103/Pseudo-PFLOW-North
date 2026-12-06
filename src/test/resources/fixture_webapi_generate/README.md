@@ -73,8 +73,9 @@ with fare 0, which is dropped, and rail only at 300. W to H_F is rail only. W to
 
 ## The golden files pin today's behaviour, flaws included
 
-They were written by the engine at `b9a4934` and checked by hand against the code. Known flaws they show (register:
-`10_people/docs/2026-12-03-engine-flaw-register.md`):
+They were written by the engine as of `b9a4934` (no commit on this test's branch changes it) and checked by hand
+against the code. Known flaws they show; the ids are those of the flaw register, which lives in the PFLOW workspace
+outside this repository (`10_people/docs/2026-12-03-engine-flaw-register.md`):
 
 - R7: person 3's rail trip row starts at person 1's home, from the cached answer.
 - R10, R11: persons 1 and 3's rail trip departs after it arrives (09:11 against 09:00, 09:41 against 09:30). The

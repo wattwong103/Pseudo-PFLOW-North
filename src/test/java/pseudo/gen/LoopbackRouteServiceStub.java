@@ -182,7 +182,7 @@ final class LoopbackRouteServiceStub implements AutoCloseable {
 		return ex -> {
 			try {
 				handler.handle(ex);
-			} catch (IOException | RuntimeException e) {
+			} catch (Throwable e) { // an Error too: an unanswered exchange would leave the engine waiting
 				errors.add(ex.getRequestURI().getPath() + ": " + e);
 				try {
 					reply(ex, 500, "stub: handler failed: " + e, null);

@@ -79,10 +79,10 @@ import pseudo.res.Person;
  * <pre>
  *   mvn -o -q test -Dtest=WebApiGenerateOfflineTest -Dwebapi.generate.updateGolden=true
  * </pre>
- * Each golden folder has one owner test, which writes it straight after its run, before any other
- * check, and then fails, so that the run never passes while rewriting. Tests that compare with
- * another test's golden folder skip that comparison while rewriting. Review the diff, then run
- * again without the property.
+ * Each golden folder has one owner test, which writes it straight after its run (only the harness
+ * checks and {@link #assertTrajectoryInvariants} come first), before its own checks, and then fails,
+ * so that the run never passes while rewriting. Tests that compare with another test's golden
+ * folder skip that comparison while rewriting. Review the diff, then run again without the property.
  */
 class WebApiGenerateOfflineTest {
 
@@ -137,25 +137,22 @@ class WebApiGenerateOfflineTest {
 
 	@AfterEach
 	void restoreGlobals() {
-		try {
-			TripGenerator_WebAPI_refactor.prop = savedProp;
-			TripGenerator_WebAPI_refactor.mixedRouteCallCount.set(savedMixedRouteCallCount);
-			TimeZone.setDefault(savedZone);
-			Locale.setDefault(savedLocale);
-			Locale.setDefault(Locale.Category.FORMAT, savedFormatLocale);
-			Locale.setDefault(Locale.Category.DISPLAY, savedDisplayLocale);
-			for (Map.Entry<String, String> e : savedSystemProps.entrySet()) {
-				if (e.getValue() == null) {
-					System.clearProperty(e.getKey());
-				} else {
-					System.setProperty(e.getKey(), e.getValue());
-				}
+		TripGenerator_WebAPI_refactor.prop = savedProp;
+		TripGenerator_WebAPI_refactor.mixedRouteCallCount.set(savedMixedRouteCallCount);
+		TimeZone.setDefault(savedZone);
+		Locale.setDefault(savedLocale);
+		Locale.setDefault(Locale.Category.FORMAT, savedFormatLocale);
+		Locale.setDefault(Locale.Category.DISPLAY, savedDisplayLocale);
+		for (Map.Entry<String, String> e : savedSystemProps.entrySet()) {
+			if (e.getValue() == null) {
+				System.clearProperty(e.getKey());
+			} else {
+				System.setProperty(e.getKey(), e.getValue());
 			}
-		} finally {
-			if (!rewrittenGolden.isEmpty()) {
-				fail("rewrote the golden files " + rewrittenGolden + " (-D" + UPDATE_GOLDEN
-						+ "=true); review the diff, then run again without the property");
-			}
+		}
+		if (!rewrittenGolden.isEmpty()) {
+			fail("rewrote the golden files " + rewrittenGolden + " (-D" + UPDATE_GOLDEN
+					+ "=true); review the diff, then run again without the property");
 		}
 	}
 
@@ -281,7 +278,8 @@ class WebApiGenerateOfflineTest {
 
 	/**
 	 * One HTTP 500 from GetMixedRoute: the engine asks for a session refresh, skips it because the
-	 * session is young, retries the same query once with the same cookie, and the run goes on.
+	 * session is younger than half of {@code api.sessionRefreshMinutes}, retries the same query once
+	 * with the same cookie, and the run goes on. (A real refresh, with a second session, is not covered.)
 	 */
 	@Test
 	void oneFailedQueryIsRetriedAndTheRunCompletes() throws Exception {
@@ -344,8 +342,9 @@ class WebApiGenerateOfflineTest {
 				"139.755,35.68->139.712,35.6605@1900",   // person 3 home: 11024
 				Q3, Q4));
 		assertEquals(0, run.gen.routeCache.size(), "route cache entries");
-		// The fixture answers person 3 with person 1's routes, so the files match the cached run:
-		// this run shows the queries, not R7 (which needs the cache).
+		// The stub answers person 3's queries with person 1's files, whose geometry starts at person 1's
+		// home, so the files match the cached run. Against the real service person 3 would get an
+		// answer of its own; this run checks the queries and cannot show R7.
 		compareWithGolden(run, "switches_off");
 	}
 
@@ -396,6 +395,9 @@ class WebApiGenerateOfflineTest {
 			prop.setProperty("api.getMixedRouteURL", stub.baseUrl() + "GetMixedRoute");
 			prop.setProperty("api.getRoadRouteURL", stub.baseUrl() + "GetRoadRoute");
 			prop.setProperty("numThreads", "1");
+			// The engine's default, set here because the retry tests rely on it: a session younger than
+			// half of it (7.5 min from construction) is not refreshed, so no run makes a second session.
+			prop.setProperty("api.sessionRefreshMinutes", "15");
 			prop.setProperty("car.availability", "0");
 			prop.setProperty("car.13", "1");
 			prop.setProperty("bike.13", "0");

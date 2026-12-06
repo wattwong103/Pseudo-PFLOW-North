@@ -134,7 +134,6 @@ public class STInterpolatedPoints {
 		if (sessionResponse.getStatusLine().getStatusCode() == 200) {
 			String sessionResponseBody = EntityUtils.toString(sessionResponse.getEntity());
 			System.out.println("Session created successfully");
-			System.out.println(sessionResponseBody);
 			return sessionResponseBody.split(",")[1].trim().replace("\r", "").replace("\n", "");
 		} else {
 			System.out.println("Failed to create session: " + sessionResponse.getStatusLine().getStatusCode());

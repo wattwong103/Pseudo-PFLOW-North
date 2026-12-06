@@ -7,6 +7,8 @@ import java.io.InputStream;
 import java.util.*;
 import java.util.concurrent.Callable;
 
+import org.opengis.referencing.FactoryException;
+
 import jp.ac.ut.csis.pflow.routing4.res.Network;
 import jp.ac.ut.csis.pflow.routing4.res.Node;
 import pseudo.acs.CensusODAccessor;
@@ -281,7 +283,17 @@ public class StudentActivityGenerator extends AbstractActivityGenerator {
 		return new ActivityTask(id, households, mapMotif);
 	}
 	
-	public static void main(String[] args) throws IOException {
+	/** Restaurants and retail (Telepoint), the destinations of eating and shopping activities,
+	 *  loaded as ActivityGenerator and the commuter and non-commuter mains load them. */
+	static void loadShopData(String inputDir, Country country) throws FactoryException {
+		String restaurantFile = String.format("%scity_restaurant.csv", inputDir);
+		DataAccessor.loadRestaurantData(restaurantFile, country);
+
+		String retailFile = String.format("%scity_retail.csv", inputDir);
+		DataAccessor.loadRetailData(retailFile, country);
+	}
+
+	public static void main(String[] args) throws IOException, FactoryException {
 		
 		Country japan = new Country();
 		
@@ -318,6 +330,8 @@ public class StudentActivityGenerator extends AbstractActivityGenerator {
 		
 		String hospitalFile = String.format("%scity_hospital.csv", inputDir);
 		DataAccessor.loadHospitalData(hospitalFile, japan);
+
+		loadShopData(inputDir, japan);
 				
 		String preschoolFile = String.format("%scity_pre_school.csv", inputDir);
 		DataAccessor.loadPreSchoolData(preschoolFile, japan);

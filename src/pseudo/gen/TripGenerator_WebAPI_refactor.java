@@ -206,12 +206,19 @@ public class TripGenerator_WebAPI_refactor {
 		this.extraCostPrefs = new HashSet<>();
 		for (String p : prop.getProperty("car.extraCost.targetPrefs", "").split(",")) {
 			if (!p.trim().isEmpty()) {
+				int pref;
 				try {
-					this.extraCostPrefs.add(String.format("%02d", Integer.parseInt(p.trim())));
+					pref = Integer.parseInt(p.trim());
 				} catch (NumberFormatException e) {
 					throw new IllegalArgumentException("car.extraCost.targetPrefs must be prefecture numbers "
 							+ "separated by commas (e.g. 13,14), got: " + p.trim(), e);
 				}
+				// A municipality code such as 13101 would never match the two-digit prefix check.
+				if (pref < 1 || pref > 47) {
+					throw new IllegalArgumentException("car.extraCost.targetPrefs must be prefecture numbers "
+							+ "from 1 to 47 (e.g. 13,14), got: " + p.trim());
+				}
+				this.extraCostPrefs.add(String.format("%02d", pref));
 			}
 		}
 		this.extraParking = nonNegative("car.extraCost.parking", prop.getProperty("car.extraCost.parking", "0"));

@@ -393,6 +393,39 @@ public class ModeChoiceTest {
 	}
 
 	@Test
+	public void aTargetPrefectureOutsideOneToFortySevenFailsNamingTheKeyAndTheEntry() throws Exception {
+		// A municipality code (13101) would be stored as "13101" and never match the two-digit
+		// prefix check: the surcharge would silently do nothing.
+		for (String bad : Arrays.asList("13101", "0", "-1", "48")) {
+			TripGenerator_WebAPI_refactor.prop = new Properties();
+			set("car.extraCost.targetPrefs", "13," + bad);
+			IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+					() -> generator(new Network(), Collections.emptyList(), new int[1]), bad);
+			assertTrue(e.getMessage().contains("car.extraCost.targetPrefs") && e.getMessage().contains(bad),
+					bad + ": " + e.getMessage());
+		}
+		for (String good : Arrays.asList("1", "13", "47", "1,13,47", "", " ")) {
+			TripGenerator_WebAPI_refactor.prop = new Properties();
+			set("car.extraCost.targetPrefs", good);
+			generator(new Network(), Collections.emptyList(), new int[1]);
+		}
+	}
+
+	@Test
+	public void aZeroPaddedAndABareTargetPrefectureMeanTheSamePrefecture() throws Exception {
+		for (String pref : Arrays.asList("07", "7")) {
+			TripGenerator_WebAPI_refactor.prop = new Properties();
+			set("car.extraCost.targetPrefs", pref, "car.extraCost.parking", "1000");
+			TripGenerator_WebAPI_refactor gen = generator(roadLine(600), Arrays.asList(0.0, 0.0), new int[1]);
+			Person p = commuter(34L, "07201");
+
+			process(gen, p);
+
+			assertEquals(Arrays.asList(WALK, CAR), modes(p), "targetPrefs=" + pref);
+		}
+	}
+
+	@Test
 	public void carAvailabilityPerPersonAppliesInTripMode() throws Exception {
 		set("car.availability.perPerson", "true");
 		int[] calls = {0};

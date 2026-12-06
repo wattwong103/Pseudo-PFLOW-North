@@ -18,6 +18,7 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
 
 /**
@@ -26,24 +27,26 @@ import com.sun.net.httpserver.HttpServer;
  * <ul>
  *   <li>{@code CreateSession}: replies {@code <code>,<sessionId>} and sets the {@code WebApiSessionID}
  *       cookie. The engine reads only the second field. The real service's success code is not
- *       known (the repository's other stubs use 0, an Antigravity mock used 1), so nothing here may
- *       depend on the first field;</li>
+ *       known (the repository's other stubs use 0, an Antigravity mock used 1), so the code is a
+ *       constructor argument and the tests use both;</li>
  *   <li>{@code GetMixedRoute}: looks the query's two end points up in {@code routes/index.csv} and
  *       replies with the canned NDJSON file it names, or with the integer no-route code it gives.
  *       A query with no row is a fixture or engine change, not a no-route answer: it is recorded and
- *       answered with HTTP 500, so the run stops (the engine refreshes the session, retries once,
- *       then throws). A query without the issued session cookie is answered 10001, which also
- *       stops the run;</li>
+ *       answered with HTTP 500, so the run stops. (On a non-200 the engine asks for a session
+ *       refresh, which it skips while the session is younger than half the refresh interval, as it
+ *       always is in a test; it then retries once with the same cookie, gets 500 again and throws.)
+ *       {@link #failNext(int)} answers the next queries 500 on purpose, to exercise that retry.
+ *       A query without the issued session cookie is answered 10001, which also stops the run;</li>
  *   <li>{@code GetRoadRoute}: has no caller in the engine; it is counted and answered 500.</li>
  * </ul>
  * It counts every request and keeps each GetMixedRoute query's form fields and Cookie header,
- * never a raw body. Nothing leaves the machine: it binds 127.0.0.1, and the engine allows plain
- * http only to a loopback address (RouteServiceHttp).
+ * never a raw body. An exception inside a handler is recorded ({@link #errors()}) and answered
+ * 500, so a stub fault shows in the test's failure message instead of as a bare engine error.
+ * Nothing leaves the machine: it binds 127.0.0.1, and the engine allows plain http only to a
+ * loopback address (RouteServiceHttp).
  */
 final class LoopbackRouteServiceStub implements AutoCloseable {
 
-	/** The first field of the CreateSession reply. The engine ignores it (see the class comment). */
-	static final String CREATE_SESSION_CODE = "0";
 	static final String SESSION_ID = "stub-session-0001";
 	static final String SESSION_COOKIE = "WebApiSessionID=" + SESSION_ID;
 
@@ -81,13 +84,19 @@ final class LoopbackRouteServiceStub implements AutoCloseable {
 	private final List<String> loginUsers = Collections.synchronizedList(new ArrayList<>());
 	private final List<Query> queries = Collections.synchronizedList(new ArrayList<>());
 	private final List<String> unexpected = Collections.synchronizedList(new ArrayList<>());
+	private final List<String> errors = Collections.synchronizedList(new ArrayList<>());
+	private final AtomicInteger failNext = new AtomicInteger();
+	private final String createSessionCode;
 
 	/**
-	 * @param routesDir a folder with {@code index.csv} (header, then
-	 *                  {@code start_lon,start_lat,goal_lon,goal_lat,answer}, where answer is an NDJSON
-	 *                  file in the same folder or an integer code) and the files it names
+	 * @param routesDir         a folder with {@code index.csv} (header, then
+	 *                          {@code start_lon,start_lat,goal_lon,goal_lat,answer}, where answer is
+	 *                          an NDJSON file in the same folder or an integer code) and the files it
+	 *                          names
+	 * @param createSessionCode the first field of the CreateSession reply, which the engine ignores
 	 */
-	LoopbackRouteServiceStub(Path routesDir) throws IOException {
+	LoopbackRouteServiceStub(Path routesDir, String createSessionCode) throws IOException {
+		this.createSessionCode = createSessionCode;
 		List<String> rows = Files.readAllLines(routesDir.resolve("index.csv"), StandardCharsets.UTF_8);
 		for (String row : rows.subList(1, rows.size())) {
 			if (row.trim().isEmpty()) {
@@ -108,13 +117,18 @@ final class LoopbackRouteServiceStub implements AutoCloseable {
 		}
 		// 127.0.0.1 explicitly: getLoopbackAddress() is ::1 under -Djava.net.preferIPv6Addresses=true.
 		server = HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0);
-		server.createContext("/webapi/CreateSession", this::createSession);
-		server.createContext("/webapi/GetMixedRoute", this::mixedRoute);
-		server.createContext("/webapi/GetRoadRoute", ex -> {
+		server.createContext("/webapi/CreateSession", guarded(this::createSession));
+		server.createContext("/webapi/GetMixedRoute", guarded(this::mixedRoute));
+		server.createContext("/webapi/GetRoadRoute", guarded(ex -> {
 			roadRouteCalls.incrementAndGet();
 			reply(ex, 500, "stub: GetRoadRoute has no caller in the engine", null);
-		});
+		}));
 		server.start();
+	}
+
+	/** Answer the next {@code n} GetMixedRoute queries with HTTP 500 (each is still recorded). */
+	void failNext(int n) {
+		failNext.set(n);
 	}
 
 	/** "http://127.0.0.1:&lt;port&gt;/webapi/" */
@@ -151,16 +165,41 @@ final class LoopbackRouteServiceStub implements AutoCloseable {
 		}
 	}
 
+	/** Exceptions thrown inside a handler, as "path: exception". */
+	List<String> errors() {
+		synchronized (errors) {
+			return new ArrayList<>(errors);
+		}
+	}
+
 	@Override
 	public void close() {
 		server.stop(0);
+	}
+
+	/** Record a handler's exception and answer 500 (if the reply has not started) instead of dropping it. */
+	private HttpHandler guarded(HttpHandler handler) {
+		return ex -> {
+			try {
+				handler.handle(ex);
+			} catch (IOException | RuntimeException e) {
+				errors.add(ex.getRequestURI().getPath() + ": " + e);
+				try {
+					reply(ex, 500, "stub: handler failed: " + e, null);
+				} catch (IOException | RuntimeException ignored) {
+					// the reply had already started; the error is recorded above
+				} finally {
+					ex.close();
+				}
+			}
+		};
 	}
 
 	private void createSession(HttpExchange ex) throws IOException {
 		createSessionCalls.incrementAndGet();
 		Map<String, String> form = readForm(ex);
 		loginUsers.add(form.get("UserID"));
-		reply(ex, 200, CREATE_SESSION_CODE + "," + SESSION_ID + "\r\n", SESSION_COOKIE + "; Path=/webapi; HttpOnly");
+		reply(ex, 200, createSessionCode + "," + SESSION_ID + "\r\n", SESSION_COOKIE + "; Path=/webapi; HttpOnly");
 	}
 
 	private void mixedRoute(HttpExchange ex) throws IOException {
@@ -168,6 +207,10 @@ final class LoopbackRouteServiceStub implements AutoCloseable {
 		String cookie = ex.getRequestHeaders().getFirst("Cookie");
 		Query q = new Query(form, cookie);
 		queries.add(q);
+		if (failNext.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
+			reply(ex, 500, "stub: failNext", null); // the engine retries once (see the class comment)
+			return;
+		}
 		if (!SESSION_COOKIE.equals(cookie)) {
 			reply(ex, 200, "10001\r\n", null); // session not recognised: the engine stops the run
 			return;

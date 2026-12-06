@@ -16,10 +16,10 @@ The folder is `-text` in git (`.gitattributes`): the golden files keep LF line e
 | `base_station.csv` | `DataAccessor.loadLocationData` | 4 stations: the stop precheck's network |
 | `network/railnetwork.tsv` | `network.RailLoader` | 4 nodes (8001 to 8004), 3 links, a line A, M, (8003), W |
 | `network/drm_13.tsv` | `network.DrmLoader` | 11 nodes (9001 to 9011), 13 two-way links, road class 5 |
-| `activity/13/person_13101.csv` | `PersonAccessor.loadActivity` | 6 persons, no header |
+| `activity/13/person_13101.csv` | `PersonAccessor.loadActivity` | 7 persons, no header |
 | `routes/index.csv` | the stub | the answer to each query, by its exact end points |
 | `routes/*.ndjson` | the service's answer | candidate routes, one JSON object per line, CRLF |
-| `golden/switches_off/`, `golden/tour/` | the writers' output | trip and trajectory files of the two runs |
+| `golden/switches_off/`, `golden/tour/`, `golden/vot_scaling/` | the writers' output | trip and trajectory files of the three golden runs |
 
 Link lengths are great-circle lengths rounded to metres. Every activity point and stop has one clearly nearest road
 or rail node, and every shortest path wins by at least 300 m, so no tie decides a route.
@@ -36,7 +36,7 @@ or rail node, and every shortest path wins by at least 300 m, so no tie decides 
 | S (school of 2) | 139.7770, 35.7135 | 9009, 56 m | none |
 | SH (shop) | 139.7950, 35.6950 | 9010, 143 m | E, 480 m |
 | H_E (home of 5) | 139.7020, 35.7150 | none within 3 km (4.5 km) | none |
-| H_D (home of 4) | 139.7400, 35.7000 | (no trip) | none |
+| H_D (home of 4 and 7) | 139.7400, 35.7000 | (not routed) | none |
 
 H_A and H_C share the route cache's 0.005-degree cell.
 
@@ -53,10 +53,22 @@ The test sets `car.13=1` (owners: age 20 and over), `bike.13=0`, `car.availabili
 | 4, 50, jobless | H_D all day | one stay row | the same |
 | 5, 30, worker, car | H_E, W 09:00, H_E 18:00 | no road route (H_E is 4.5 km from the roads) and no stop near H_E: mode 0 both ways | no feasible tour: decided leg by leg (1 fallback) |
 | 6, 17, pupil, no car | H_F, W 08:00, H_F 16:00 | rail (300 and 316.7) beats walk (681.5) | the same |
+| 7, 25, worker, car | H_D, a work place at NaN, NaN 09:00, H_D 18:00 | no route request for a non-finite end point (2 skips): mode 0 both ways | no feasible tour (a second fallback) |
 
-Route service: one session, and four `GetMixedRoute` queries in both runs: H_A to W at 09:00, W to H_A at 18:00, H_F
-to W at 08:00, W to H_F at 16:00. Answers (`routes/`): H_A to W has three candidates. A walk with no station and no
-fare is dropped; rail only scores 410; bus then rail scores 346.7 and is kept. H_F to W has a two-station candidate
+`vot.scaling=true` with `vot.labor.WORKER=2.0` and `vot.purpose.SCHOOL=0.2` (golden `vot_scaling/`, cost log on): each
+tour is costed at the labour factor times the factor of its main purpose (the first non-HOME purpose with the highest
+factor). Person 1 (2000 yen/h): car 499.8 beats bus then rail 513.3, both ways by car, so no car is stranded but
+person 3's. Person 6 (200 yen/h): walk 136.3 beats rail 180 and 183.3. Person 2's tour (SCHOOL 0.2, FREE 1.0,
+SHOPPING 1.0) is costed at FREE, 1000 yen/h. Persons 3, 4, 5 and 7 as with the switches off.
+
+Route service: one session, and four `GetMixedRoute` queries in every run with the route cache on: H_A to W at
+09:00, W to H_A at 18:00, H_F to W at 08:00, W to H_F at 16:00. The last two rows of `routes/index.csv` serve the
+run with the cache off (`routeCache.maxEntries=0`), which also asks for person 3's legs; they give person 3 person 1's
+answers, so that run writes the same files as the switches-off run.
+
+Answers (`routes/`): H_A to W has three candidates. A walk with no station and no fare is dropped; rail only (fare
+160, 15 min, 3 stations) scores 410; bus then rail (fare 180, 10 min, 4 stations) scores 346.7 and is kept. The
+transit-selection test ranks these two by each `api.transit.selection` rule. H_F to W has a two-station candidate
 with fare 0, which is dropped, and rail only at 300. W to H_F is rail only. W to H_A is `11024`.
 
 ## The golden files pin today's behaviour, flaws included
@@ -68,9 +80,11 @@ They were written by the engine at `b9a4934` and checked by hand against the cod
 - R10, R11: persons 1 and 3's rail trip departs after it arrives (09:11 against 09:00, 09:41 against 09:30). The
   first leg's departure is moved forward by its own time, and the bus leg is timed at walking speed.
 - N1: the walk transfer after the bus run is written as a bus leg.
-- R14: the trajectory points of person 2's non-moving leg and person 5's no-route legs are stamped seconds after
-  midnight (seconds passed as milliseconds).
+- R14: the trajectory points of person 2's non-moving leg and persons 5 and 7's no-route legs are stamped seconds
+  after midnight (seconds passed as milliseconds).
 - M1: person 5's second row is a mode-0 row at W, a place person 5 never reached.
+- Not in the register: person 7's NaN work place reaches the output. The engine sends no route request for it
+  (C3), but writes a trip row from NaN to NaN and two trajectory points at NaN, NaN.
 - Not in the register: person 4's two stay points are written twice (`process()` adds the point list to the person
   twice when the day has one activity).
 

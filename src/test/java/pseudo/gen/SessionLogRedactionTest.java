@@ -57,6 +57,14 @@ class SessionLogRedactionTest {
 	}
 
 	@Test
+	void setCookieOfSeparatorsOnlyDoesNotThrow() {
+		// ";".split(";") is an empty array: a logging helper must not abort createSession.
+		assertEquals("<none>", SessionLogRedaction.setCookie(";"));
+		assertEquals("<none>", SessionLogRedaction.setCookie(";;"));
+		assertEquals("<none>; Path", SessionLogRedaction.setCookie(" ; Path=/"));
+	}
+
+	@Test
 	void cookieHeaderKeepsNamesAndRedactsEveryValue() {
 		String out = SessionLogRedaction.cookieHeader("JSESSIONID=FAKE-ONE-qwzk; AWSALB=FAKE-TWO-vxlm");
 		assertEquals("JSESSIONID=" + SessionLogRedaction.redact("FAKE-ONE-qwzk")

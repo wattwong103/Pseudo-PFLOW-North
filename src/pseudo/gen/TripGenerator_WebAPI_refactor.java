@@ -1732,14 +1732,14 @@ public class TripGenerator_WebAPI_refactor {
 		}
 	}
 
+	static final AtomicInteger mixedRouteCallCount = new AtomicInteger(); // package-private: tests reset it
+
 	/**
 	 * Call GetMixedRoute API.
 	 *
 	 * @return list of candidate JsonNodes on HTTP 200, or {@code null} on non-200
 	 *         (signals session expiry / auth failure to the caller for retry).
 	 */
-	static final AtomicInteger mixedRouteCallCount = new AtomicInteger(); // package-private: tests reset it
-
 	static List<JsonNode> getMixedRoutes(CloseableHttpClient httpClient, String sessionid, String cookieHeader, Map<String, String> params) {
 		String mixedRouteURL = prop.getProperty("api.getMixedRouteURL");
 		if (mixedRouteURL == null) {

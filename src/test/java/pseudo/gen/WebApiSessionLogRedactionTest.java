@@ -15,7 +15,6 @@ import java.io.PrintStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -24,6 +23,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Queue;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -80,14 +80,16 @@ class WebApiSessionLogRedactionTest {
 
 	private HttpServer server;
 	private String baseUrl;
-	private final Queue<Reply> createReplies = new ArrayDeque<>();
-	private final Queue<Reply> mixedReplies = new ArrayDeque<>();
-	private final Queue<Reply> roadReplies = new ArrayDeque<>();
+	// Filled on the test thread, polled on the stub server's thread.
+	private final Queue<Reply> createReplies = new ConcurrentLinkedQueue<>();
+	private final Queue<Reply> mixedReplies = new ConcurrentLinkedQueue<>();
+	private final Queue<Reply> roadReplies = new ConcurrentLinkedQueue<>();
 	private final AtomicInteger createHits = new AtomicInteger();
 	private final AtomicInteger mixedHits = new AtomicInteger();
 	private final List<String> cookiesReceived = Collections.synchronizedList(new ArrayList<>());
 
 	private Properties savedProp;
+	private int savedMixedRouteCallCount;
 	private PrintStream savedOut;
 	private PrintStream savedErr;
 	private ByteArrayOutputStream captured;
@@ -116,13 +118,14 @@ class WebApiSessionLogRedactionTest {
 		// 0 minutes: refreshSession never skips as "recently refreshed by another thread".
 		prop.setProperty("api.sessionRefreshMinutes", "0");
 		TripGenerator_WebAPI_refactor.prop = prop;
-		TripGenerator_WebAPI_refactor.mixedRouteCallCount.set(0);
+		savedMixedRouteCallCount = TripGenerator_WebAPI_refactor.mixedRouteCallCount.getAndSet(0);
 	}
 
 	@AfterEach
 	void stopStub() {
 		stopCapture();
 		TripGenerator_WebAPI_refactor.prop = savedProp;
+		TripGenerator_WebAPI_refactor.mixedRouteCallCount.set(savedMixedRouteCallCount);
 		if (server != null) {
 			server.stop(0);
 		}
@@ -244,6 +247,7 @@ class WebApiSessionLogRedactionTest {
 		assertEquals(Arrays.asList("JSESSIONID=" + COOKIE_3, "JSESSIONID=" + COOKIE_3), cookiesReceived);
 
 		assertNoSecrets(text);
+		assertFalse(text.contains(USER), "login user name printed: " + text);
 
 		// Diagnostics that stay.
 		assertTrue(text.contains("[session] CreateSession"), text);
@@ -305,26 +309,31 @@ class WebApiSessionLogRedactionTest {
 	 * The legacy WebAPI generators are outside the Maven build, so no test runs them. This source
 	 * scan is their guard: a line that prints or concatenates a session secret must pass it through
 	 * SessionLogRedaction. Sending it (setHeader) is the one use allowed in the clear. A heuristic:
-	 * it reads single lines, so it catches the patterns these files use, not every possible leak.
+	 * it reads single lines (a continuation line starting with + counts as a join), so it catches the
+	 * patterns these files use, not every possible leak. At 4cdc1a5 it flags all 14 leaking lines.
 	 */
 	@Test
 	void webApiSourcesPrintNoSessionSecretUnredacted() throws IOException {
 		Pattern secretVar = Pattern.compile(
-				"\\b(sessionResponseBody|sessionId|sessionid|sessionCookieHeader|cookieParts|setCookies|apiUser|apiPass)\\b");
-		Pattern printsOrJoins = Pattern.compile("System\\.(out|err)|\"\\s*\\+|\\+\\s*\"|Exception\\(");
+				"\\b(sessionResponseBody|sessionId|sessionid|sessionCookieHeader|cookieParts|setCookies|apiUser|apiPass"
+				+ "|sid|freshSid|newId|val|nameValue|cookieHeader)\\b");
+		Pattern printsOrJoins = Pattern.compile("System\\.(out|err)|\"\\s*\\+|\\+\\s*\"|Exception\\(|^\\s*\\+");
+		// A redaction call is fine; the same line may not also carry the raw value.
+		Pattern redactionCall = Pattern.compile("SessionLogRedaction\\.\\w+\\([^()]*\\)");
+		java.nio.file.Path srcDir = java.nio.file.Paths.get(System.getProperty("basedir", "."), "src", "pseudo", "gen");
 		List<String> offending = new ArrayList<>();
 		for (String name : Arrays.asList("TripGenerator_WebAPI", "TripGenerator_WebAPI_refactor",
 				"TripGenerator_WebAPI_refactor2", "TripGenerator_WebAPI_GTFS",
 				"TripGenerator_WebAPI_GTFS_OpenTripPlanner", "STInterpolatedPoints")) {
-			java.nio.file.Path file = java.nio.file.Paths.get("src", "pseudo", "gen", name + ".java");
+			java.nio.file.Path file = srcDir.resolve(name + ".java");
 			List<String> lines = java.nio.file.Files.readAllLines(file, StandardCharsets.UTF_8);
 			for (int i = 0; i < lines.size(); i++) {
 				String line = lines.get(i);
 				if (line.trim().startsWith("//") || line.contains("setHeader(")) {
 					continue;
 				}
-				if (secretVar.matcher(line).find() && printsOrJoins.matcher(line).find()
-						&& !line.contains("SessionLogRedaction.")) {
+				if (printsOrJoins.matcher(line).find()
+						&& secretVar.matcher(redactionCall.matcher(line).replaceAll("")).find()) {
 					offending.add(name + ".java:" + (i + 1) + ": " + line.trim());
 				}
 			}

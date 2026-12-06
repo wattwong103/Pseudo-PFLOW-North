@@ -11,6 +11,10 @@
     </Appenders>
 
     <Loggers>
+        <!-- HttpClient logs request and response headers and bodies here at DEBUG: the WebAPI
+             login form, the Cookie header and Set-Cookie replies. Never print them. -->
+        <Logger name="org.apache.http.wire" level="off" />
+        <Logger name="org.apache.http.headers" level="off" />
         <Root level="trace">
             <AppenderRef ref="Console" />
         </Root>

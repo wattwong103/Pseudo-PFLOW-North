@@ -70,6 +70,9 @@ final class SessionLogRedaction {
 			return "<none>";
 		}
 		String[] parts = headerValue.split(";");
+		if (parts.length == 0) {
+			return "<none>"; // ";" alone splits to nothing
+		}
 		StringBuilder sb = new StringBuilder(cookiePair(parts[0]));
 		for (int i = 1; i < parts.length; i++) {
 			String token = parts[i].trim();
@@ -92,7 +95,7 @@ final class SessionLogRedaction {
 			}
 			sb.append(cookiePair(pair));
 		}
-		return sb.toString();
+		return sb.length() == 0 ? "<none>" : sb.toString();
 	}
 
 	private static String cookiePair(String nameValue) {

@@ -8,6 +8,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.DoubleSupplier;
 
 import jp.ac.ut.csis.pflow.geom.DistanceUtils;
 import jp.ac.ut.csis.pflow.geom2.ILonLat;
@@ -113,7 +114,7 @@ public abstract class AbstractActivityGenerator {
 	}
 	
 	//
-	protected double getMeshCapacity(ETransition transition, GMesh mesh, EGender gender) {
+	public static double meshCapacity(ETransition transition, GMesh mesh, EGender gender) {
 		List<Double> values = mesh.getEconomics();
 		if (values.size() > 0) {
 			switch (transition) {
@@ -134,18 +135,26 @@ public abstract class AbstractActivityGenerator {
 			return 0;
 		}
 	}
+
+	protected double getMeshCapacity(ETransition transition, GMesh mesh, EGender gender) {
+		return meshCapacity(transition, mesh, gender);
+	}
 	
-	protected List<Double> getMeshCapacity(ETransition transition, List<GMesh> meshes, EGender gender) {
+	public static List<Double> meshCapacities(ETransition transition, List<GMesh> meshes, EGender gender) {
 		List<Double> res = new ArrayList<>();
 		for (GMesh mesh : meshes) {
 			double capacity = (transition != ETransition.HOSPITAL) ? 
-					getMeshCapacity(transition, mesh, gender) : mesh.getHospitalCapacity();
+					meshCapacity(transition, mesh, gender) : mesh.getHospitalCapacity();
 			res.add(capacity);
 		}
 		return res;
 	}
+
+	protected List<Double> getMeshCapacity(ETransition transition, List<GMesh> meshes, EGender gender) {
+		return meshCapacities(transition, meshes, gender);
+	}
 	
-	protected List<Facility> getFacilities(ETransition transition, GMesh mesh){
+	public static List<Facility> facilitiesFor(ETransition transition, GMesh mesh){
 		if (transition == ETransition.HOSPITAL) {
 			return mesh.getHospitals();
 		}else if(transition==ETransition.SHOPPING){
@@ -157,9 +166,14 @@ public abstract class AbstractActivityGenerator {
 		}
 	}
 
-	protected GLonLat choiceDestination(City city, ETransition transition, EGender gender) {
+	protected List<Facility> getFacilities(ETransition transition, GMesh mesh){
+		return facilitiesFor(transition, mesh);
+	}
+
+	public static GLonLat choiceDestination(
+			City city, ETransition transition, EGender gender, DoubleSupplier rng) {
 		List<GMesh> meshes = city.getMeshes();
-		List<Double> meshCapacities = getMeshCapacity(transition, meshes, gender);
+		List<Double> meshCapacities = meshCapacities(transition, meshes, gender);
 
 		Set<Integer> excludedMeshes = new HashSet<>();
 
@@ -179,17 +193,17 @@ public abstract class AbstractActivityGenerator {
 				return null;
 			}
 
-			int choice = Roulette.choice(filteredCapacities, getRandom());
+			int choice = Roulette.choice(filteredCapacities, rng.getAsDouble());
 			GMesh mesh = filteredMeshes.get(choice);
 
 			if (mesh != null) {
-				List<Facility> facilities = getFacilities(transition, mesh);
+				List<Facility> facilities = facilitiesFor(transition, mesh);
 				if (!facilities.isEmpty()) {
 					List<Double> facilityCapacities = new ArrayList<>();
 					for (Facility f : facilities) {
 						facilityCapacities.add(f.getCapacity());
 					}
-					int facilityChoice = Roulette.choice(facilityCapacities, getRandom());
+					int facilityChoice = Roulette.choice(facilityCapacities, rng.getAsDouble());
 					Facility fac = facilities.get(facilityChoice);
 					return new GLonLat(fac, city.getId());
 				} else {
@@ -209,7 +223,7 @@ public abstract class AbstractActivityGenerator {
 				for (Facility f : allFacilities) {
 					facilityCapacities.add(f.getCapacity());
 				}
-				int facilityChoice = Roulette.choice(facilityCapacities, getRandom());
+				int facilityChoice = Roulette.choice(facilityCapacities, rng.getAsDouble());
 				Facility fac = allFacilities.get(facilityChoice);
 				return new GLonLat(fac, city.getId());
 			}
@@ -219,11 +233,16 @@ public abstract class AbstractActivityGenerator {
 		return null;
 	}
 
+	protected GLonLat choiceDestination(City city, ETransition transition, EGender gender) {
+		return choiceDestination(city, transition, gender, this::getRandom);
+	}
+
 
 	// Only for commute
-	protected GLonLat choiceDestination2(GLonLat origin, City city, ETransition transition, EGender gender) {
+	public static GLonLat choiceDestination2(
+			GLonLat origin, City city, ETransition transition, EGender gender, DoubleSupplier rng) {
 		List<GMesh> meshes = city.getMeshes();
-		List<Double> capacities = getMeshCapacity(transition, meshes, gender);
+		List<Double> capacities = meshCapacities(transition, meshes, gender);
 		Set<Integer> excludedMeshes = new HashSet<>(); // Record indices of meshes without facilities
 
 		while (excludedMeshes.size() < meshes.size()) {
@@ -247,19 +266,19 @@ public abstract class AbstractActivityGenerator {
 			}
 
 			// Select a mesh based on the computed probabilities
-			int choice = Roulette.choice(probs, getRandom());
+			int choice = Roulette.choice(probs, rng.getAsDouble());
 			GMesh mesh = filteredMeshes.get(choice);
 
 			// Search for facilities in the selected mesh
 			if (mesh != null) {
-				List<Facility> facilities = getFacilities(transition, mesh);
+				List<Facility> facilities = facilitiesFor(transition, mesh);
 				if (!facilities.isEmpty()) {
 					// If facilities are found, select one and return its location
 					List<Double> facilityCapacities = new ArrayList<>();
 					for (Facility f : facilities) {
 						facilityCapacities.add(f.getCapacity());
 					}
-					int facilityChoice = Roulette.choice(facilityCapacities, getRandom());
+					int facilityChoice = Roulette.choice(facilityCapacities, rng.getAsDouble());
 					Facility fac = facilities.get(facilityChoice);
 					return new GLonLat(fac, city.getId());
 				} else {
@@ -280,7 +299,7 @@ public abstract class AbstractActivityGenerator {
 				for (Facility f : allFacilities) {
 					facilityCapacities.add(f.getCapacity());
 				}
-				int facilityChoice = Roulette.choice(facilityCapacities, getRandom());
+				int facilityChoice = Roulette.choice(facilityCapacities, rng.getAsDouble());
 				Facility fac = allFacilities.get(facilityChoice);
 				return new GLonLat(fac, city.getId());
 			}
@@ -288,6 +307,10 @@ public abstract class AbstractActivityGenerator {
 
 		System.out.println("Fallback failed: No facilities found in any mesh.");
 		return null;
+	}
+
+	protected GLonLat choiceDestination2(GLonLat origin, City city, ETransition transition, EGender gender) {
+		return choiceDestination2(origin, city, transition, gender, this::getRandom);
 	}
 
 

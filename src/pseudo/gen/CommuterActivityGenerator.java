@@ -13,10 +13,8 @@ import pseudo.acs.DataAccessor;
 import pseudo.acs.MNLParamAccessor;
 import pseudo.acs.MkChainAccessor;
 import pseudo.acs.PersonAccessor;
-import pseudo.acs.CensusODAccessor.EType;
+import pseudo.pre.AnchorChooser;
 import pseudo.res.Activity;
-import pseudo.res.CensusOD;
-import pseudo.res.City;
 import pseudo.res.EGender;
 import pseudo.res.ELabor;
 import pseudo.res.EMarkov;
@@ -65,29 +63,7 @@ public class CommuterActivityGenerator extends AbstractActivityGenerator {
 		}	
 		
 		private GLonLat choiceOffice(GLonLat home, EGender gender) {
-			City city = japan.getCity(home.getGcode());
-			CensusOD censusOD = odAcs.get(EType.COMMUTER, city.getId());
-			if (censusOD != null) {
-				List<Double> capacities = censusOD.getCapacities(gender);
-				if (!capacities.isEmpty()) {
-					int choice = Roulette.choice(capacities, getRandom());	
-					boolean isHome = censusOD.isHome(choice);
-					if (isHome) {
-						return home;
-					}else {
-						String cityName = censusOD.getDestination(gender, choice);
-						City dcity = japan.getCity(cityName);
-						if (dcity != null) {
-							if (!city.getId().equals(dcity.getId())) {
-								return choiceDestination(dcity, ETransition.OFFICE, gender);
-							}else {
-								return choiceDestination2(home, dcity, ETransition.OFFICE, gender);
-							}
-						}
-					}
-				}
-			}
-			return null;
+			return AnchorChooser.choiceOffice(japan, odAcs, home, gender, CommuterActivityGenerator.this::getRandom);
 		}
 
 		private ETransition freeTransitionFilter(ETransition transition) {

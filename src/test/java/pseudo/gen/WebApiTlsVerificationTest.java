@@ -6,12 +6,15 @@ import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.PrintStream;
 import java.net.ConnectException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -44,6 +47,9 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.Isolated;
+
+import org.apache.http.HttpHost;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -67,6 +73,7 @@ import com.sun.net.httpserver.HttpsServer;
  * folder; the login is a fake injected map. No call leaves the machine. The non-loopback http
  * address is 192.0.2.1 (TEST-NET-1, RFC 5737), which the client must refuse before connecting.
  */
+@Isolated // mutates the static TripGenerator_WebAPI_refactor.prop and, in one test, javax.net.ssl.* properties
 class WebApiTlsVerificationTest {
 
 	private static final String USER = "fake-user-tls-qzxv";
@@ -91,10 +98,13 @@ class WebApiTlsVerificationTest {
 	private static Path trustTunnel;
 	/** A keystore with only a private-key entry and no trusted-certificate entry. */
 	private static Path keyOnly;
+	/** A trust store whose one entry is a CA certificate (BasicConstraints CA:true). */
+	private static Path trustCa;
 
 	private HttpsServer https;
 	private HttpServer http;
 	private final AtomicInteger createHits = new AtomicInteger();
+	private final AtomicInteger elsewhereHits = new AtomicInteger();
 	private final List<String> sniSeen = Collections.synchronizedList(new ArrayList<>());
 	private Properties savedProp;
 
@@ -107,6 +117,8 @@ class WebApiTlsVerificationTest {
 		trustWrongName = trustStoreOf("wrong");
 		trustTunnel = trustStoreOf("tunnel");
 		keyOnly = serverIp;
+		serverKeystore("ca", "CN=Fake Private CA", "bc:c=ca:true");
+		trustCa = trustStoreOf("ca");
 	}
 
 	@BeforeEach
@@ -179,13 +191,13 @@ class WebApiTlsVerificationTest {
 			setCreateSessionUrl("https://127.0.0.1:" + port + "/webapi/CreateSession");
 			setTrustStore(trustTunnel);
 			assertEquals(SID, generator().createSession(), "JVM trust was dropped");
-			https.stop(0);
+			stopHttps();
 
 			port = startHttps(serverTunnel);
 			setCreateSessionUrl("https://" + TUNNEL_HOST + "/webapi/CreateSession");
 			TripGenerator_WebAPI_refactor.prop.setProperty("api.connectTo", "127.0.0.1:" + port);
 			assertEquals(SID, generator().createSession(), "api.tls.trustStore was not added");
-			https.stop(0);
+			stopHttps();
 
 			port = startHttps(serverWrongName);
 			setCreateSessionUrl("https://127.0.0.1:" + port + "/webapi/CreateSession");
@@ -227,6 +239,56 @@ class WebApiTlsVerificationTest {
 		TripGenerator_WebAPI_refactor.prop.setProperty("api.tls.trustStorePassword", SERVER_PASS);
 		IllegalArgumentException e = assertThrows(IllegalArgumentException.class, this::generator);
 		assertTrue(e.getMessage().contains("no trusted certificate"), e.getMessage());
+	}
+
+	@Test
+	void blankTrustStorePasswordMeansNoPasswordAndTheErrorSaysToSetIt() {
+		// A template line "api.tls.trustStorePassword=" left blank: the protected store opens without
+		// its password, shows no certificate entry, and the message names the password key.
+		TripGenerator_WebAPI_refactor.prop.setProperty("api.tls.trustStore", trustIp.toString());
+		TripGenerator_WebAPI_refactor.prop.setProperty("api.tls.trustStorePassword", "");
+		IllegalArgumentException e = assertThrows(IllegalArgumentException.class, this::generator);
+		assertTrue(e.getMessage().contains("no trusted certificate"), e.getMessage());
+		assertTrue(e.getMessage().contains("api.tls.trustStorePassword"), e.getMessage());
+	}
+
+	@Test
+	void caCertificateInTheTrustStoreIsWarnedAboutAndALeafIsNot() throws Throwable {
+		TripGenerator_WebAPI_refactor.prop.setProperty("api.tls.trustStore", trustCa.toString());
+		TripGenerator_WebAPI_refactor.prop.setProperty("api.tls.trustStorePassword", TRUST_PASS);
+		String withCa = printedWhile(this::generator);
+		assertTrue(withCa.contains("[tls] WARNING") && withCa.contains("relay-ca") && withCa.contains("CA certificate"),
+				withCa);
+
+		setTrustStore(trustIp);
+		String withLeaf = printedWhile(this::generator);
+		assertTrue(withLeaf.contains("[tls] server certificates checked"), withLeaf);
+		assertTrue(!withLeaf.contains("WARNING"), withLeaf);
+	}
+
+	// ------------------------------------------------------------------ redirects
+
+	@Test
+	void redirectIsNotFollowed() throws Exception {
+		// A 303 would make HttpClient re-send the request to the Location, with any header set by
+		// hand (the session Cookie on route calls). The client must stop at the 3xx instead.
+		int port = startHttps(serverIp);
+		https.createContext("/webapi/Redirect", ex -> {
+			ex.getResponseHeaders().add("Location", "https://localhost:" + https.getAddress().getPort() + "/elsewhere");
+			ex.sendResponseHeaders(303, -1);
+			ex.close();
+		});
+		https.createContext("/elsewhere", ex -> {
+			elsewhereHits.incrementAndGet();
+			handleCreateSession(ex);
+		});
+		setCreateSessionUrl("https://127.0.0.1:" + port + "/webapi/Redirect");
+		setTrustStore(trustIp);
+
+		TripGenerator_WebAPI_refactor gen = generator();
+		RuntimeException e = assertThrows(RuntimeException.class, gen::createSession);
+		assertTrue(e.getMessage().contains("HTTP 303"), e.getMessage());
+		assertEquals(0, elsewhereHits.get(), "the redirect was followed");
 	}
 
 	// ------------------------------------------------------------------ api.connectTo (tunnels)
@@ -311,13 +373,44 @@ class WebApiTlsVerificationTest {
 		assertRefusedForPlainHttp(e);
 	}
 
+	@Test
+	void loopbackGuardRefusesEveryNonLoopbackAddressBeforeConnecting() throws Exception {
+		HttpHost host = new HttpHost("relay.test", 9);
+		List<InetSocketAddress> refused = Arrays.asList(
+				new InetSocketAddress(InetAddress.getByName("192.0.2.1"), 9),
+				new InetSocketAddress(InetAddress.getByName("0.0.0.0"), 9),
+				// IPv4-mapped IPv6: the JDK maps it to the IPv4 address, which is checked.
+				new InetSocketAddress(InetAddress.getByName("::ffff:192.0.2.1"), 9),
+				InetSocketAddress.createUnresolved("relay.test", 9));
+		for (InetSocketAddress remote : refused) {
+			ConnectException e = assertThrows(ConnectException.class,
+					() -> RouteServiceHttp.LoopbackOnlyPlainSocketFactory.INSTANCE.connectSocket(
+							1, new Socket(), host, remote, null, null),
+					"not refused: " + remote);
+			assertTrue(e.getMessage().contains("loopback"), e.getMessage());
+		}
+	}
+
+	@Test
+	void loopbackGuardConnectsToLoopbackAddresses() throws Exception {
+		int port = startHttp();
+		HttpHost host = new HttpHost("relay.test", port);
+		for (String address : Arrays.asList("127.0.0.1", "::ffff:127.0.0.1")) {
+			InetSocketAddress remote = new InetSocketAddress(InetAddress.getByName(address), port);
+			try (Socket s = RouteServiceHttp.LoopbackOnlyPlainSocketFactory.INSTANCE.connectSocket(
+					1000, new Socket(), host, remote, null, null)) {
+				assertTrue(s.isConnected(), address);
+			}
+		}
+	}
+
 	// ------------------------------------------------------------------ legacy generators
 
 	/**
 	 * The five legacy WebAPI generators are outside the Maven build, so no test can run them. This
 	 * source scan is their guard (and the main generator's): no trust-anything strategy, no
-	 * host-name verifier that skips the certificate, and every connection manager comes from
-	 * RouteServiceHttp, which holds the checks.
+	 * host-name verifier or TLS setting of their own, every connection manager comes from
+	 * RouteServiceHttp, which holds the checks, and every client disables redirect handling.
 	 */
 	@Test
 	void webApiSourcesDoNotSwitchOffCertificateOrHostNameChecks() throws IOException {
@@ -325,7 +418,8 @@ class WebApiTlsVerificationTest {
 				"TrustSelfSignedStrategy|TrustAllStrategy|NoopHostnameVerifier|AllowAllHostnameVerifier"
 				+ "|ALLOW_ALL_HOSTNAME_VERIFIER|X509TrustManager|new\\s+(javax\\.net\\.ssl\\.)?HostnameVerifier\\s*\\("
 				+ "|\\(\\s*hostname\\s*,\\s*session\\s*\\)\\s*->"
-				+ "|loadTrustMaterial|PFLOW_API_HOST");
+				+ "|loadTrustMaterial|PFLOW_API_HOST|TrustStrategy|SSLContextBuilder|SSLContexts|SSLConnectionSocketFactory"
+				+ "|setSSLContext|setSSLHostnameVerifier|setSSLSocketFactory|useSystemProperties|HttpsURLConnection");
 		Pattern ownConnManager = Pattern.compile("new\\s+PoolingHttpClientConnectionManager\\s*\\(");
 		Path srcDir = Paths.get(System.getProperty("basedir", "."), "src", "pseudo", "gen");
 		List<String> offending = new ArrayList<>();
@@ -334,20 +428,24 @@ class WebApiTlsVerificationTest {
 				"TripGenerator_WebAPI_GTFS_OpenTripPlanner", "STInterpolatedPoints")) {
 			List<String> lines = Files.readAllLines(srcDir.resolve(name + ".java"), StandardCharsets.UTF_8);
 			boolean usesHelper = false;
+			boolean noRedirects = false;
 			for (int i = 0; i < lines.size(); i++) {
 				String line = lines.get(i);
-				if (line.contains("RouteServiceHttp.connectionManager(")) {
-					usesHelper = true;
-				}
-				if (line.trim().startsWith("//") || line.trim().startsWith("*")) {
+				String trimmed = line.trim();
+				if (trimmed.startsWith("//") || trimmed.startsWith("*") || trimmed.startsWith("/*")) {
 					continue;
 				}
+				usesHelper |= line.contains("RouteServiceHttp.connectionManager(");
+				noRedirects |= line.contains(".disableRedirectHandling()");
 				if (weakening.matcher(line).find() || ownConnManager.matcher(line).find()) {
 					offending.add(name + ".java:" + (i + 1) + ": " + line.trim());
 				}
 			}
 			if (!usesHelper) {
 				offending.add(name + ".java: does not build its connection manager with RouteServiceHttp.connectionManager(");
+			}
+			if (!noRedirects) {
+				offending.add(name + ".java: its HttpClient does not call .disableRedirectHandling()");
 			}
 		}
 		assertEquals(Collections.emptyList(), offending);
@@ -362,6 +460,24 @@ class WebApiTlsVerificationTest {
 		login.put("PFLOW_API_PASS", PASSWORD);
 		gen.env = login::get;
 		return gen;
+	}
+
+	private void stopHttps() {
+		https.stop(0);
+		https = null;
+	}
+
+	/** What runs prints on stdout while it runs. */
+	private static String printedWhile(org.junit.jupiter.api.function.Executable runs) throws Throwable {
+		PrintStream saved = System.out;
+		ByteArrayOutputStream out = new ByteArrayOutputStream();
+		System.setOut(new PrintStream(out, true, StandardCharsets.UTF_8));
+		try {
+			runs.execute();
+		} finally {
+			System.setOut(saved);
+		}
+		return out.toString(StandardCharsets.UTF_8);
 	}
 
 	private static void setCreateSessionUrl(String url) {

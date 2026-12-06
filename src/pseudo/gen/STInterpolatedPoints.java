@@ -67,6 +67,8 @@ public class STInterpolatedPoints {
 
 		return HttpClients.custom()
 				.setConnectionManager(this.connManager)
+				// No redirects: a 3xx would re-send hand-set headers (the session Cookie) to its Location.
+				.disableRedirectHandling()
 				.setDefaultRequestConfig(RequestConfig.custom()
 						.setCookieSpec(CookieSpecs.STANDARD)
 						.build())

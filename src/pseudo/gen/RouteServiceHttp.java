@@ -6,8 +6,6 @@ import java.net.ConnectException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
-import java.nio.file.Files;
-import java.nio.file.Paths;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
 import java.security.cert.X509Certificate;
@@ -49,14 +47,16 @@ import util.PathResolver;
  * without switching a check off:
  * <ul>
  *   <li>{@code api.tls.trustStore} (a JKS or PKCS12 file; {@code ${PFLOW_HOME}} is resolved) and
- *       {@code api.tls.trustStorePassword}: certificates added to the JVM's trust, not replacing
- *       it. For an https relay with its own (self-signed or private-CA) certificate. The relay's
- *       certificate must still name the host in the URL.</li>
- *   <li>{@code api.connectTo=host:port} ({@code [ipv6]:port} for IPv6): every connection opens
- *       there, while SNI and the certificate check keep using the URL's host. For an SSH or TCP
- *       tunnel that forwards to the real server, like curl's --connect-to.</li>
+ *       {@code api.tls.trustStorePassword} (verbatim; blank means none): certificates added to the
+ *       JVM's trust, not replacing it, and trusted for every host. For an https relay with its own
+ *       certificate, which must still name the host in the URL. A CA entry gets a [tls] WARNING.</li>
+ *   <li>{@code api.connectTo=host:port} ({@code [ipv6]:port} for IPv6): every connection of this
+ *       manager opens there, whatever the URL's host, while SNI and the certificate check keep
+ *       using the URL's host. For an SSH or TCP tunnel that forwards to the real server, like
+ *       curl's --connect-to.</li>
  * </ul>
- * There is no switch that trusts any certificate or skips the host-name check.
+ * There is no switch that trusts any certificate or skips the host-name check. The generators'
+ * clients also disable redirect handling, so a 3xx can never carry the Cookie header elsewhere.
  */
 final class RouteServiceHttp {
 
@@ -80,7 +80,11 @@ final class RouteServiceHttp {
 	 */
 	static PoolingHttpClientConnectionManager connectionManager(Properties prop, int maxTotal, int maxPerRoute) {
 		String trustStore = prop == null ? null : blankToNull(prop.getProperty(TRUST_STORE));
+		// Verbatim (a password may end in a space); blank means none, as a template leaves it.
 		String trustStorePassword = prop == null ? null : prop.getProperty(TRUST_STORE_PASSWORD);
+		if (trustStorePassword != null && trustStorePassword.isEmpty()) {
+			trustStorePassword = null;
+		}
 		InetSocketAddress connectTo = prop == null ? null : parseConnectTo(prop.getProperty(CONNECT_TO));
 
 		SSLContext sslContext = sslContext(trustStore == null ? null : PathResolver.resolve(trustStore),
@@ -115,7 +119,7 @@ final class RouteServiceHttp {
 		System.out.println("[tls] server certificates checked against the JVM trust"
 				+ (trustStore == null ? "" : " + " + TRUST_STORE + " " + trustStore)
 				+ "; host names checked against the URL; plain http only to loopback"
-				+ (connectTo == null ? "" : "; " + CONNECT_TO + " " + connectTo.getHostString() + ":" + connectTo.getPort()));
+				+ (connectTo == null ? "" : "; " + CONNECT_TO + " " + hostPort(connectTo)));
 		return cm;
 	}
 
@@ -140,16 +144,16 @@ final class RouteServiceHttp {
 	}
 
 	private static KeyStore jvmTrustPlus(String path, String password) throws GeneralSecurityException {
-		File file = new File(path);
-		if (!Files.isRegularFile(Paths.get(path))) {
-			throw new IllegalArgumentException(TRUST_STORE + ": no such file: " + path);
+		File file = new File(path).getAbsoluteFile();
+		if (!file.isFile()) {
+			throw new IllegalArgumentException(TRUST_STORE + ": no such file: " + file);
 		}
 		KeyStore extra;
 		try {
 			extra = KeyStore.getInstance(file, password == null ? null : password.toCharArray());
 		} catch (IOException | GeneralSecurityException e) {
 			// The JDK's message ("keystore password was incorrect", ...) never carries the password.
-			throw new IllegalArgumentException(TRUST_STORE + ": cannot open " + path + " (wrong "
+			throw new IllegalArgumentException(TRUST_STORE + ": cannot open " + file + " (wrong "
 					+ TRUST_STORE_PASSWORD + ", or not a JKS/PKCS12 file): " + e.getMessage(), e);
 		}
 
@@ -172,11 +176,18 @@ final class RouteServiceHttp {
 		int added = 0;
 		for (String alias : Collections.list(extra.aliases())) {
 			if (extra.isCertificateEntry(alias)) {
-				merged.setCertificateEntry("extra-" + added++, extra.getCertificate(alias));
+				java.security.cert.Certificate cert = extra.getCertificate(alias);
+				merged.setCertificateEntry("extra-" + added++, cert);
+				if (cert instanceof X509Certificate && ((X509Certificate) cert).getBasicConstraints() >= 0) {
+					System.out.println("[tls] WARNING: " + TRUST_STORE + " entry '" + alias + "' ("
+							+ ((X509Certificate) cert).getSubjectX500Principal().getName() + ") is a CA certificate:"
+							+ " whoever holds its key can vouch for any host, the route service included."
+							+ " Import only the relay's own certificate.");
+				}
 			}
 		}
 		if (added == 0) {
-			throw new IllegalArgumentException(TRUST_STORE + ": " + path + " holds no trusted certificate entry."
+			throw new IllegalArgumentException(TRUST_STORE + ": " + file + " holds no trusted certificate entry."
 					+ " Import the relay's certificate with keytool -importcert; if the file is password-protected,"
 					+ " set " + TRUST_STORE_PASSWORD + ".");
 		}
@@ -229,6 +240,11 @@ final class RouteServiceHttp {
 				+ " from 1 to 65535, got: '" + value + "'");
 	}
 
+	private static String hostPort(InetSocketAddress a) {
+		String host = a.getHostString();
+		return (host.indexOf(':') >= 0 ? "[" + host + "]" : host) + ":" + a.getPort();
+	}
+
 	private static String blankToNull(String s) {
 		return s == null || s.trim().isEmpty() ? null : s.trim();
 	}
@@ -254,7 +270,8 @@ final class RouteServiceHttp {
 				if (sock != null) {
 					sock.close();
 				}
-				// A ConnectException: HttpClient does not retry it.
+				// A ConnectException: the retry handler does not retry it. The connection operator
+				// does try a host's next address, and that one is checked here too.
 				throw new ConnectException("plain http is allowed only to a loopback address (a relay on this"
 						+ " machine); refusing " + host.toHostString() + " at "
 						+ (address == null ? remoteAddress.getHostString() : address.getHostAddress())

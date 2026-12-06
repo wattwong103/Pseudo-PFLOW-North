@@ -309,7 +309,7 @@ public class TripGenerator_WebAPI_refactor {
 		int httpStatus = sessionResponse.getStatusLine().getStatusCode();
 		if (httpStatus == 200) {
 			String sessionResponseBody = EntityUtils.toString(sessionResponse.getEntity());
-			System.out.println("[session] Response body: " + sessionResponseBody.trim());
+			System.out.println("[session] Response body: " + SessionLogRedaction.body(sessionResponseBody));
 			// Build explicit Cookie header from all Set-Cookie responses.
 			// The cookie jar cannot be relied on when the relay is HTTP-only:
 			// if the backend sets Secure on its cookies, a compliant jar will
@@ -320,26 +320,27 @@ public class TripGenerator_WebAPI_refactor {
 				String val = h.getValue();
 				// Extract "name=value" (everything before the first ";")
 				String nameValue = val.contains(";") ? val.substring(0, val.indexOf(';')).trim() : val.trim();
-				System.out.println("[session] Server Set-Cookie: " + val);
+				System.out.println("[session] Server Set-Cookie: " + SessionLogRedaction.setCookie(val));
 				if (cookieParts.length() > 0) cookieParts.append("; ");
 				cookieParts.append(nameValue);
 			}
 			this.sessionCookieHeader = cookieParts.toString();
-			System.out.println("[session] Cookie header for subsequent calls: " + this.sessionCookieHeader);
+			System.out.println("[session] Cookie header for subsequent calls: "
+				+ SessionLogRedaction.cookieHeader(this.sessionCookieHeader));
 
 			String[] parts = sessionResponseBody.split(",");
 			String sessionId = (parts.length > 1 ? parts[1] : parts[0]).trim().replace("\r", "").replace("\n", "");
 			if (sessionId.isEmpty()) {
 				throw new RuntimeException("[session] CreateSession returned HTTP 200 but session ID is empty. "
-					+ "Raw response: " + sessionResponseBody);
+					+ "Response body: " + SessionLogRedaction.body(sessionResponseBody));
 			}
-			System.out.println("[session] Active session ID: " + sessionId);
+			System.out.println("[session] Active session ID: " + SessionLogRedaction.redact(sessionId));
 			return sessionId;
 		} else {
 			String body = "";
 			try { body = EntityUtils.toString(sessionResponse.getEntity()); } catch (Exception ignored) {}
 			throw new RuntimeException("[session] CreateSession failed: HTTP " + httpStatus
-				+ " from " + createSessionURL + " — body: " + body.trim());
+				+ " from " + createSessionURL + " — body: " + SessionLogRedaction.body(body));
 		}
 	}
 
@@ -1746,7 +1747,8 @@ public class TripGenerator_WebAPI_refactor {
 		}
 		// Log first call for diagnostics (session + URL verification)
 		if (mixedRouteCallCount.incrementAndGet() == 1) {
-			System.out.println("[API] First GetMixedRoute call → " + mixedRouteURL + " (session=" + sessionid + ")");
+			System.out.println("[API] First GetMixedRoute call → " + mixedRouteURL
+				+ " (session=" + SessionLogRedaction.redact(sessionid) + ")");
 		}
 		HttpPost mixedRoutePost = new HttpPost(mixedRouteURL);
 
@@ -1774,7 +1776,8 @@ public class TripGenerator_WebAPI_refactor {
 
 		int status = mixedRouteResponse.getStatusLine().getStatusCode();
 		if (status != 200) {
-			System.err.println("[API] GetMixedRoute returned HTTP " + status + " (session=" + sessionid + ")");
+			System.err.println("[API] GetMixedRoute returned HTTP " + status
+				+ " (session=" + SessionLogRedaction.redact(sessionid) + ")");
 			try { EntityUtils.consume(mixedRouteResponse.getEntity()); } catch (IOException ignored) {}
 			return null; // non-200 → caller should attempt session refresh + retry
 		}
@@ -1806,7 +1809,7 @@ public class TripGenerator_WebAPI_refactor {
 					int code = node.asInt();
 					if (code == 10001) {
 						throw new RuntimeException("[API FAILURE] GetMixedRoute returned error 10001 "
-							+ "(session not recognized by server). Session ID sent: " + sessionid
+							+ "(session not recognized by server). Session ID sent: " + SessionLogRedaction.redact(sessionid)
 							+ "\nPossible causes:"
 							+ "\n  1) Endpoint mismatch: CreateSession and GetMixedRoute hitting different servers"
 							+ "\n     → Fix: set api.baseURL in config.local.properties"
@@ -1814,7 +1817,8 @@ public class TripGenerator_WebAPI_refactor {
 							+ "\n     → Check proxy configuration maintains backend affinity"
 							+ "\n  3) Session expired or was invalidated between creation and use"
 							+ "\n  4) Load balancer routing to different backend instances"
-							+ "\nCheck the [session] log lines above for the effective URLs and session ID.");
+							+ "\nCheck the [session] log lines above for the effective URLs; the fingerprint"
+							+ " matches the Active session ID line of the session that was sent.");
 					}
 				}
 				// Other integer error codes (11000, 11024, etc.) are valid no-route responses
@@ -1852,7 +1856,7 @@ public class TripGenerator_WebAPI_refactor {
 			JsonNode result = mapper.readTree(roadRouteResponseBody);
 			if (result.isInt() && result.asInt() == 10001) {
 				throw new RuntimeException("[API FAILURE] GetRoadRoute returned error 10001 "
-					+ "(session not recognized by server). Session ID sent: " + sessionid
+					+ "(session not recognized by server). Session ID sent: " + SessionLogRedaction.redact(sessionid)
 					+ " — see [session] log lines for diagnosis.");
 			}
 			return result;

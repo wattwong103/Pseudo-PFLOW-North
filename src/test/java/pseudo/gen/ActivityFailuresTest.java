@@ -309,35 +309,48 @@ public class ActivityFailuresTest {
 	public void work_moves_go_to_the_anchor_point(@TempDir Path tmp) throws IOException, FactoryException {
 		RunFolder rf = ActivityStreamsTest.prepareRunThroughPersonFacts(tmp, "run_anchor_pts");
 		Map<Long, PersonRow> personById = new HashMap<>();
+		Map<String, HouseholdRow> hhById = new HashMap<>();
 		for (String gcode : new String[]{"13101", "13102"}) {
+			hhById.putAll(PersonsTableAccessor.readHouseholds(rf.householdsFile(gcode)));
 			for (PersonRow p : PersonsTableAccessor.readPersons(rf.personsFile(gcode))) {
 				personById.put(p.personId, p);
 			}
 		}
 
 		HolydayAccessor holyday = new HolydayAccessor(FIXTURE_CENSUS.resolve("pre_holiday_rate.csv").toString());
-		int checkedWorkMoves = 0;
+		int checkedOutOfHomeWorkMoves = 0;
+		int checkedWorkAtHomeMoves = 0;
 		int checkedSchoolMoves = 0;
 
-		for (long runNum = 1L; runNum <= 5L; runNum++) {
+		for (long runNum = 1L; runNum <= 10L; runNum++) {
 			RunResult res = ActivityGenerator.generate(
 					rf, ActivityStreamsTest.fixtureProps(rf.dir(), runNum, 4), runNum, holyday);
 			for (List<PersonDayPlan> cityPlans : res.plansByCity().values()) {
 				for (PersonDayPlan plan : cityPlans) {
 					PersonRow pr = personById.get(plan.personId());
+					HouseholdRow hh = hhById.get(pr.householdId);
 					for (GeneratedActivity act : plan.activities()) {
 						if (act.purpose() == ETransition.OFFICE.getId()) {
 							assertEquals("work", pr.anchorType);
-							assertEquals("work", act.placeKind());
+							boolean atHome = PointFormat.lonLat(pr.anchorLon).equals(PointFormat.lonLat(hh.homeLon))
+									&& PointFormat.lonLat(pr.anchorLat).equals(PointFormat.lonLat(hh.homeLat));
+							assertEquals(atHome ? "home" : "work", act.placeKind(),
+									"work-at-home stays must have place_kind='home' (design 4.2)");
 							assertEquals(0, act.placeFallback());
 							assertEquals(PointFormat.lonLat(pr.anchorLon), PointFormat.lonLat(act.lon()),
 									"work move must land on person's anchor_lon");
 							assertEquals(PointFormat.lonLat(pr.anchorLat), PointFormat.lonLat(act.lat()),
 									"work move must land on person's anchor_lat");
-							checkedWorkMoves++;
+							if (atHome) {
+								checkedWorkAtHomeMoves++;
+							} else {
+								checkedOutOfHomeWorkMoves++;
+							}
 						} else if (act.purpose() == ETransition.SCHOOL.getId()) {
 							assertEquals("school", pr.anchorType);
-							assertEquals("school", act.placeKind());
+							boolean atHome = PointFormat.lonLat(pr.anchorLon).equals(PointFormat.lonLat(hh.homeLon))
+									&& PointFormat.lonLat(pr.anchorLat).equals(PointFormat.lonLat(hh.homeLat));
+							assertEquals(atHome ? "home" : "school", act.placeKind());
 							assertEquals(0, act.placeFallback());
 							assertEquals(PointFormat.lonLat(pr.anchorLon), PointFormat.lonLat(act.lon()),
 									"school move must land on person's anchor_lon");
@@ -350,8 +363,67 @@ public class ActivityFailuresTest {
 			}
 		}
 
-		assertTrue(checkedWorkMoves > 0, "expected work moves in fixture");
+		assertTrue(checkedOutOfHomeWorkMoves > 0, "expected out-of-home work moves in fixture");
+		assertTrue(checkedWorkAtHomeMoves > 0, "expected work-at-home moves in fixture with place_kind='home'");
 		assertTrue(checkedSchoolMoves > 0, "expected school moves in fixture");
+	}
+
+	@Test
+	public void work_at_home_and_school_at_home_emit_place_kind_home(@TempDir Path tmp) throws IOException {
+		Country country = new Country();
+		City city = new City(country, "13101", EPTCity.BIG3, ECity.UPPER10,
+				10.0, 1000.0, 1000.0, new LonLat(139.7500000, 35.6800000));
+		Mesh mesh = MeshUtils.createMesh(3, 139.7500000, 35.6800000);
+		GMesh gmesh = new GMesh(mesh);
+		List<Double> econ = new ArrayList<>();
+		for (int i = 0; i < 16; i++) {
+			econ.add(100.0);
+		}
+		gmesh.setEconomics(econ);
+		gmesh.addRetail(new Facility(1, 139.7520000, 35.6810000, "13101", 100.0));
+		city.addMesh(gmesh);
+
+		Path workerMk = writeDeterministicMarkov(
+				tmp.resolve("mk_wfh.csv"), Map.of(32, 2, 52, 100, 68, 1));
+		CensusODAccessor odAcs = new CensusODAccessor(
+				FIXTURE_PROC.resolve("city_census_od.csv").toString(), country);
+		CommuterActivityGenerator commuter = new CommuterActivityGenerator(
+				country,
+				Map.of(EMarkov.LABOR, Map.of(EGender.MALE, new MkChainAccessor(workerMk.toString()))),
+				loadFixtureMnl(),
+				odAcs);
+
+		HouseholdRow hh = new HouseholdRow("13101_1", "13101", 139.7500000, 35.6800000, 16, 1, 1);
+		PersonRow wfhWorker = new PersonRow(
+				PersonId.of("13101", 1, 1), "13101_1", "13101", 35, 1, 35, "head", 21, 1, 0,
+				"work", 139.7500000, 35.6800000, 1.0);
+		PersonDayPlan wfhPlan = commuter.assignV33(
+				List.of(new AbstractActivityGenerator.V33PersonInput(wfhWorker, hh, 21)),
+				new FailureCounts()).get(0);
+		assertEquals(4, wfhPlan.activities().size());
+		assertEquals(2, wfhPlan.activities().get(1).purpose());
+		assertEquals("home", wfhPlan.activities().get(1).placeKind(),
+				"OFFICE transition at household home point must carry place_kind='home'");
+		assertEquals(0, wfhPlan.activities().get(1).placeFallback());
+
+		Path studentMk = writeDeterministicMarkov(
+				tmp.resolve("mk_sfh.csv"), Map.of(32, 3, 68, 1));
+		StudentActivityGenerator studentGen = new StudentActivityGenerator(
+				country,
+				Map.of(EMarkov.STUDENT2, Map.of(EGender.MALE, new MkChainAccessor(studentMk.toString()))),
+				loadFixtureMnl(),
+				odAcs,
+				new SchoolRefAccessor());
+		PersonRow homeStudent = new PersonRow(
+				PersonId.of("13101", 2, 5), "13101_1", "13101", 19, 1, 15, "child", 15, 0, 0,
+				"school", 139.7500000, 35.6800000, 1.0);
+		PersonDayPlan sfhPlan = studentGen.assignV33(
+				List.of(new AbstractActivityGenerator.V33PersonInput(homeStudent, hh, 15)),
+				new FailureCounts()).get(0);
+		assertEquals(3, sfhPlan.activities().get(1).purpose());
+		assertEquals("home", sfhPlan.activities().get(1).placeKind(),
+				"SCHOOL transition at household home point must carry place_kind='home'");
+		assertEquals(0, sfhPlan.activities().get(1).placeFallback());
 	}
 
 	@Test

@@ -343,4 +343,127 @@ public class DestinationRepairsTest {
 				() -> ActivityGenerator.generate(rf, genBadProps, 1L, holyday));
 		assertTrue(exGen.getMessage().contains("activity.time.interval"));
 	}
+
+	@Test
+	public void out_of_city_work_and_school_anchors_use_anchor_city_for_subsequent_free_moves(
+			@TempDir Path tmp) throws IOException {
+		// Home city 13101 (UNDER10) at lon=139.5000, lat=35.6800.
+		// Anchor city 13201 (UPPER50) at lon=139.8500, lat=35.6800 (~31.7 km away, > MAX_SEARCH_DISTANDE=20km!).
+		// MNL parameter table is populated ONLY for UPPER50 (13201's tier), NOT UNDER10 (13101's tier),
+		// AND 13101's shop is >30 km away from 13201. So if curloc wrongly kept home gcode "13101",
+		// midday SHOPPING from work/school would either fail MNL lookup (null) or teleport 31 km back to 13101!
+		Country country = new Country();
+		City homeCity = new City(country, "13101", EPTCity.NO_BIG3, ECity.UNDER10,
+				10.0, 1000.0, 1000.0, new LonLat(139.5000000, 35.6800000));
+		City anchorCity = new City(country, "13201", EPTCity.BIG3, ECity.UPPER50,
+				12.0, 5000.0, 8000.0, new LonLat(139.8500000, 35.6800000));
+
+		List<Double> econ = new ArrayList<>();
+		for (int i = 0; i < 16; i++) {
+			econ.add(200.0);
+		}
+		GMesh homeMesh = new GMesh(MeshUtils.createMesh(3, 139.5010000, 35.6805000));
+		homeMesh.setEconomics(econ);
+		homeMesh.addRetail(new Facility(1, 139.5010000, 35.6805000, "13101", 100.0));
+		homeCity.addMesh(homeMesh);
+
+		double workLon = 139.8512000;
+		double workLat = 35.6808000;
+		double shopNearWorkLon = 139.8520000;
+		double shopNearWorkLat = 35.6812000;
+		double collegeLon = 139.8530000;
+		double collegeLat = 35.6815000;
+
+		GMesh anchorMesh = new GMesh(MeshUtils.createMesh(3, workLon, workLat));
+		anchorMesh.setEconomics(econ);
+		anchorMesh.addFacility(new Facility(10, workLon, workLat, "13201", 500.0));
+		anchorMesh.addRetail(new Facility(11, shopNearWorkLon, shopNearWorkLat, "13201", 150.0));
+		anchorCity.addMesh(anchorMesh);
+		anchorCity.addSchools(ELabor.COLLEGE, new Facility(20, collegeLon, collegeLat, "13201", 0.0));
+
+		// MNL table has ONLY city_type=3 (UPPER50 = 13201), NOT city_type=1 (UNDER10 = 13101)!
+		Path mnlUpper50Only = tmp.resolve("mnl_upper50_only.csv");
+		StringBuilder mnlSb = new StringBuilder(
+				"city_type,transition,b_dist,b_female,b_intra,b_senior,b_area,b_pop,b_office\n");
+		for (int trans : new int[]{0, 1, 2, 3, 100, 200, 300, 400, 500}) {
+			mnlSb.append(ECity.UPPER50.getId()).append(',').append(trans)
+					.append(",-2.50,0.05,0.40,-0.10,0.02,0.15,0.20\n");
+		}
+		Files.writeString(mnlUpper50Only, mnlSb.toString(), StandardCharsets.UTF_8);
+
+		MNLParamAccessor mnl = new MNLParamAccessor();
+		mnl.add(mnlUpper50Only.toString(), ELabor.WORKER);
+		mnl.add(mnlUpper50Only.toString(), ELabor.COLLEGE);
+
+		Path odFile = tmp.resolve("od_cross_city.csv");
+		Files.writeString(odFile,
+				"origin,dest,is_worker,is_male,is_home,volume\n"
+						+ "13101,13201,true,true,false,100\n"
+						+ "13101,13201,false,true,false,100\n",
+				StandardCharsets.UTF_8);
+		pseudo.acs.CensusODAccessor odAcs = new pseudo.acs.CensusODAccessor(odFile.toString(), country);
+
+		// Build deterministic Markov chains:
+		// Worker: slot 32 -> OFFICE (2), slot 48 -> SHOPPING (100), slot 68 -> HOME (1)
+		// Student: slot 32 -> SCHOOL (3), slot 48 -> SHOPPING (100), slot 68 -> HOME (1)
+		int[] purposes = {1, 2, 3, 4, 100, 200, 300, 400, 500};
+		int[] transitions = {0, 1, 2, 3, 100, 200, 300, 400, 500};
+		Path workerMk = tmp.resolve("mk_commuter_cross.csv");
+		Path studentMk = tmp.resolve("mk_student_cross.csv");
+		for (int mode = 0; mode < 2; mode++) {
+			int anchorTrans = (mode == 0) ? 2 : 3;
+			StringBuilder sb = new StringBuilder();
+			for (int slot = 0; slot < 96; slot++) {
+				sb.append(String.format(java.util.Locale.ROOT, "%02d:%02d", (slot * 15) / 60, (slot * 15) % 60));
+				int forced = (slot == 32) ? anchorTrans : (slot == 48 ? 100 : (slot == 68 ? 1 : 0));
+				for (int p : purposes) {
+					sb.append(',').append(p);
+					for (int t : transitions) {
+						sb.append(' ').append(t).append(' ').append(t == forced ? "1.0000" : "0.0000");
+					}
+				}
+				sb.append('\n');
+			}
+			Files.writeString(mode == 0 ? workerMk : studentMk, sb.toString(), StandardCharsets.UTF_8);
+		}
+
+		HouseholdRow hh = new HouseholdRow("13101_1", "13101", 139.5000000, 35.6800000, 3, 2, 0);
+
+		CommuterActivityGenerator commuter = new CommuterActivityGenerator(
+				country,
+				Map.of(EMarkov.LABOR, Map.of(EGender.MALE, new MkChainAccessor(workerMk.toString()))),
+				mnl,
+				odAcs);
+		PersonRow worker = new PersonRow(
+				PersonId.of("13101", 1, 1), "13101_1", "13101", 35, 1, 35, "head", 21, 0, 0,
+				"work", workLon, workLat, 1.0);
+		PersonDayPlan workerPlan = commuter.assignV33(
+				List.of(new AbstractActivityGenerator.V33PersonInput(worker, hh, 21)),
+				new FailureCounts()).get(0);
+		assertEquals(0, workerPlan.droppedActivities(),
+				"midday SHOPPING from out-of-city work anchor must succeed in anchor city 13201");
+		assertEquals(4, workerPlan.activities().size());
+		assertEquals("work", workerPlan.activities().get(1).placeKind());
+		assertEquals(PointFormat.lonLat(shopNearWorkLon), PointFormat.lonLat(workerPlan.activities().get(2).lon()),
+				"midday SHOPPING must draw from anchor city 13201, not home city 13101");
+
+		StudentActivityGenerator studentGen = new StudentActivityGenerator(
+				country,
+				Map.of(EMarkov.STUDENT2, Map.of(EGender.MALE, new MkChainAccessor(studentMk.toString()))),
+				mnl,
+				odAcs,
+				new pseudo.acs.SchoolRefAccessor());
+		PersonRow student = new PersonRow(
+				PersonId.of("13101", 1, 5), "13101_1", "13101", 20, 1, 20, "child", 15, 0, 0,
+				"school", collegeLon, collegeLat, 1.0);
+		PersonDayPlan studentPlan = studentGen.assignV33(
+				List.of(new AbstractActivityGenerator.V33PersonInput(student, hh, 15)),
+				new FailureCounts()).get(0);
+		assertEquals(0, studentPlan.droppedActivities(),
+				"after-school SHOPPING from out-of-city school anchor must succeed in anchor city 13201");
+		assertEquals(4, studentPlan.activities().size());
+		assertEquals("school", studentPlan.activities().get(1).placeKind());
+		assertEquals(PointFormat.lonLat(shopNearWorkLon), PointFormat.lonLat(studentPlan.activities().get(2).lon()),
+				"after-school SHOPPING must draw from anchor city 13201, not home city 13101");
+	}
 }

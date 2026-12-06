@@ -211,6 +211,35 @@ public class ActivityHandoffTest {
 		assertThrows(IllegalStateException.class, () ->
 				ActivityGenerator.generate(rf, ActivityStreamsTest.fixtureProps(rf.dir(), 1L, 2), 1L, holyday));
 
+		// runFromProperties (used by main) must ALSO fail fast on duplicate runNumber and bad settings
+		// BEFORE attempting to load HolydayAccessor or ReferenceData from nonexistent paths.
+		java.util.Properties dupRunProps = new java.util.Properties();
+		dupRunProps.setProperty("v33.run.dir", rf.dir().toAbsolutePath().toString());
+		dupRunProps.setProperty("v33.census.root", tmp.resolve("missing_census").toAbsolutePath().toString());
+		dupRunProps.setProperty("inputDir", tmp.resolve("missing_input").toAbsolutePath().toString());
+		dupRunProps.setProperty("run.number", "1");
+		IllegalStateException dupEx = assertThrows(IllegalStateException.class, () ->
+				ActivityGenerator.runFromProperties(dupRunProps, -1));
+		assertTrue(dupEx.getMessage().contains("activities_1"));
+
+		dupRunProps.setProperty("run.number", "99");
+		dupRunProps.setProperty("activity.time.interval", "600");
+		IllegalArgumentException badIntervalEx = assertThrows(IllegalArgumentException.class, () ->
+				ActivityGenerator.runFromProperties(dupRunProps, -1));
+		assertTrue(badIntervalEx.getMessage().contains("activity.time.interval"));
+
+		Path emptyRunDir = tmp.resolve("empty_run");
+		Files.createDirectories(emptyRunDir);
+		Files.writeString(emptyRunDir.resolve("run_facts.start.json"), "{\"clean\":true}\n", StandardCharsets.UTF_8);
+		java.util.Properties emptyPersonsProps = new java.util.Properties();
+		emptyPersonsProps.setProperty("v33.run.dir", emptyRunDir.toAbsolutePath().toString());
+		emptyPersonsProps.setProperty("v33.census.root", tmp.resolve("missing_census").toAbsolutePath().toString());
+		emptyPersonsProps.setProperty("inputDir", tmp.resolve("missing_input").toAbsolutePath().toString());
+		emptyPersonsProps.setProperty("run.number", "1");
+		IllegalStateException noPersonsEx = assertThrows(IllegalStateException.class, () ->
+				ActivityGenerator.runFromProperties(emptyPersonsProps, -1));
+		assertTrue(noPersonsEx.getMessage().contains("No persons files found"));
+
 		// Direct write into existing files is also refused by CREATE_NEW.
 		List<PersonDayInput> existing = ActivityHandoffAccessor.read(
 				rf.activitiesFile(1L, "13101"), rf.daysInFile(1L, "13101"));

@@ -160,13 +160,27 @@ public class ActivityGenerator {
 		return (probHoliday <= r) ? ELabor.NO_LABOR.getId() : ELabor.WORKER.getId();
 	}
 
-	public static RunResult generate(
-			RunFolder run,
-			Properties prop,
-			long runNumber,
-			HolydayAccessor holydayAcs) throws FactoryException {
-		Objects.requireNonNull(run, "run");
-		Objects.requireNonNull(prop, "prop");
+	private static List<Path> validateTargetPersonsFiles(RunFolder run, int prefFilter) {
+		List<Path> allPersonsFiles = run.listPersonsFiles();
+		if (allPersonsFiles.isEmpty()) {
+			throw new IllegalStateException("No persons files found in " + run.dir());
+		}
+		List<Path> targetFiles = new ArrayList<>();
+		for (Path pf : allPersonsFiles) {
+			String gcode = extractGcode(pf);
+			int pref = Integer.parseInt(gcode.substring(0, 2));
+			if (prefFilter <= 0 || pref == prefFilter) {
+				targetFiles.add(pf);
+			}
+		}
+		if (targetFiles.isEmpty()) {
+			throw new IllegalStateException(
+					"No persons files found for prefecture " + prefFilter + " in " + run.dir());
+		}
+		return targetFiles;
+	}
+
+	private static void preflightValidate(RunFolder run, Properties prop, long runNumber, int prefFilter) {
 		if (runNumber < 0L) {
 			throw new IllegalArgumentException("run.number must be >= 0, got " + runNumber);
 		}
@@ -175,6 +189,17 @@ public class ActivityGenerator {
 		}
 		MkChainAccessor.parseTimeInterval(prop);
 		AbstractActivityGenerator.parseMinDistance(prop);
+		validateTargetPersonsFiles(run, prefFilter);
+	}
+
+	public static RunResult generate(
+			RunFolder run,
+			Properties prop,
+			long runNumber,
+			HolydayAccessor holydayAcs) throws FactoryException {
+		Objects.requireNonNull(run, "run");
+		Objects.requireNonNull(prop, "prop");
+		preflightValidate(run, prop, runNumber, -1);
 		Path inputDir = resolveInputDir(prop);
 		ReferenceData ref = PersonFactsGenerator.loadReferenceData(inputDir);
 		return generate(run, prop, runNumber, holydayAcs, ref, inputDir, -1);
@@ -193,36 +218,8 @@ public class ActivityGenerator {
 		Objects.requireNonNull(holydayAcs, "holydayAcs");
 		Objects.requireNonNull(ref, "ref");
 		Objects.requireNonNull(inputDir, "inputDir");
-		if (runNumber < 0L) {
-			throw new IllegalArgumentException("run.number must be >= 0, got " + runNumber);
-		}
-
-		// Refuse a second start into the same runNumber immediately.
-		if (Files.exists(run.dir().resolve(".activities_" + runNumber + ".started"))) {
-			run.claimActivities(runNumber);
-		}
-
-		// Validate settings and persons inputs before claiming the step marker on a fresh runNumber.
-		MkChainAccessor.parseTimeInterval(prop);
-		AbstractActivityGenerator.parseMinDistance(prop);
-
-		List<Path> allPersonsFiles = run.listPersonsFiles();
-		if (allPersonsFiles.isEmpty()) {
-			throw new IllegalStateException("No persons files found in " + run.dir());
-		}
-
-		List<Path> targetFiles = new ArrayList<>();
-		for (Path pf : allPersonsFiles) {
-			String gcode = extractGcode(pf);
-			int pref = Integer.parseInt(gcode.substring(0, 2));
-			if (prefFilter <= 0 || pref == prefFilter) {
-				targetFiles.add(pf);
-			}
-		}
-		if (targetFiles.isEmpty()) {
-			throw new IllegalStateException(
-					"No persons files found for prefecture " + prefFilter + " in " + run.dir());
-		}
+		preflightValidate(run, prop, runNumber, prefFilter);
+		List<Path> targetFiles = validateTargetPersonsFiles(run, prefFilter);
 
 		run.claimActivities(runNumber);
 
@@ -468,6 +465,7 @@ public class ActivityGenerator {
 		if (runNumber < 0L) {
 			throw new IllegalStateException("run.number must be >= 0: " + runNumber);
 		}
+		preflightValidate(run, prop, runNumber, prefFilter);
 
 		String rawCensusRoot = prop.getProperty("v33.census.root", prop.getProperty("legacy.stat.root"));
 		if (rawCensusRoot == null || rawCensusRoot.trim().isEmpty()) {

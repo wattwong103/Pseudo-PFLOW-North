@@ -6,7 +6,9 @@ import java.io.*;
 import java.util.*;
 import java.util.concurrent.Callable;
 
+import jp.ac.ut.csis.pflow.geom2.MeshUtils;
 import jp.ac.ut.csis.pflow.routing4.res.Network;
+import jp.ac.ut.csis.pflow.routing4.res.Node;
 import org.opengis.referencing.FactoryException;
 import pseudo.acs.CensusODAccessor;
 import pseudo.acs.DataAccessor;
@@ -16,16 +18,21 @@ import pseudo.acs.PersonAccessor;
 import pseudo.acs.PersonsTableAccessor.HouseholdRow;
 import pseudo.acs.PersonsTableAccessor.PersonRow;
 import pseudo.core.FailureCounts;
+import pseudo.core.PointFormat;
 import pseudo.core.Stream;
 import pseudo.gen.ActivityGenerator.GeneratedActivity;
 import pseudo.gen.ActivityGenerator.PersonDayPlan;
 import pseudo.pre.AnchorChooser;
 import pseudo.res.Activity;
+import pseudo.res.CensusOD;
+import pseudo.res.City;
 import pseudo.res.EGender;
 import pseudo.res.ELabor;
 import pseudo.res.EMarkov;
 import pseudo.res.EPurpose;
 import pseudo.res.ETransition;
+import pseudo.res.Facility;
+import pseudo.res.GMesh;
 import pseudo.res.HouseHold;
 import pseudo.res.Country;
 import pseudo.res.GLonLat;
@@ -36,6 +43,7 @@ import utils.Roulette;
 public class CommuterActivityGenerator extends AbstractActivityGenerator {
 
 	private final CensusODAccessor odAcs;
+	private final Map<String, List<City>> citiesByMesh;
 	
 	public CommuterActivityGenerator(Country japan,
 					Map<EMarkov,Map<EGender,MkChainAccessor>> mrkAcsMap,
@@ -51,6 +59,71 @@ public class CommuterActivityGenerator extends AbstractActivityGenerator {
 					Properties prop) {
 		super(japan, mnlAcs, mrkAcsMap, prop);
 		this.odAcs = odAcs;
+		this.citiesByMesh = indexCitiesByMesh(japan);
+	}
+
+	private static Map<String, List<City>> indexCitiesByMesh(Country japan) {
+		if (japan == null) {
+			return Collections.emptyMap();
+		}
+		List<City> sortedCities = new ArrayList<>();
+		for (Node n : japan.getCities()) {
+			if (n instanceof City) {
+				sortedCities.add((City) n);
+			}
+		}
+		sortedCities.sort(Comparator.comparing(City::getId));
+		Map<String, List<City>> index = new HashMap<>();
+		for (City city : sortedCities) {
+			for (GMesh mesh : city.getMeshes()) {
+				index.computeIfAbsent(mesh.getId(), k -> new ArrayList<>()).add(city);
+			}
+		}
+		return index;
+	}
+
+	private String resolveWorkAnchorGcode(PersonRow pr, EGender gender) {
+		String mcode = MeshUtils.createMesh(3, pr.anchorLon, pr.anchorLat).getCode();
+		List<City> meshCities = citiesByMesh.get(mcode);
+		if (meshCities == null || meshCities.isEmpty()) {
+			return pr.gcode;
+		}
+		Set<String> preferred = new HashSet<>();
+		preferred.add(pr.gcode);
+		if (odAcs != null && gender != null) {
+			CensusOD od = odAcs.get(CensusODAccessor.EType.COMMUTER, pr.gcode);
+			if (od != null) {
+				Set<String> dests = od.getDestinationNames(gender);
+				if (dests != null) {
+					preferred.addAll(dests);
+				}
+			}
+		}
+		List<City> ordered = new ArrayList<>(meshCities.size());
+		for (City c : meshCities) {
+			if (preferred.contains(c.getId())) {
+				ordered.add(c);
+			}
+		}
+		for (City c : meshCities) {
+			if (!preferred.contains(c.getId())) {
+				ordered.add(c);
+			}
+		}
+		String fmtLon = PointFormat.lonLat(pr.anchorLon);
+		String fmtLat = PointFormat.lonLat(pr.anchorLat);
+		for (City c : ordered) {
+			GMesh gm = c.getMesh(mcode);
+			if (gm != null) {
+				for (Facility f : gm.getFacilities()) {
+					if (PointFormat.lonLat(f.getLon()).equals(fmtLon)
+							&& PointFormat.lonLat(f.getLat()).equals(fmtLat)) {
+						return c.getId();
+					}
+				}
+			}
+		}
+		return ordered.get(0).getId();
 	}
 	
 	private static ETransition filterFreeTransition(ETransition transition) {
@@ -102,8 +175,14 @@ public class CommuterActivityGenerator extends AbstractActivityGenerator {
 			} else if (transition == ETransition.OFFICE) {
 				purpose = EPurpose.OFFICE;
 				if ("work".equals(pr.anchorType) && pr.anchorLon != null && pr.anchorLat != null) {
-					dest = new ChosenDestination(
-							new GLonLat(pr.anchorLon, pr.anchorLat, gcode), "work", 0);
+					if (sameFormattedPoint(pr.anchorLon, pr.anchorLat, hh.homeLon, hh.homeLat)) {
+						dest = new ChosenDestination(
+								new GLonLat(pr.anchorLon, pr.anchorLat, gcode), "home", 0);
+					} else {
+						String anchorGcode = resolveWorkAnchorGcode(pr, gender);
+						dest = new ChosenDestination(
+								new GLonLat(pr.anchorLon, pr.anchorLat, anchorGcode), "work", 0);
+					}
 				} else {
 					dropped++;
 					counts.add(gcode, "no_anchor", pr.personId, carAccess);

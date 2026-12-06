@@ -17,6 +17,7 @@ import pseudo.acs.PersonsTableAccessor.HouseholdRow;
 import pseudo.acs.PersonsTableAccessor.PersonRow;
 import pseudo.core.Draw;
 import pseudo.core.FailureCounts;
+import pseudo.core.PointFormat;
 import pseudo.core.Stream;
 import pseudo.core.Streams;
 import pseudo.gen.ActivityGenerator.PersonDayPlan;
@@ -144,6 +145,11 @@ public abstract class AbstractActivityGenerator {
 		}
 		double effective = Math.max(distanceMetres, minDistanceMetres);
 		return capacity / (effective * effective);
+	}
+
+	public static boolean sameFormattedPoint(double lonA, double latA, double lonB, double latB) {
+		return PointFormat.lonLat(lonA).equals(PointFormat.lonLat(lonB))
+				&& PointFormat.lonLat(latA).equals(PointFormat.lonLat(latB));
 	}
 
 	private static long parseRunNumber(Properties prop) {

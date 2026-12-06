@@ -455,7 +455,8 @@ public class TripGenerator_WebAPI_refactor {
 	 * Cheapest mode sequence for one tour's moving legs, where a vehicle can only be used from
 	 * where it is: CAR (BICYCLE) on leg k needs the car (bike) at from[k], and moves it to to[k].
 	 * WALK and MIX are always allowed. Both vehicles start at from[0]; on a closed tour (one that
-	 * returns home) both must be back at from[0] at the end, on an open one anywhere.
+	 * returns home) both must be back at from[0] at the end, on an open one anywhere. A mode
+	 * whose cost is missing, NaN or infinite is not available on that leg.
 	 *
 	 * Dynamic programming over (leg, car place, bike place); a mode missing from a leg's cost map
 	 * is not available there (CAR only on a car day, BICYCLE only for a bike owner). Ties go to
@@ -488,7 +489,7 @@ public class TripGenerator_WebAPI_refactor {
 				double b = Double.POSITIVE_INFINITY;
 				for (ETransport m : TOUR_MODES) {
 					int t = move(s, m, k, from, to, places);
-					if (t >= 0 && costs.get(k).containsKey(m)) {
+					if (t >= 0 && available(costs.get(k), m)) {
 						b = Math.min(b, costs.get(k).get(m) + best[k + 1][t]);
 					}
 				}
@@ -506,7 +507,7 @@ public class TripGenerator_WebAPI_refactor {
 			double pickCost = Double.POSITIVE_INFINITY;
 			for (ETransport m : TOUR_MODES) {
 				int t = move(s, m, k, from, to, places);
-				if (t >= 0 && costs.get(k).containsKey(m)) {
+				if (t >= 0 && available(costs.get(k), m)) {
 					double c = costs.get(k).get(m) + best[k + 1][t];
 					if (c < pickCost) {
 						pickCost = c;
@@ -515,10 +516,19 @@ public class TripGenerator_WebAPI_refactor {
 					}
 				}
 			}
+			if (pick == null) {
+				return null; // cannot happen with finite costs; never hand back a null mode
+			}
 			modes[k] = pick;
 			s = next;
 		}
 		return modes;
+	}
+
+	/** A mode is available on a leg when it has a finite cost there (NaN or infinity: not). */
+	private static boolean available(Map<ETransport, Double> legCosts, ETransport m) {
+		Double c = legCosts.get(m);
+		return c != null && !c.isNaN() && !c.isInfinite();
 	}
 
 	/** State after taking mode m on leg k from state s, or -1 when the vehicle is elsewhere. */
@@ -1284,6 +1294,12 @@ public class TripGenerator_WebAPI_refactor {
 			Map<String, Integer> placeIds = new HashMap<>();
 			int[] from = new int[moving.size()];
 			int[] to = new int[moving.size()];
+			// A tour is closed when it starts at HOME and ends on a return HOME: the arrival home is
+			// the tour's origin (place 0) even if its coordinates differ in the last bit. A day that
+			// starts away from home (the activity generators never make one) leaves its first tour
+			// open: the vehicles start where the person is, with no end constraint.
+			Leg last = tour.get(tour.size() - 1);
+			boolean closed = tour.get(0).pre.getPurpose() == EPurpose.HOME && last.next.getPurpose() == EPurpose.HOME;
 			int here = placeId(placeIds, tour.get(0).pre.getLocation());
 			int k = 0;
 			for (Leg leg : tour) {
@@ -1291,14 +1307,13 @@ public class TripGenerator_WebAPI_refactor {
 					continue;
 				}
 				from[k] = here;
-				here = placeId(placeIds, leg.next.getLocation());
+				here = (closed && leg == last) ? 0 : placeId(placeIds, leg.next.getLocation());
 				to[k++] = here;
 			}
 			List<Map<ETransport, Double>> costs = new ArrayList<>();
 			for (Leg leg : moving) {
 				costs.add(leg.withSurcharge());
 			}
-			boolean closed = tour.get(tour.size() - 1).next.getPurpose() == EPurpose.HOME;
 			ETransport[] modes = solveTour(costs, from, to, closed);
 			toursDecidedCount.incrementAndGet();
 			if (modes == null) {

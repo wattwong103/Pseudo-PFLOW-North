@@ -210,6 +210,19 @@ public class ModeChoiceTest {
 	}
 
 	@Test
+	public void aNonFiniteCostIsAnUnavailableMode() {
+		// A NaN car cost (e.g. a NaN route time) must not reach the solver's min: the car cannot
+		// go out, so it cannot come back either.
+		assertArrayEquals(new ETransport[] {WALK, WALK}, TripGenerator_WebAPI_refactor.solveTour(
+				legs(c(CAR, Double.NaN, WALK, 5), c(CAR, 1, WALK, 5)), new int[] {0, 1}, new int[] {1, 0}, true));
+		assertNull(TripGenerator_WebAPI_refactor.solveTour(
+				legs(c(CAR, Double.POSITIVE_INFINITY)), new int[] {0}, new int[] {1}, false));
+		// Only a NaN-cost mode: infeasible (null), never an array holding a null mode.
+		assertNull(TripGenerator_WebAPI_refactor.solveTour(
+				legs(c(WALK, Double.NaN)), new int[] {0}, new int[] {1}, false));
+	}
+
+	@Test
 	public void tiesGoToTheEarlierModeInCarWalkBikeMixOrder() {
 		assertArrayEquals(new ETransport[] {CAR, CAR}, TripGenerator_WebAPI_refactor.solveTour(
 				legs(c(CAR, 5, WALK, 5), c(CAR, 5, WALK, 5)), new int[] {0, 1}, new int[] {1, 0}, true));
@@ -325,6 +338,37 @@ public class ModeChoiceTest {
 		assertEquals(Arrays.asList(CAR, CAR), modes(p));
 		assertEquals(1, calls[0], "car availability is drawn once per person-day");
 		assertEquals(0, gen.tourFallbacks());
+	}
+
+	@Test
+	public void aTourThatReturnsHomeClosesAtTheTourOriginEvenIfHomeCoordinatesDifferInTheLastBit() throws Exception {
+		set("tour.enabled", "true");
+		int[] calls = {0};
+		TripGenerator_WebAPI_refactor gen = generator(roadLine(600), Arrays.asList(0.0), calls);
+		Person p = new Person(null, 25L, 40, EGender.MALE, ELabor.WORKER);
+		p.getActivities().add(new Activity(at(LON_A, "13101"), 0L, 8L * 3600L, EPurpose.HOME));
+		p.getActivities().add(new Activity(at(LON_B, "13101"), 8L * 3600L, 10L * 3600L, EPurpose.OFFICE));
+		p.getActivities().add(new Activity(at(Math.nextUp(LON_A), "13101"), 18L * 3600L, 6L * 3600L, EPurpose.HOME));
+
+		process(gen, p);
+
+		assertEquals(Arrays.asList(CAR, CAR), modes(p));
+	}
+
+	@Test
+	public void aDayThatStartsAwayFromHomeHasNoReturnConstraintOnItsFirstTour() throws Exception {
+		// The activity generators always start at HOME; if a day did not, the vehicles are taken
+		// to be where the person is, and the first tour is open (its origin is not home).
+		set("tour.enabled", "true");
+		int[] calls = {0};
+		TripGenerator_WebAPI_refactor gen = generator(roadLine(600), Arrays.asList(0.0), calls);
+		Person p = new Person(null, 26L, 40, EGender.MALE, ELabor.WORKER);
+		p.getActivities().add(new Activity(at(LON_B, "13101"), 0L, 18L * 3600L, EPurpose.OFFICE));
+		p.getActivities().add(new Activity(at(LON_A, "13101"), 18L * 3600L, 6L * 3600L, EPurpose.HOME));
+
+		process(gen, p);
+
+		assertEquals(Arrays.asList(CAR), modes(p));
 	}
 
 	@Test
@@ -585,17 +629,33 @@ public class ModeChoiceTest {
 	}
 
 	@Test
-	public void theSourcedPresetIsAllOnesUntilItsValuesAreChecked() throws Exception {
+	public void theSourcedPresetHasTheCheckedFactors() throws Exception {
+		// Kato, Tanishita & Matsuzaki (2010) purpose values over private (17.6 yen/min); labor 1.0;
+		// NILIM 2016 elderly walking-time ratio midpoint 1.14.
 		Properties p = preset("vot_preset_sourced.properties");
-		assertEquals("true", p.getProperty("vot.scaling"));
+		Map<String, String> want = new LinkedHashMap<>();
+		want.put("vot.scaling", "true");
+		want.put("vot.purpose.BUSINESS", "1.94");
+		want.put("vot.purpose.OFFICE", "1.81");
+		want.put("vot.purpose.RETURN_OFFICE", "1.81");
+		want.put("vot.purpose.SCHOOL", "0.59");
+		want.put("vot.purpose.FREE", "0.97");
+		want.put("vot.purpose.SHOPPING", "1.0");
+		want.put("vot.purpose.HOME", "1.0");
+		want.put("vot.purpose.EATING", "1.0");
+		want.put("vot.purpose.HOSPITAL", "1.0");
+		want.put("walk.elderlyFactor", "1.14");
+		want.put("walk.elderlyAge", "65");
+		for (Map.Entry<String, String> e : want.entrySet()) {
+			assertEquals(e.getValue(), p.getProperty(e.getKey()), e.getKey());
+		}
+		for (EPurpose pu : EPurpose.values()) {
+			assertTrue(p.getProperty("vot.purpose." + pu.name()) != null, "every purpose is set: " + pu);
+		}
 		for (ELabor l : ELabor.values()) {
 			assertEquals("1.0", p.getProperty("vot.labor." + l.name()), "vot.labor." + l.name());
 		}
-		for (EPurpose pu : EPurpose.values()) {
-			assertEquals("1.0", p.getProperty("vot.purpose." + pu.name()), "vot.purpose." + pu.name());
-		}
-		assertEquals("1.0", p.getProperty("walk.elderlyFactor"));
 		TripGenerator_WebAPI_refactor.prop = p;
-		generator(new Network(), Collections.emptyList(), new int[1]);
+		generator(new Network(), Collections.emptyList(), new int[1]); // every key is valid
 	}
 }

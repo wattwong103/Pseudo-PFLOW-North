@@ -127,6 +127,92 @@ On Windows, set `PFLOW_API_USER` and `PFLOW_API_PASS` as **System environment va
 
 The generator fails fast with `IllegalStateException` if these are missing or blank.
 
+### Route-service connection security
+
+The login and the session cookies travel on every route-service connection, so all WebAPI generators
+(`TripGenerator_WebAPI_refactor` and the five legacy ones) check who they talk to, in
+`src/pseudo/gen/RouteServiceHttp.java`. No key in this project's config turns these checks off:
+
+- **https**: the server certificate must chain to a root the JVM trusts (its `cacerts`, or the store
+  given with the standard `-Djavax.net.ssl.trustStore=…` flag). It must also name the host in the URL
+  (its subject alternative names). A failure stops the run at CreateSession, before the login is sent:
+  - `SSLHandshakeException … PKIX path building failed`: the certificate is not trusted;
+  - `SSLPeerUnverifiedException: Certificate for <host> doesn't match …`: it names another host.
+- **http**: only to a loopback address (127.0.0.0/8, `::1`, or a name such as `localhost` that resolves to
+  one). Any other address stops with `ConnectException: plain http is allowed only to a loopback address …`
+  before a byte is sent. The check uses the address actually connected to, so it also covers
+  `api.connectTo`.
+- **Redirects** are not followed. A 3xx stops the call with its HTTP status (`CreateSession failed: HTTP 303 …`).
+  Following one would re-send the hand-set session `Cookie` header to whatever host the `Location` names.
+
+Each generator instance prints a `[tls]` line with the checks and any opt-in in force.
+
+**Check the public server's certificate** (this contacts the service; the tests never do). The command prints
+`Verify return code: 0 (ok)` when a public CA signed the certificate and it names the host:
+
+```bash
+echo | openssl s_client -connect pflow-api.csis.u-tokyo.ac.jp:443 -servername pflow-api.csis.u-tokyo.ac.jp -verify_hostname pflow-api.csis.u-tokyo.ac.jp 2>/dev/null | grep -E "^(subject|issuer)=|Verify return code"
+```
+
+OpenSSL and Java keep separate root lists, so the generator's first CreateSession is the final word. A relay or
+tunnel needs one of the cases below, set in `config.local.properties`:
+
+| Relay | Settings | What is checked |
+|-------|----------|-----------------|
+| (a) http relay on this machine, which speaks https to the service itself | `api.baseURL=http://127.0.0.1:8080` | Only that the address is loopback. A relay on another machine must use (b) or (c). Any local user who binds that port first receives the login in the clear, so prefer (b) or (c) on a shared machine. |
+| (b) https relay with its own (self-signed or private-CA) certificate | `api.baseURL=https://localhost:8443` and `api.tls.trustStore=…`, `api.tls.trustStorePassword=…` | The relay's certificate must be in the trust store and must name the URL's host (`localhost` here). |
+| (c) SSH or TCP tunnel to the real server | `api.connectTo=127.0.0.1:8443` and **no** `api.baseURL` (keep the real host in the URLs) | The real server's certificate, against the real host name. The socket opens at the tunnel. |
+
+- `api.tls.trustStore`: a JKS or PKCS12 file; `${PFLOW_HOME}` is resolved. Its trusted-certificate
+  entries are **added** to the JVM's trust, not substituted for it.
+  - A file that is missing, cannot be opened, or holds no trusted certificate stops the generator with the
+    key named.
+  - `api.tls.trustStorePassword` is needed when the file is password-protected (keytool's PKCS12 files
+    are). It protects the file's integrity only: the store holds public certificates. The value is taken
+    verbatim, and a blank value means no password.
+- **Scope.** Every entry is trusted for **every host**, the real service included. Whoever holds the key
+  of an entry can therefore impersonate the service.
+  - Import only the relay's own certificate, never a CA such as a university or company CA.
+  - A CA entry (BasicConstraints `CA:true`) makes the generator print
+    `[tls] WARNING: api.tls.trustStore entry '<alias>' … is a CA certificate`.
+  - Note that OpenSSL-made self-signed certificates carry `CA:true` by default. For those, the warning is
+    accurate: the relay's key could vouch for any host.
+- `api.connectTo`: `host:port`, or `[ipv6]:port`. Every connection opens there, while SNI and the
+  host-name check keep using the URL's host. It works like curl's `--connect-to`. A blank value means not
+  set. It applies to every connection the generator makes. That is only the three `api.*URL` endpoints,
+  since redirects are not followed. It applies to plain http too, and the loopback rule is checked
+  against the address actually connected to.
+
+Case (b): build the trust store from the relay's certificate file. Copy the file from the relay. Fetching
+the certificate over the network trusts whatever answers.
+
+```bash
+keytool -importcert -noprompt -alias pflow-relay -file relay.pem -keystore relay-truststore.p12 -storetype PKCS12 -storepass <store-password>
+```
+
+The relay's certificate must name the host you put in `api.baseURL`. Generate it with, for example,
+`-ext san=dns:localhost,ip:127.0.0.1`. If it names another host (say `relay.lab`), put that name in
+`api.baseURL=https://relay.lab:8443` and add `api.connectTo=<relay address>:8443`.
+
+Case (c): open the tunnel, then set only `api.connectTo`:
+
+```bash
+ssh -N -L 8443:pflow-api.csis.u-tokyo.ac.jp:443 <gateway>
+```
+
+`ssh -L` listens on loopback only by default. Don't add `-g` or a bind address. The certificate check
+still protects the login if another local user takes the port first, but keep the tunnel private anyway.
+
+Setting `api.baseURL=https://localhost:8443` instead fails the host-name check, because the server's
+certificate names `pflow-api.csis.u-tokyo.ac.jp`, not `localhost`. If the real certificate is not publicly
+trusted (see the check above), add its certificate with `api.tls.trustStore` as well.
+
+The five legacy generators outside the Maven build apply the same checks, and also follow no redirects,
+but they do not read the two keys.
+- Case (b): start them with `-Djavax.net.ssl.trustStore=<file>`, which replaces `cacerts` for that run.
+- Case (c): not available to them.
+- Their old `PFLOW_API_HOST` variable is gone: it skipped the certificate's names.
+
 ### Model parameters
 
 | Key | Default | Unit | Used by |

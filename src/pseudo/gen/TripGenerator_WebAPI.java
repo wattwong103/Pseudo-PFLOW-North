@@ -14,9 +14,6 @@ import jp.ac.ut.csis.pflow.routing4.res.Network;
 import jp.ac.ut.csis.pflow.routing4.res.Node;
 import jp.ac.ut.csis.pflow.routing4.res.Route;
 import network.DrmLoader;
-import org.apache.http.config.RegistryBuilder;
-import org.apache.http.conn.socket.ConnectionSocketFactory;
-import org.apache.http.conn.ssl.SSLConnectionSocketFactory;
 import org.apache.http.impl.conn.PoolingHttpClientConnectionManager;
 import org.geojson.FeatureCollection;
 import org.jboss.netty.util.internal.ThreadLocalRandom;
@@ -37,8 +34,6 @@ import java.util.concurrent.locks.ReentrantLock;
 
 import org.apache.http.client.config.CookieSpecs;
 import org.apache.http.client.config.RequestConfig;
-import org.apache.http.conn.ssl.TrustSelfSignedStrategy;
-import org.apache.http.ssl.SSLContextBuilder;
 import org.apache.http.impl.client.CloseableHttpClient;
 import org.apache.http.impl.client.HttpClients;
 import org.apache.http.client.methods.HttpPost;
@@ -51,7 +46,6 @@ import org.apache.http.util.EntityUtils;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
-import javax.net.ssl.SSLContext;
 
 public class TripGenerator_WebAPI {
 
@@ -60,7 +54,6 @@ public class TripGenerator_WebAPI {
 
 	private final Network drm;
 
-	private final SSLContext sslContext;
 	private final PoolingHttpClientConnectionManager connManager;
 	private final CloseableHttpClient httpClient;
 	private final String sessionId;
@@ -74,52 +67,18 @@ public class TripGenerator_WebAPI {
 		this.japan = japan;
 		this.modeAcs = modeAcs;
 		this.drm = drm;
-		this.sslContext = createSSLContext();
-		this.connManager = createConnManager();
+		// Verifies certificates and host names; plain http only to loopback (RouteServiceHttp).
+		this.connManager = RouteServiceHttp.connectionManager(100, 100);
 		this.httpClient = createHttpClient();
 		this.sessionId = createSession();
 	}
 
-	private SSLContext createSSLContext() throws Exception {
-		return SSLContextBuilder.create()
-				.loadTrustMaterial(new TrustSelfSignedStrategy())
-				.build();
-	}
-
-	private PoolingHttpClientConnectionManager createConnManager() {
-		SSLContext sslContext;
-		try {
-			sslContext = SSLContextBuilder.create()
-					.loadTrustMaterial(new TrustSelfSignedStrategy())
-					.build();
-		} catch (Exception e) {
-			throw new RuntimeException("Failed to initialize SSL context", e);
-		}
-
-		String allowedHost = System.getenv("PFLOW_API_HOST");
-		SSLConnectionSocketFactory sslSocketFactory = new SSLConnectionSocketFactory(
-				sslContext,
-				new String[]{"TLSv1.2", "TLSv1.3"}, // Specify the TLS versions
-				null,
-				(allowedHost != null && !allowedHost.isBlank())
-						? (hostname, session) -> hostname.equalsIgnoreCase(allowedHost.trim())
-						: SSLConnectionSocketFactory.getDefaultHostnameVerifier());
-
-
-		PoolingHttpClientConnectionManager cm = new PoolingHttpClientConnectionManager(
-				RegistryBuilder.<ConnectionSocketFactory>create()
-						.register("https", sslSocketFactory)
-						.build());
-
-		cm.setMaxTotal(100); // Adjust based on your expected total number of concurrent connections
-		cm.setDefaultMaxPerRoute(100); // Adjust per route limits based on your API and use case
-		return cm;
-	}
 	private CloseableHttpClient createHttpClient() {
 
 		return HttpClients.custom()
-				.setSSLContext(this.sslContext)
 				.setConnectionManager(this.connManager)
+				// No redirects: a 3xx would re-send hand-set headers (the session Cookie) to its Location.
+				.disableRedirectHandling()
 				.setDefaultRequestConfig(RequestConfig.custom()
 						.setCookieSpec(CookieSpecs.STANDARD)
 						.build())

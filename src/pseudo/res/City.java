@@ -1,8 +1,9 @@
 package pseudo.res;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
-import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -30,7 +31,7 @@ public class City extends Node{
 		this.area = area;
 		this.popRatio = popRatio;
 		this.officeRatio = officeRatio;
-		this.meshs = new HashSet<>();
+		this.meshs = new LinkedHashSet<>();
 		this.schools = new HashMap<>();
 		
 		this.parent.addCity(this);
@@ -61,14 +62,15 @@ public class City extends Node{
 	}
 	 
 	public void addMesh(GMesh mesh) {
-		if (getMeshes().contains(mesh) != true) {
-			meshs.add(mesh);
+		if (meshs.add(mesh)) {
 			this.parent.addMesh(mesh);
 		}
 	}
 	
 	public List<GMesh> getMeshes(){
-		return new ArrayList<GMesh>(meshs);
+		List<GMesh> sorted = new ArrayList<>(meshs);
+		sorted.sort(Comparator.comparing(GMesh::getId));
+		return sorted;
 	}
 	public void addSchools(ELabor type, Facility facility) {
 		Map<Integer,Facility> facilities = schools.containsKey(type) ? schools.get(type) : new HashMap<>();

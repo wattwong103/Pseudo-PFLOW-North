@@ -1,7 +1,13 @@
 package pseudo.acs;
 
 import java.io.BufferedReader;
-import java.io.FileReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Paths;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -10,11 +16,11 @@ import pseudo.res.GLonLat;
 
 public class SchoolRefAccessor {
 	private Map<ELabor, Map<String, GLonLat>> data;
-	
+
 	public SchoolRefAccessor() {
 		this.data = new HashMap<>();
 	}
-	
+
 	public GLonLat getId(ELabor labor, String householdId) {
 		if (data.containsKey(labor)) {
 			Map<String, GLonLat> map = data.get(labor);
@@ -24,25 +30,43 @@ public class SchoolRefAccessor {
 		}
 		return null;
 	}
-	
+
 	public void load(String filename, ELabor labor) {
-		// initialize
 		Map<String, GLonLat> map = new HashMap<>();
 		this.data.put(labor, map);
-		// load ref data
-		try (BufferedReader br = new BufferedReader(new FileReader(filename));){
-            String line;
-            br.readLine();
-            while ((line = br.readLine()) != null) {
-            	String[] items = line.split(",");
-            	String household = String.valueOf(items[0]);
-            	String gcode = String.valueOf(items[1]);
-	            double lon = Double.valueOf(items[2]);
-	            double lat = Double.valueOf(items[3]);
-	            map.put(household, new GLonLat(lon, lat, gcode));
-            }
-        } catch (Exception e) {
-            e.printStackTrace();
-        }
+		int lineNo = 0;
+		try (BufferedReader br = new BufferedReader(
+				new InputStreamReader(Files.newInputStream(Paths.get(filename)), StandardCharsets.UTF_8))) {
+			String line = br.readLine();
+			lineNo = 1;
+			if (line == null) {
+				throw new IllegalArgumentException("Empty file: " + filename);
+			}
+			while ((line = br.readLine()) != null) {
+				lineNo++;
+				String[] items = line.split(",", -1);
+				if (items.length < 4) {
+					throw new IllegalArgumentException("Expected at least 4 columns, got " + items.length);
+				}
+				String household = items[0].trim();
+				String gcode = items[1].trim();
+				if (household.isEmpty() || gcode.isEmpty()) {
+					throw new IllegalArgumentException("Empty household or gcode");
+				}
+				double lon = Double.parseDouble(items[2].trim());
+				double lat = Double.parseDouble(items[3].trim());
+				if (!Double.isFinite(lon) || !Double.isFinite(lat)) {
+					throw new IllegalArgumentException("Non-finite school coordinates");
+				}
+				map.put(household, new GLonLat(lon, lat, gcode));
+			}
+		} catch (NoSuchFileException e) {
+			// An absent school reference file is valid and leaves an empty table.
+		} catch (IOException e) {
+			throw new UncheckedIOException("Failed to read " + filename + " at line " + lineNo, e);
+		} catch (RuntimeException e) {
+			throw new IllegalArgumentException(
+					"Malformed row in " + filename + " at line " + lineNo + ": " + e.getMessage(), e);
+		}
 	}
 }

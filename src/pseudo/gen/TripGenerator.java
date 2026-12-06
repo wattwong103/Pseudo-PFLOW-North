@@ -146,7 +146,7 @@ public class TripGenerator {
 							if (station1 == null || station2 == null || station1.getNodeID().equals(station2.getNodeID())){
 								modeProbs = modeProbs.subList(0, modeProbs.size() - 1);
 							}
-							int tindex = Roulette.choice(modeProbs, getRandom());
+							int tindex = Roulette.choiceOrFirst(modeProbs, getRandom());
 							nextMode = modeAcs.getCode(tindex);
 						}else {
 							nextMode = primaryMode;
@@ -186,7 +186,7 @@ public class TripGenerator {
 								distance = DistanceUtils.distance(oll, station1);
 								List<Double> probs = modeAcs.get(type, gender, t_purpose, age, distance);
 								probs = probs.subList(0, probs.size()-1);
-								int tindex = Roulette.choice(probs, getRandom());
+								int tindex = Roulette.choiceOrFirst(probs, getRandom());
 								accMode = modeAcs.getCode(tindex);
 
 								travelTime += (long)(distance / Speed.get(accMode));
@@ -204,7 +204,7 @@ public class TripGenerator {
 								distance = DistanceUtils.distance(station2, dll);
 								List<Double> probs = modeAcs.get(type, gender, t_purpose, age, distance);
 								probs = probs.subList(0, probs.size()-1);
-								int tindex = Roulette.choice(probs, getRandom());
+								int tindex = Roulette.choiceOrFirst(probs, getRandom());
 								egrMode = modeAcs.getCode(tindex);
 								travelTime += (long)(distance / Speed.get(egrMode));
 							}

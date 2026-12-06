@@ -2,6 +2,7 @@ package pseudo.res;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 import jp.ac.ut.csis.pflow.geom2.ILonLat;
 import jp.ac.ut.csis.pflow.geom2.Mesh;
@@ -16,7 +17,7 @@ public class GMesh{
 	private List<Facility> retails;
 
 	public GMesh(String id, ILonLat lonlat) {
-		this.id = id;
+		this.id = Objects.requireNonNull(id, "id");
 		this.lonlat = lonlat;
 		this.economics = new ArrayList<>();
 		this.facilities = new ArrayList<>();
@@ -103,10 +104,18 @@ public class GMesh{
 
 	@Override
 	public boolean equals(Object obj) {
-        if (this == obj) {
-            return true;
-        }
-        return this.id.equals(((GMesh)obj).id);
+		if (this == obj) {
+			return true;
+		}
+		if (!(obj instanceof GMesh)) {
+			return false;
+		}
+		return Objects.equals(this.id, ((GMesh) obj).id);
+	}
+
+	@Override
+	public int hashCode() {
+		return Objects.hashCode(this.id);
 	}
 	
 

@@ -3,10 +3,9 @@ package pseudo.res;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
-import java.util.LinkedHashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 import jp.ac.ut.csis.pflow.geom2.ILonLat;
 import jp.ac.ut.csis.pflow.routing4.res.Node;
@@ -18,7 +17,7 @@ public class City extends Node{
 	private double area;
 	private double popRatio;
 	private double officeRatio;
-	private Set<GMesh> meshs;
+	private Map<String, GMesh> meshesById;
 	private Map<ELabor, Map<Integer, Facility>> schools;
 	private Country parent;
 
@@ -31,7 +30,7 @@ public class City extends Node{
 		this.area = area;
 		this.popRatio = popRatio;
 		this.officeRatio = officeRatio;
-		this.meshs = new LinkedHashSet<>();
+		this.meshesById = new LinkedHashMap<>();
 		this.schools = new HashMap<>();
 		
 		this.parent.addCity(this);
@@ -61,14 +60,23 @@ public class City extends Node{
 		return officeRatio;
 	}
 	 
+	public boolean hasMesh(String mcode) {
+		return mcode != null && meshesById.containsKey(mcode);
+	}
+
+	public GMesh getMesh(String mcode) {
+		return mcode != null ? meshesById.get(mcode) : null;
+	}
+
 	public void addMesh(GMesh mesh) {
-		if (meshs.add(mesh)) {
+		if (!meshesById.containsKey(mesh.getId())) {
+			meshesById.put(mesh.getId(), mesh);
 			this.parent.addMesh(mesh);
 		}
 	}
 	
 	public List<GMesh> getMeshes(){
-		List<GMesh> sorted = new ArrayList<>(meshs);
+		List<GMesh> sorted = new ArrayList<>(meshesById.values());
 		sorted.sort(Comparator.comparing(GMesh::getId));
 		return sorted;
 	}

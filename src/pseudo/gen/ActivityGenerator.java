@@ -246,9 +246,9 @@ public class ActivityGenerator {
 			String relPrefix = prefRelPath.trim();
 			String twoDigitPref = String.format(java.util.Locale.ROOT, "%02d", prefInt);
 
-			Map<EMarkov, Map<EGender, MkChainAccessor>> mrkCommuter = loadCommuterMarkov(inputDir, relPrefix);
-			Map<EMarkov, Map<EGender, MkChainAccessor>> mrkNonCommuter = loadNonCommuterMarkov(inputDir, relPrefix);
-			Map<EMarkov, Map<EGender, MkChainAccessor>> mrkStudent = loadStudentMarkov(inputDir, relPrefix);
+			Map<EMarkov, Map<EGender, MkChainAccessor>> mrkCommuter = loadCommuterMarkov(inputDir, relPrefix, runProp);
+			Map<EMarkov, Map<EGender, MkChainAccessor>> mrkNonCommuter = loadNonCommuterMarkov(inputDir, relPrefix, runProp);
+			Map<EMarkov, Map<EGender, MkChainAccessor>> mrkStudent = loadStudentMarkov(inputDir, relPrefix, runProp);
 			SchoolRefAccessor schRef = ref.schoolRefForPrefecture(twoDigitPref);
 
 			CommuterActivityGenerator commuter = new CommuterActivityGenerator(
@@ -369,47 +369,47 @@ public class ActivityGenerator {
 	}
 
 	private static Map<EMarkov, Map<EGender, MkChainAccessor>> loadCommuterMarkov(
-			Path inputDir, String relPrefix) {
+			Path inputDir, String relPrefix, Properties prop) {
 		Map<EMarkov, Map<EGender, MkChainAccessor>> mrkMap = new HashMap<>();
 		Map<EGender, MkChainAccessor> map = new HashMap<>();
 		map.put(EGender.MALE, new MkChainAccessor(
-				inputDir.resolve(relPrefix + "_trip_labor_male_prob.csv").toString()));
+				inputDir.resolve(relPrefix + "_trip_labor_male_prob.csv").toString(), prop));
 		map.put(EGender.FEMALE, new MkChainAccessor(
-				inputDir.resolve(relPrefix + "_trip_labor_female_prob.csv").toString()));
+				inputDir.resolve(relPrefix + "_trip_labor_female_prob.csv").toString(), prop));
 		mrkMap.put(EMarkov.LABOR, map);
 		return mrkMap;
 	}
 
 	private static Map<EMarkov, Map<EGender, MkChainAccessor>> loadNonCommuterMarkov(
-			Path inputDir, String relPrefix) {
+			Path inputDir, String relPrefix, Properties prop) {
 		Map<EMarkov, Map<EGender, MkChainAccessor>> mrkMap = new HashMap<>();
 		Map<EGender, MkChainAccessor> junior = new HashMap<>();
 		junior.put(EGender.MALE, new MkChainAccessor(
-				inputDir.resolve(relPrefix + "_trip_nolabor_male_prob.csv").toString()));
+				inputDir.resolve(relPrefix + "_trip_nolabor_male_prob.csv").toString(), prop));
 		junior.put(EGender.FEMALE, new MkChainAccessor(
-				inputDir.resolve(relPrefix + "_trip_nolabor_female_prob.csv").toString()));
+				inputDir.resolve(relPrefix + "_trip_nolabor_female_prob.csv").toString(), prop));
 		mrkMap.put(EMarkov.NOLABOR_JUNIOR, junior);
 
 		Map<EGender, MkChainAccessor> senior = new HashMap<>();
 		senior.put(EGender.MALE, new MkChainAccessor(
-				inputDir.resolve(relPrefix + "_trip_nolabor_male_senior_prob.csv").toString()));
+				inputDir.resolve(relPrefix + "_trip_nolabor_male_senior_prob.csv").toString(), prop));
 		senior.put(EGender.FEMALE, new MkChainAccessor(
-				inputDir.resolve(relPrefix + "_trip_nolabor_female_senior_prob.csv").toString()));
+				inputDir.resolve(relPrefix + "_trip_nolabor_female_senior_prob.csv").toString(), prop));
 		mrkMap.put(EMarkov.NOLABOR_SENIOR, senior);
 		return mrkMap;
 	}
 
 	private static Map<EMarkov, Map<EGender, MkChainAccessor>> loadStudentMarkov(
-			Path inputDir, String relPrefix) {
+			Path inputDir, String relPrefix, Properties prop) {
 		Map<EMarkov, Map<EGender, MkChainAccessor>> mrkMap = new HashMap<>();
 		Map<EGender, MkChainAccessor> s1 = new HashMap<>();
 		s1.put(EGender.MALE, new MkChainAccessor(
-				inputDir.resolve(relPrefix + "_trip_student1_prob.csv").toString()));
+				inputDir.resolve(relPrefix + "_trip_student1_prob.csv").toString(), prop));
 		mrkMap.put(EMarkov.STUDENT1, s1);
 
 		Map<EGender, MkChainAccessor> s2 = new HashMap<>();
 		s2.put(EGender.MALE, new MkChainAccessor(
-				inputDir.resolve(relPrefix + "_trip_student2_prob.csv").toString()));
+				inputDir.resolve(relPrefix + "_trip_student2_prob.csv").toString(), prop));
 		mrkMap.put(EMarkov.STUDENT2, s2);
 		return mrkMap;
 	}

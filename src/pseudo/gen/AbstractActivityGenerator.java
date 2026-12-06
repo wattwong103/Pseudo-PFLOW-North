@@ -38,6 +38,11 @@ import pt.MotifAnalyzer;
 import utils.Roulette;
 
 public abstract class AbstractActivityGenerator {
+
+	public static final String MIN_DISTANCE_KEY = "destination.min.distance";
+	/** Same-city mesh-choice distance floor in metres (DistanceUtils.distance returns metres). */
+	public static final double DEFAULT_MIN_DISTANCE = 250.0;
+
 	public Map<Integer, Integer> mapMotif = new HashMap<>();
 	protected Country japan;
 	protected MNLParamAccessor mnlAcs;
@@ -49,6 +54,7 @@ public abstract class AbstractActivityGenerator {
 	protected final long TRAIN_SERVICE_START_TIME;
 	protected final int timeInterval;
 	protected final int MAX_SEARCH_DISTANDE;
+	protected final double minDistance;
 	protected final long runNumber;
 
 	public static final class V33PersonInput {
@@ -101,11 +107,43 @@ public abstract class AbstractActivityGenerator {
 		this.prop = prop;
 		this.TRAIN_SERVICE_START_TIME = prop != null
 				? Long.parseLong(prop.getProperty("train.service.start", "18000")) : 18000L;
-		this.timeInterval = prop != null
-				? Integer.parseInt(prop.getProperty("activity.time.interval", "900")) : 900;
+		this.timeInterval = MkChainAccessor.parseTimeInterval(prop);
 		this.MAX_SEARCH_DISTANDE = prop != null
 				? Integer.parseInt(prop.getProperty("max.destination.search.distance", "20000")) : 20000;
+		this.minDistance = parseMinDistance(prop);
 		this.runNumber = parseRunNumber(prop);
+	}
+
+	public static double parseMinDistance(Properties prop) {
+		if (prop == null) {
+			return DEFAULT_MIN_DISTANCE;
+		}
+		String raw = prop.getProperty(MIN_DISTANCE_KEY);
+		if (raw == null || raw.trim().isEmpty()) {
+			return DEFAULT_MIN_DISTANCE;
+		}
+		double d;
+		try {
+			d = Double.parseDouble(raw.trim());
+		} catch (NumberFormatException e) {
+			throw new IllegalArgumentException("Invalid " + MIN_DISTANCE_KEY + ": " + raw, e);
+		}
+		if (!Double.isFinite(d) || d <= 0.0) {
+			throw new IllegalArgumentException(MIN_DISTANCE_KEY + " must be finite and > 0, got " + raw);
+		}
+		return d;
+	}
+
+	public static double sameCityMeshWeight(double capacity, double distanceMetres, double minDistanceMetres) {
+		if (!Double.isFinite(minDistanceMetres) || minDistanceMetres <= 0.0) {
+			throw new IllegalArgumentException(
+					MIN_DISTANCE_KEY + " must be finite and > 0, got " + minDistanceMetres);
+		}
+		if (!Double.isFinite(distanceMetres) || distanceMetres < 0.0) {
+			throw new IllegalArgumentException("Invalid distanceMetres: " + distanceMetres);
+		}
+		double effective = Math.max(distanceMetres, minDistanceMetres);
+		return capacity / (effective * effective);
 	}
 
 	private static long parseRunNumber(Properties prop) {
@@ -246,6 +284,56 @@ public abstract class AbstractActivityGenerator {
 		return facilitiesFor(transition, mesh);
 	}
 
+	private static boolean hasPositiveFiniteTotal(List<Double> weights) {
+		double sum = 0.0;
+		for (Double w : weights) {
+			if (w == null || !Double.isFinite(w) || w < 0.0) {
+				return false;
+			}
+			sum += w;
+		}
+		return Double.isFinite(sum) && sum > 0.0;
+	}
+
+	private static Facility pickBuildingFallback(
+			List<GMesh> meshes, List<Double> primaryMeshWeights, DoubleSupplier rng) {
+		List<GMesh> candidateMeshes = new ArrayList<>();
+		List<Double> candidatePrimaryWeights = new ArrayList<>();
+		for (int i = 0; i < meshes.size(); i++) {
+			GMesh m = meshes.get(i);
+			if (m != null && !m.getFacilities().isEmpty()) {
+				candidateMeshes.add(m);
+				candidatePrimaryWeights.add(primaryMeshWeights.get(i));
+			}
+		}
+		if (candidateMeshes.isEmpty()) {
+			return null;
+		}
+
+		List<Double> fallbackWeights;
+		if (hasPositiveFiniteTotal(candidatePrimaryWeights)) {
+			fallbackWeights = candidatePrimaryWeights;
+		} else {
+			fallbackWeights = new ArrayList<>(candidateMeshes.size());
+			for (GMesh m : candidateMeshes) {
+				double totalBuildingCap = 0.0;
+				for (Facility f : m.getFacilities()) {
+					totalBuildingCap += f.getCapacity();
+				}
+				fallbackWeights.add(totalBuildingCap);
+			}
+		}
+
+		int meshIdx = Roulette.choice(fallbackWeights, rng.getAsDouble());
+		List<Facility> buildings = candidateMeshes.get(meshIdx).getFacilities();
+		List<Double> buildingCaps = new ArrayList<>(buildings.size());
+		for (Facility f : buildings) {
+			buildingCaps.add(f.getCapacity());
+		}
+		int facIdx = Roulette.choice(buildingCaps, rng.getAsDouble());
+		return buildings.get(facIdx);
+	}
+
 	public static GLonLat choiceDestination(
 			City city, ETransition transition, EGender gender, DoubleSupplier rng) {
 		ChosenDestination chosen = chooseDestinationDetailed(city, transition, gender, rng);
@@ -280,7 +368,10 @@ public abstract class AbstractActivityGenerator {
 			}
 
 			if (filteredMeshes.isEmpty()) {
-				return null;
+				break;
+			}
+			if (!excludedMeshes.isEmpty() && !hasPositiveFiniteTotal(filteredCapacities)) {
+				break;
 			}
 
 			int choice = Roulette.choice(filteredCapacities, rng.getAsDouble());
@@ -289,7 +380,7 @@ public abstract class AbstractActivityGenerator {
 			if (mesh != null) {
 				List<Facility> facilities = facilitiesFor(transition, mesh);
 				if (!facilities.isEmpty()) {
-					List<Double> facilityCapacities = new ArrayList<>();
+					List<Double> facilityCapacities = new ArrayList<>(facilities.size());
 					for (Facility f : facilities) {
 						facilityCapacities.add(f.getCapacity());
 					}
@@ -303,33 +394,50 @@ public abstract class AbstractActivityGenerator {
 			}
 		}
 
-		for (GMesh mesh : meshes) {
-			List<Facility> allFacilities = mesh.getFacilities();
-			if (!allFacilities.isEmpty()) {
-				List<Double> facilityCapacities = new ArrayList<>();
-				for (Facility f : allFacilities) {
-					facilityCapacities.add(f.getCapacity());
-				}
-				int facilityChoice = Roulette.choice(facilityCapacities, rng.getAsDouble());
-				Facility fac = allFacilities.get(facilityChoice);
-				return new ChosenDestination(
-						new GLonLat(fac, city.getId()), "building", 1);
-			}
+		Facility fallbackFac = pickBuildingFallback(meshes, meshCapacities, rng);
+		if (fallbackFac != null) {
+			return new ChosenDestination(
+					new GLonLat(fallbackFac, city.getId()), "building", 1);
 		}
-
 		return null;
 	}
 
 	// Only for commute / same-city
 	public static GLonLat choiceDestination2(
 			GLonLat origin, City city, ETransition transition, EGender gender, DoubleSupplier rng) {
-		ChosenDestination chosen = chooseDestination2Detailed(origin, city, transition, gender, rng);
+		return choiceDestination2(origin, city, transition, gender, DEFAULT_MIN_DISTANCE, rng);
+	}
+
+	public static GLonLat choiceDestination2(
+			GLonLat origin,
+			City city,
+			ETransition transition,
+			EGender gender,
+			double minDistanceMetres,
+			DoubleSupplier rng) {
+		ChosenDestination chosen = chooseDestination2Detailed(
+				origin, city, transition, gender, minDistanceMetres, rng);
 		return chosen != null ? chosen.point() : null;
 	}
 
 	public static ChosenDestination chooseDestination2Detailed(
 			GLonLat origin, City city, ETransition transition, EGender gender, DoubleSupplier rng) {
+		return chooseDestination2Detailed(origin, city, transition, gender, DEFAULT_MIN_DISTANCE, rng);
+	}
+
+	public static ChosenDestination chooseDestination2Detailed(
+			GLonLat origin,
+			City city,
+			ETransition transition,
+			EGender gender,
+			double minDistanceMetres,
+			DoubleSupplier rng) {
+		Objects.requireNonNull(origin, "origin");
 		Objects.requireNonNull(rng, "rng");
+		if (!Double.isFinite(minDistanceMetres) || minDistanceMetres <= 0.0) {
+			throw new IllegalArgumentException(
+					MIN_DISTANCE_KEY + " must be finite and > 0, got " + minDistanceMetres);
+		}
 		if (city == null) {
 			return null;
 		}
@@ -338,6 +446,14 @@ public abstract class AbstractActivityGenerator {
 			return null;
 		}
 		List<Double> capacities = meshCapacities(transition, meshes, gender);
+		List<Double> allWeights = new ArrayList<>(meshes.size());
+		for (int i = 0; i < meshes.size(); i++) {
+			ILonLat center = meshes.get(i).getCenter();
+			double distance = DistanceUtils.distance(
+					origin.getLon(), origin.getLat(), center.getLon(), center.getLat());
+			allWeights.add(sameCityMeshWeight(capacities.get(i), distance, minDistanceMetres));
+		}
+
 		Set<Integer> excludedMeshes = new HashSet<>();
 
 		while (excludedMeshes.size() < meshes.size()) {
@@ -346,18 +462,17 @@ public abstract class AbstractActivityGenerator {
 			List<Integer> filteredIndices = new ArrayList<>();
 			for (int i = 0; i < meshes.size(); i++) {
 				if (!excludedMeshes.contains(i)) {
-					GMesh tmesh = meshes.get(i);
-					ILonLat center = tmesh.getCenter();
-					double distance = DistanceUtils.distance(
-							origin.getLon(), origin.getLat(), center.getLon(), center.getLat());
-					probs.add(capacities.get(i) / Math.pow(distance, 2));
-					filteredMeshes.add(tmesh);
+					probs.add(allWeights.get(i));
+					filteredMeshes.add(meshes.get(i));
 					filteredIndices.add(i);
 				}
 			}
 
 			if (filteredMeshes.isEmpty()) {
-				return null;
+				break;
+			}
+			if (!excludedMeshes.isEmpty() && !hasPositiveFiniteTotal(probs)) {
+				break;
 			}
 
 			int choice = Roulette.choice(probs, rng.getAsDouble());
@@ -366,7 +481,7 @@ public abstract class AbstractActivityGenerator {
 			if (mesh != null) {
 				List<Facility> facilities = facilitiesFor(transition, mesh);
 				if (!facilities.isEmpty()) {
-					List<Double> facilityCapacities = new ArrayList<>();
+					List<Double> facilityCapacities = new ArrayList<>(facilities.size());
 					for (Facility f : facilities) {
 						facilityCapacities.add(f.getCapacity());
 					}
@@ -380,20 +495,11 @@ public abstract class AbstractActivityGenerator {
 			}
 		}
 
-		for (GMesh mesh : meshes) {
-			List<Facility> allFacilities = mesh.getFacilities();
-			if (!allFacilities.isEmpty()) {
-				List<Double> facilityCapacities = new ArrayList<>();
-				for (Facility f : allFacilities) {
-					facilityCapacities.add(f.getCapacity());
-				}
-				int facilityChoice = Roulette.choice(facilityCapacities, rng.getAsDouble());
-				Facility fac = allFacilities.get(facilityChoice);
-				return new ChosenDestination(
-						new GLonLat(fac, city.getId()), "building", 1);
-			}
+		Facility fallbackFac = pickBuildingFallback(meshes, allWeights, rng);
+		if (fallbackFac != null) {
+			return new ChosenDestination(
+					new GLonLat(fallbackFac, city.getId()), "building", 1);
 		}
-
 		return null;
 	}
 
@@ -452,7 +558,7 @@ public abstract class AbstractActivityGenerator {
 			if (!city.getId().equals(dcity.getId())) {
 				return chooseDestinationDetailed(dcity, transition, gender, rng);
 			} else {
-				return chooseDestination2Detailed(origin, dcity, transition, gender, rng);
+				return chooseDestination2Detailed(origin, dcity, transition, gender, this.minDistance, rng);
 			}
 		}
 		return null;
@@ -512,7 +618,10 @@ public abstract class AbstractActivityGenerator {
 			}
 
 			if (filteredMeshes.isEmpty()) {
-				return null;
+				break;
+			}
+			if (!excludedMeshes.isEmpty() && !hasPositiveFiniteTotal(filteredCapacities)) {
+				break;
 			}
 
 			int choice = Roulette.choice(filteredCapacities, rng.getAsDouble());
@@ -534,19 +643,10 @@ public abstract class AbstractActivityGenerator {
 			}
 		}
 
-		for (GMesh mesh : meshes) {
-			List<Facility> allFacilities = mesh.getFacilities();
-			if (!allFacilities.isEmpty()) {
-				List<Double> facilityCapacities = new ArrayList<>();
-				for (Facility f : allFacilities) {
-					facilityCapacities.add(f.getCapacity());
-				}
-				int facilityChoice = Roulette.choice(facilityCapacities, rng.getAsDouble());
-				Facility fac = allFacilities.get(facilityChoice);
-				return new GLonLat(fac, fac.getGcode());
-			}
+		Facility fallbackFac = pickBuildingFallback(meshes, meshCapacities, rng);
+		if (fallbackFac != null) {
+			return new GLonLat(fallbackFac, fallbackFac.getGcode());
 		}
-
 		return null;
 	}
 

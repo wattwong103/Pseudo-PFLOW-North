@@ -116,6 +116,9 @@ public class NonCommuterActivityGenerator extends AbstractActivityGenerator {
 				}
 			}
 
+			if (dest.placeFallback() == 1) {
+				counts.note(gcode, "place_fallback", 1L);
+			}
 			curloc = dest.point();
 			acts.add(new GeneratedActivity(
 					acts.size() + 1,

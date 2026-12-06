@@ -152,7 +152,7 @@ public class DataAccessor {
           
             	City city = japan.getCity(gcode);
             	if (city != null) {
-            		GMesh gmesh = japan.hasMesh(mcode) ? japan.getMesh(mcode) : new GMesh(mesh);
+            		GMesh gmesh = city.hasMesh(mcode) ? city.getMesh(mcode) : new GMesh(mesh);
             		double capacity = type != 1 ? 30 : 200;
             		Facility fac = new Facility(0, lon, lat, gcode, capacity);
             		gmesh.addHospital(fac);
@@ -204,7 +204,7 @@ public class DataAccessor {
 
 				City city = japan.getCity(gcode);
 				if (city != null) {
-					GMesh gmesh = japan.hasMesh(mcode) ? japan.getMesh(mcode) : new GMesh(mesh);
+					GMesh gmesh = city.hasMesh(mcode) ? city.getMesh(mcode) : new GMesh(mesh);
 					double capacity = 10000;
 					Facility fac = new Facility(0, transformedLon, transformedLat, gcode, capacity);
 					gmesh.addRestaurant(fac);
@@ -252,7 +252,7 @@ public class DataAccessor {
 
 				City city = japan.getCity(gcode);
 				if (city != null) {
-					GMesh gmesh = japan.hasMesh(mcode) ? japan.getMesh(mcode) : new GMesh(mesh);
+					GMesh gmesh = city.hasMesh(mcode) ? city.getMesh(mcode) : new GMesh(mesh);
 					double capacity = 10000;
 					Facility fac = new Facility(0, transformedLon, transformedLat, gcode, capacity);
 					gmesh.addRetail(fac);
@@ -281,8 +281,8 @@ public class DataAccessor {
             	
             	if (counter++ % scale == 0) {
 	            	City city = japan.getCity(gcode);
-	            	if (city != null && japan.hasMesh(mcode)) {
-	            		GMesh gmesh = japan.getMesh(mcode);
+	            	if (city != null && city.hasMesh(mcode)) {
+	            		GMesh gmesh = city.getMesh(mcode);
 	            		Facility fac = new Facility(0, lon, lat, gcode, capacity);
 	            		gmesh.addFacility(fac);
 	            	}
@@ -311,7 +311,7 @@ public class DataAccessor {
             	Mesh mesh = MeshUtils.createMesh(mcode);
             	City city = japan.getCity(gcode);
                	if (city != null) {
-               		GMesh gmesh = japan.hasMesh(mcode) ? japan.getMesh(mcode) : new GMesh(mesh);
+               		GMesh gmesh = city.hasMesh(mcode) ? city.getMesh(mcode) : new GMesh(mesh);
                		if (gmesh.getEconomics().isEmpty()) {
                			gmesh.setEconomics(values);
                		}

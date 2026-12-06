@@ -20,17 +20,10 @@ import org.apache.http.client.config.CookieSpecs;
 import org.apache.http.client.config.RequestConfig;
 import org.apache.http.client.entity.UrlEncodedFormEntity;
 import org.apache.http.client.methods.HttpPost;
-import org.apache.http.config.RegistryBuilder;
-import org.apache.http.conn.socket.ConnectionSocketFactory;
-import org.apache.http.conn.socket.PlainConnectionSocketFactory;
-import org.apache.http.conn.ssl.NoopHostnameVerifier;
-import org.apache.http.conn.ssl.SSLConnectionSocketFactory;
-import org.apache.http.conn.ssl.TrustSelfSignedStrategy;
 import org.apache.http.impl.client.CloseableHttpClient;
 import org.apache.http.impl.client.HttpClients;
 import org.apache.http.impl.conn.PoolingHttpClientConnectionManager;
 import org.apache.http.message.BasicNameValuePair;
-import org.apache.http.ssl.SSLContextBuilder;
 import org.apache.http.util.EntityUtils;
 import org.jboss.netty.util.internal.ThreadLocalRandom;
 import pseudo.acs.DataAccessor;
@@ -38,7 +31,6 @@ import pseudo.acs.PersonAccessor;
 import pseudo.res.*;
 import pseudo.res.Trip;
 
-import javax.net.ssl.SSLContext;
 import java.io.*;
 import java.text.ParseException;
 import java.text.SimpleDateFormat;
@@ -87,7 +79,6 @@ public class TripGenerator_WebAPI_GTFS {
 	private List<FareRule> fareRules;
 	private List<Fare> fareAttributes;
 
-	private final SSLContext sslContext;
 	private final PoolingHttpClientConnectionManager connManager;
 	private final CloseableHttpClient httpClient;
 	private final String sessionId;
@@ -116,50 +107,15 @@ public class TripGenerator_WebAPI_GTFS {
 		this.fareRules = fareRules;
 		this.fareAttributes = fares;
 
-		this.sslContext = createSSLContext();
-		this.connManager = createConnManager();
+		// Verifies certificates and host names; plain http only to loopback (RouteServiceHttp).
+		this.connManager = RouteServiceHttp.connectionManager(32, 100);
 		this.httpClient = createHttpClient();
 		this.sessionId = createSession();
 	}
 
-	private SSLContext createSSLContext() throws Exception {
-		return SSLContextBuilder.create()
-				.loadTrustMaterial(new TrustSelfSignedStrategy())
-				.build();
-	}
-
-	private PoolingHttpClientConnectionManager createConnManager() {
-		SSLContext sslContext;
-		try {
-			sslContext = SSLContextBuilder.create()
-					.loadTrustMaterial(new TrustSelfSignedStrategy())
-					.build();
-		} catch (Exception e) {
-			throw new RuntimeException("Failed to initialize SSL context", e);
-		}
-
-		SSLConnectionSocketFactory sslSocketFactory = new SSLConnectionSocketFactory(
-				sslContext,
-				new String[]{"TLSv1.2", "TLSv1.3"},
-				null,
-				NoopHostnameVerifier.INSTANCE);
-
-		PoolingHttpClientConnectionManager connManager = new PoolingHttpClientConnectionManager(
-				RegistryBuilder.<ConnectionSocketFactory>create()
-						.register("https", sslSocketFactory)
-						.register("http", PlainConnectionSocketFactory.INSTANCE)
-						.build());
-
-		connManager.setMaxTotal(32); // Adjust based on your expected total number of concurrent connections 32 default
-		connManager.setDefaultMaxPerRoute(100); // Adjust per route limits based on your API and use case 100 default
-
-		return connManager;
-	}
 	private CloseableHttpClient createHttpClient() {
 
 		return HttpClients.custom()
-				.setSSLContext(this.sslContext)
-				.setSSLHostnameVerifier(NoopHostnameVerifier.INSTANCE)
 				.setConnectionManager(this.connManager)
 				.setDefaultRequestConfig(RequestConfig.custom()
 						.setCookieSpec(CookieSpecs.STANDARD)

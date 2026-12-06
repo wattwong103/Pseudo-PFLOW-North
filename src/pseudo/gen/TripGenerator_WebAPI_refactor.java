@@ -206,12 +206,7 @@ public class TripGenerator_WebAPI_refactor {
 		this.extraCostPrefs = new HashSet<>();
 		for (String p : prop.getProperty("car.extraCost.targetPrefs", "").split(",")) {
 			if (!p.trim().isEmpty()) {
-				try {
-					this.extraCostPrefs.add(String.format("%02d", Integer.parseInt(p.trim())));
-				} catch (NumberFormatException e) {
-					throw new IllegalArgumentException("car.extraCost.targetPrefs must be prefecture numbers "
-							+ "separated by commas (e.g. 13,14), got: " + p.trim(), e);
-				}
+				this.extraCostPrefs.add(String.format("%02d", prefectureCode(p.trim())));
 			}
 		}
 		this.extraParking = nonNegative("car.extraCost.parking", prop.getProperty("car.extraCost.parking", "0"));
@@ -220,7 +215,7 @@ public class TripGenerator_WebAPI_refactor {
 		this.votScaling = Boolean.parseBoolean(prop.getProperty("vot.scaling", "false"));
 		readVotFactors(prop, votLabor, votPurpose);
 		this.walkElderlyFactor = positive("walk.elderlyFactor", prop.getProperty("walk.elderlyFactor", "1.0"));
-		this.walkElderlyAge = Integer.parseInt(prop.getProperty("walk.elderlyAge", "65").trim());
+		this.walkElderlyAge = integerKey("walk.elderlyAge", prop.getProperty("walk.elderlyAge", "65"));
 		this.transitStops = transitStops;
 		this.precheckRadius = Double.parseDouble(maxRadius);
 		this.routeCacheMaxEntries = Integer.parseInt(
@@ -589,7 +584,8 @@ public class TripGenerator_WebAPI_refactor {
 	 * A tour's moving legs as place ids. Ids are exact coordinates; a leg that does not move
 	 * keeps the place it starts from. A tour is closed when it starts at HOME and ends on a
 	 * return HOME, and then the arrival home is the tour's origin (place 0) even if its
-	 * coordinates differ in the last bit. A day that starts away from home (the activity
+	 * coordinates differ in the last bit. The snap is the last leg that moves, so a closed
+	 * tour whose final home leg does not move still ends at home. A day that starts away from home (the activity
 	 * generators never make one) leaves its first tour open: the vehicles start where the
 	 * person is, with no end constraint.
 	 */
@@ -609,6 +605,7 @@ public class TripGenerator_WebAPI_refactor {
 			to = new int[moving.size()];
 			Leg last = tour.get(tour.size() - 1);
 			closed = tour.get(0).pre.getPurpose() == EPurpose.HOME && last.next.getPurpose() == EPurpose.HOME;
+			Leg lastMoving = moving.isEmpty() ? null : moving.get(moving.size() - 1);
 			Map<String, Integer> ids = new HashMap<>();
 			int here = placeId(ids, tour.get(0).pre.getLocation());
 			int k = 0;
@@ -617,7 +614,7 @@ public class TripGenerator_WebAPI_refactor {
 					continue;
 				}
 				from[k] = here;
-				here = (closed && leg == last) ? 0 : placeId(ids, leg.next.getLocation());
+				here = (closed && leg == lastMoving) ? 0 : placeId(ids, leg.next.getLocation());
 				to[k++] = here;
 			}
 		}
@@ -695,11 +692,41 @@ public class TripGenerator_WebAPI_refactor {
 	}
 
 	private static double positive(String key, String value) {
-		double v = Double.parseDouble(value.trim());
+		double v;
+		try {
+			v = Double.parseDouble(value.trim());
+		} catch (NumberFormatException e) {
+			throw new IllegalArgumentException(key + " must be a positive number, got: " + value, e);
+		}
 		if (!(v > 0) || Double.isInfinite(v)) {
 			throw new IllegalArgumentException(key + " must be a positive number, got: " + value);
 		}
 		return v;
+	}
+
+	/** An integer config value; a non-numeric one names the key and stops the run. */
+	private static int integerKey(String key, String value) {
+		try {
+			return Integer.parseInt(value.trim());
+		} catch (NumberFormatException e) {
+			throw new IllegalArgumentException(key + " must be an integer, got: " + value, e);
+		}
+	}
+
+	/** Prefecture code 1..47, stored later as two digits. Anything else names the key and the value. */
+	private static int prefectureCode(String value) {
+		int code;
+		try {
+			code = Integer.parseInt(value);
+		} catch (NumberFormatException e) {
+			throw new IllegalArgumentException("car.extraCost.targetPrefs must be prefecture numbers "
+					+ "1 to 47, separated by commas (e.g. 13,14), got: " + value, e);
+		}
+		if (code < 1 || code > 47) {
+			throw new IllegalArgumentException("car.extraCost.targetPrefs must be prefecture numbers "
+					+ "1 to 47, separated by commas (e.g. 13,14), got: " + value);
+		}
+		return code;
 	}
 
 	/** A finite charge of 0 or more yen; anything else names the key and stops the run. */
@@ -1326,8 +1353,17 @@ public class TripGenerator_WebAPI_refactor {
 					for (List<Leg> t : tours) {
 						for (Leg leg : t) {
 							buildLeg(person, leg, points);
-							if (costLogEnabled) {
-								logLeg(person, leg);
+						}
+					}
+					if (costLogEnabled) {
+						// Same id PersonAccessor.writeTrips writes: person_id * 1000 + seq.
+						Map<Long, Long> fileTripId = new HashMap<>();
+						for (PersonAccessor.CollapsedTrip c : PersonAccessor.collapseTrips(person)) {
+							fileTripId.put(c.generatorTripId, c.tripId);
+						}
+						for (List<Leg> t : tours) {
+							for (Leg leg : t) {
+								logLeg(person, leg, fileTripId);
 							}
 						}
 					}
@@ -1544,8 +1580,9 @@ public class TripGenerator_WebAPI_refactor {
 			}
 		}
 
-		/** debug.costLog: one row per moving leg, with every mode's cost and the decision. */
-		private void logLeg(Person person, Leg l) {
+		/** debug.costLog: one row per moving leg, with every mode's cost and the decision.
+		 *  trip_id is the file id (person_id * 1000 + seq), so the row joins to trip_*.csv. */
+		private void logLeg(Person person, Leg l, Map<Long, Long> fileTripId) {
 			if (!l.moving()) {
 				return;
 			}
@@ -1553,7 +1590,7 @@ public class TripGenerator_WebAPI_refactor {
 			EPurpose p = l.next.getPurpose();
 			costLogRows.add(String.join(",",
 					String.valueOf(person.getId()),
-					String.valueOf(l.tripId),
+					String.valueOf(fileTripId.get((long) l.tripId)),
 					String.valueOf(l.pre.getGcode()),
 					String.valueOf(l.next.getGcode()),
 					p == null ? "" : String.valueOf(p.getId()),

@@ -15,9 +15,11 @@ import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Set;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
@@ -33,6 +35,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import jp.ac.ut.csis.pflow.routing4.res.Network;
 import network.DrmLoader;
+import pseudo.acs.PersonAccessor;
 import pseudo.res.Activity;
 import pseudo.res.EGender;
 import pseudo.res.ELabor;
@@ -554,7 +557,7 @@ public class ModeChoiceTest {
 		assertEquals(3, lines.size(), String.join("\n", lines));
 		assertTrue(lines.get(0).startsWith("person_id,trip_id,"), lines.get(0));
 		assertTrue(lines.get(0).endsWith(",mode_baseline,mode_final,decision"), lines.get(0));
-		assertTrue(lines.get(1).startsWith("33,1,13101,13101,2,"), lines.get(1));
+		assertTrue(lines.get(1).startsWith("33,33001,13101,13101,2,"), lines.get(1));
 		assertTrue(lines.get(1).endsWith(",CAR,CAR,tour"), lines.get(1));
 		assertTrue(lines.get(2).endsWith(",CAR,CAR,tour"), lines.get(2));
 	}
@@ -848,5 +851,98 @@ public class ModeChoiceTest {
 		assertEquals(String.valueOf(EPurpose.OFFICE.getId()), back[header.indexOf("cost_purpose")],
 				"the way home is costed at the tour's main purpose");
 		assertEquals("1500.0", back[header.indexOf("vot")]);
+	}
+
+	@Test
+	public void aTargetPrefectureOutside1To47FailsFastNamingTheKey() throws Exception {
+		for (String bad : Arrays.asList("0", "48", "13101", "-1", "abc")) {
+			TripGenerator_WebAPI_refactor.prop = new Properties();
+			set("car.extraCost.targetPrefs", bad);
+			IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+					() -> generator(new Network(), Collections.emptyList(), new int[1]), bad);
+			assertTrue(e.getMessage() != null && e.getMessage().contains("car.extraCost.targetPrefs"), e.getMessage());
+			assertTrue(e.getMessage().contains(bad), e.getMessage());
+		}
+		TripGenerator_WebAPI_refactor.prop = new Properties();
+		set("car.extraCost.targetPrefs", "01,47");
+		generator(new Network(), Collections.emptyList(), new int[1]);
+	}
+
+	@Test
+	public void aClosedTourEndingOnAZeroDistanceHomeStillReturnsTheCarHome() throws Exception {
+		// home(A) -> office(B) -> shop(A+1ulp) -> home(A+1ulp). The last leg does not move, so the
+		// return home is the previous leg. The car must still come back; a walk/walk day means the
+		// shop was treated as a new place and the closed tour could not end at home.
+		set("tour.enabled", "true");
+		int[] calls = {0};
+		TripGenerator_WebAPI_refactor gen = generator(roadLine(600), Arrays.asList(0.0), calls);
+		double home = Math.nextUp(LON_A);
+		Person p = new Person(null, 80L, 40, EGender.MALE, ELabor.WORKER);
+		p.getActivities().add(new Activity(at(LON_A, "13101"), 0L, 8L * 3600L, EPurpose.HOME));
+		p.getActivities().add(new Activity(at(LON_B, "13101"), 8L * 3600L, 4L * 3600L, EPurpose.OFFICE));
+		p.getActivities().add(new Activity(at(home, "13101"), 14L * 3600L, 2L * 3600L, EPurpose.SHOPPING));
+		p.getActivities().add(new Activity(at(home, "13101"), 18L * 3600L, 6L * 3600L, EPurpose.HOME));
+
+		process(gen, p);
+
+		assertEquals(Arrays.asList(CAR, CAR, ETransport.NOT_DEFINED), modes(p));
+		assertEquals(0, gen.tourFallbacks(), "decided by the solver, not by the leg-by-leg fallback");
+	}
+
+	@Test
+	public void theCostLogTripIdIsTheTripFileId() throws Exception {
+		// Two people in one task, each with a zero-distance stay between the two moving legs.
+		// The file id is person_id * 1000 + seq over every leg, including the stay the log skips.
+		set("debug.costLog", "true");
+		int[] calls = {0};
+		TripGenerator_WebAPI_refactor gen = generator(roadLine(600), Arrays.asList(0.0, 1.0, 0.0, 1.0), calls);
+		Person a = stayBetween(70L);
+		Person b = stayBetween(71L);
+		TripGenerator_WebAPI_refactor.TripTask task = gen.new TripTask(0, Arrays.asList(a, b));
+		task.process(a);
+		task.process(b);
+
+		Path trips = tmp.resolve("trip.csv");
+		Path log = tmp.resolve("costlog.csv");
+		PersonAccessor.writeTrips(trips.toString(), Arrays.asList(a, b));
+		gen.flushCostLog(log.toString(), false);
+
+		Map<String, Set<String>> fileIds = new HashMap<>();
+		for (String line : Files.readAllLines(trips, StandardCharsets.UTF_8)) {
+			String[] c = line.split(",", -1);
+			fileIds.computeIfAbsent(c[0], k -> new HashSet<>()).add(c[9]);
+		}
+		List<String> lines = Files.readAllLines(log, StandardCharsets.UTF_8);
+		assertEquals(5, lines.size(), String.join("\n", lines));
+		int tripCol = Arrays.asList(lines.get(0).split(",")).indexOf("trip_id");
+		Map<String, List<String>> logged = new HashMap<>();
+		for (int i = 1; i < lines.size(); i++) {
+			String[] c = lines.get(i).split(",", -1);
+			assertTrue(fileIds.get(c[0]).contains(c[tripCol]), lines.get(i));
+			logged.computeIfAbsent(c[0], k -> new ArrayList<>()).add(c[tripCol]);
+		}
+		assertEquals(Arrays.asList("70001", "70003"), logged.get("70"));
+		assertEquals(Arrays.asList("71001", "71003"), logged.get("71"));
+	}
+
+	/** home -> office -> stay at the office -> home. The stay is a trip the cost log does not row. */
+	private static Person stayBetween(long id) {
+		Person p = new Person(null, id, 40, EGender.MALE, ELabor.WORKER);
+		p.getActivities().add(new Activity(at(LON_A, "13101"), 0L, 8L * 3600L, EPurpose.HOME));
+		p.getActivities().add(new Activity(at(LON_B, "13101"), 8L * 3600L, 4L * 3600L, EPurpose.OFFICE));
+		p.getActivities().add(new Activity(at(LON_B, "13101"), 12L * 3600L, 1L * 3600L, EPurpose.EATING));
+		p.getActivities().add(new Activity(at(LON_A, "13101"), 18L * 3600L, 6L * 3600L, EPurpose.HOME));
+		return p;
+	}
+
+	@Test
+	public void aNonNumericElderlyFactorOrAgeNamesTheKey() throws Exception {
+		for (String key : Arrays.asList("walk.elderlyFactor", "walk.elderlyAge")) {
+			TripGenerator_WebAPI_refactor.prop = new Properties();
+			set(key, "abc");
+			IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+					() -> generator(new Network(), Collections.emptyList(), new int[1]), key);
+			assertTrue(e.getMessage() != null && e.getMessage().contains(key), key + ": " + e.getMessage());
+		}
 	}
 }

@@ -404,6 +404,77 @@ public class WebApiTrajectoryFixesTest {
 			+ "P 3 139.703,35.68 1601542655999 WALK HOME L2\n"
 			+ "P 3 139.7,35.68 1601542800000 WALK HOME L1\n";
 
+	/** Offline generator whose random draws come from a script; draws past its end are 1.0 (no car). */
+	private static TripGenerator_WebAPI_refactor scriptedGenerator(Network drm, List<Double> draws, int[] calls) throws Exception {
+		return new TripGenerator_WebAPI_refactor(null, drm, new Network(), null, false) {
+			@Override
+			protected double getRandom() {
+				int i = calls[0]++;
+				return i < draws.size() ? draws.get(i) : 1.0;
+			}
+		};
+	}
+
+	@Test
+	public void carAvailabilityIsDrawnPerLegInTheSameOrderAsBefore() throws Exception {
+		// Recorded at af998a4, before the evaluate/decide/build split, with every mode-choice
+		// switch off. Links 600 m long (1.2 km of road, 540 m straight line, so no WebAPI query):
+		// the car (about 242 yen) beats walking (about 362) whenever the draw grants it. The draws
+		// are taken per routed leg, in leg order, and not for the zero-distance leg: draw 0.0
+		// grants the car out, draw 1.0 refuses it home, and only two draws are made.
+		int[] calls = {0};
+		TripGenerator_WebAPI_refactor gen = scriptedGenerator(roadLine(600), java.util.Arrays.asList(0.0, 1.0), calls);
+		Person person = new Person(null, 9L, 40, EGender.MALE, ELabor.WORKER); // no car, no bike
+		GLonLat home = new GLonLat(LON_A, LAT_ROAD, "13101");
+		GLonLat office = new GLonLat(LON_B, LAT_ROAD, "13101");
+		person.getActivities().add(new Activity(home, 0L, 8L * 3600L, EPurpose.HOME));
+		person.getActivities().add(new Activity(office, 8L * 3600L, 12L * 3600L, EPurpose.OFFICE));
+		person.getActivities().add(new Activity(office, 12L * 3600L, 13L * 3600L, EPurpose.EATING));
+		person.getActivities().add(new Activity(home, 18L * 3600L, 24L * 3600L, EPurpose.HOME));
+
+		gen.new TripTask(0, Collections.singletonList(person)).process(person);
+
+		assertEquals(2, calls[0], "one draw per routed leg");
+		assertEquals(GOLDEN_CAR_DRAWS, dump(person));
+	}
+
+	@Test
+	public void votScalingWithEveryFactorAtOneGivesTheSameOutputAsAllOff() throws Exception {
+		// vot.scaling on with no factor set, an empty target list with surcharges set, and the
+		// cost log on: every cost equals today's, so the full dump equals the all-off golden.
+		TripGenerator_WebAPI_refactor.prop.setProperty("vot.scaling", "true");
+		TripGenerator_WebAPI_refactor.prop.setProperty("car.extraCost.parking", "1000");
+		TripGenerator_WebAPI_refactor.prop.setProperty("car.extraCost.delayPerTrip", "1000");
+		TripGenerator_WebAPI_refactor.prop.setProperty("debug.costLog", "true");
+		int[] calls = {0};
+		TripGenerator_WebAPI_refactor gen = scriptedGenerator(roadLine(600), java.util.Arrays.asList(0.0, 1.0), calls);
+		Person person = new Person(null, 9L, 40, EGender.MALE, ELabor.WORKER);
+		GLonLat home = new GLonLat(LON_A, LAT_ROAD, "13101");
+		GLonLat office = new GLonLat(LON_B, LAT_ROAD, "13101");
+		person.getActivities().add(new Activity(home, 0L, 8L * 3600L, EPurpose.HOME));
+		person.getActivities().add(new Activity(office, 8L * 3600L, 12L * 3600L, EPurpose.OFFICE));
+		person.getActivities().add(new Activity(office, 12L * 3600L, 13L * 3600L, EPurpose.EATING));
+		person.getActivities().add(new Activity(home, 18L * 3600L, 24L * 3600L, EPurpose.HOME));
+
+		gen.new TripTask(0, Collections.singletonList(person)).process(person);
+
+		assertEquals(2, calls[0]);
+		assertEquals(GOLDEN_CAR_DRAWS, dump(person));
+	}
+
+	// Trip mode leaves the car at the office and walks home: the stranded car tour mode prevents.
+	private static final String GOLDEN_CAR_DRAWS = ""
+			+ "T 1.0 CAR CAR OFFICE dep=28692 arr=28800 139.7,35.68 -> 139.706,35.68\n"
+			+ "T 2.0 NOT_DEFINED NOT_DEFINED EATING dep=43200 arr=43200 139.706,35.68 -> 139.706,35.68\n"
+			+ "T 3.0 WALK WALK HOME dep=64152 arr=64800 139.706,35.68 -> 139.7,35.68\n"
+			+ "P 1 139.7,35.68 1601506692000 CAR OFFICE null\n"
+			+ "P 1 139.703,35.68 1601506746000 CAR OFFICE L1\n"
+			+ "P 1 139.706,35.68 1601506800000 CAR OFFICE L2\n"
+			+ "P 2 139.706,35.68 1601478043200 NOT_DEFINED EATING null\n"
+			+ "P 3 139.706,35.68 1601542152000 WALK HOME null\n"
+			+ "P 3 139.703,35.68 1601542475999 WALK HOME L2\n"
+			+ "P 3 139.7,35.68 1601542800000 WALK HOME L1\n";
+
 	@Test
 	public void aLegWithANonFiniteCoordinateMakesNoRouteRequestAndTakesTheNoRoutePath() throws Exception {
 		double[][] bad = {

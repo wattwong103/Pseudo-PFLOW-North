@@ -205,7 +205,12 @@ public class TripGenerator_WebAPI_refactor {
 		this.extraCostPrefs = new HashSet<>();
 		for (String p : prop.getProperty("car.extraCost.targetPrefs", "").split(",")) {
 			if (!p.trim().isEmpty()) {
-				this.extraCostPrefs.add(String.format("%02d", Integer.parseInt(p.trim())));
+				try {
+					this.extraCostPrefs.add(String.format("%02d", Integer.parseInt(p.trim())));
+				} catch (NumberFormatException e) {
+					throw new IllegalArgumentException("car.extraCost.targetPrefs must be prefecture numbers "
+							+ "separated by commas (e.g. 13,14), got: " + p.trim(), e);
+				}
 			}
 		}
 		this.extraParking = Double.parseDouble(prop.getProperty("car.extraCost.parking", "0"));

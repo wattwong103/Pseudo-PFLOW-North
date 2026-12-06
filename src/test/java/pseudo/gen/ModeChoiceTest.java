@@ -353,22 +353,39 @@ public class ModeChoiceTest {
 		process(gen, p);
 
 		assertEquals(Arrays.asList(CAR, CAR), modes(p));
+		assertEquals(0, gen.tourFallbacks(), "decided by the solver, not by the leg-by-leg fallback");
 	}
 
 	@Test
 	public void aDayThatStartsAwayFromHomeHasNoReturnConstraintOnItsFirstTour() throws Exception {
 		// The activity generators always start at HOME; if a day did not, the vehicles are taken
 		// to be where the person is, and the first tour is open (its origin is not home).
+		// office(B) -> shop(M) over a 2 km link: car 269 beats walk 604; shop(M) -> home(A) over
+		// 300 m: walk 91 beats car 210. Open: car then walk, leaving the car at the shop. Were the
+		// tour closed at the office, car-then-walk would strand the car: car both ways instead.
 		set("tour.enabled", "true");
+		String rows = drmRow("L1", "A", "M", LON_A, LON_M, 300) + drmRow("L2", "M", "B", LON_M, LON_B, 2000);
+		Path f = tmp.resolve("drm_300_2000.tsv");
+		Files.write(f, rows.getBytes(StandardCharsets.UTF_8));
 		int[] calls = {0};
-		TripGenerator_WebAPI_refactor gen = generator(roadLine(600), Arrays.asList(0.0), calls);
+		TripGenerator_WebAPI_refactor gen = generator(DrmLoader.load(f.toString()), Arrays.asList(0.0), calls);
 		Person p = new Person(null, 26L, 40, EGender.MALE, ELabor.WORKER);
-		p.getActivities().add(new Activity(at(LON_B, "13101"), 0L, 18L * 3600L, EPurpose.OFFICE));
+		p.getActivities().add(new Activity(at(LON_B, "13101"), 0L, 17L * 3600L, EPurpose.OFFICE));
+		p.getActivities().add(new Activity(at(LON_M, "13101"), 17L * 3600L, 1L * 3600L, EPurpose.SHOPPING));
 		p.getActivities().add(new Activity(at(LON_A, "13101"), 18L * 3600L, 6L * 3600L, EPurpose.HOME));
 
 		process(gen, p);
 
-		assertEquals(Arrays.asList(CAR), modes(p));
+		assertEquals(Arrays.asList(CAR, WALK), modes(p));
+		assertEquals(0, gen.tourFallbacks(), "decided by the solver, not by the leg-by-leg fallback");
+	}
+
+	@Test
+	public void aNonNumericTargetPrefectureNamesTheKey() {
+		set("car.extraCost.targetPrefs", "13,tokyo");
+		IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+				() -> generator(new Network(), Collections.emptyList(), new int[1]));
+		assertTrue(e.getMessage().contains("car.extraCost.targetPrefs"), e.getMessage());
 	}
 
 	@Test

@@ -2,6 +2,8 @@ package pseudo.acs;
 
 import java.io.BufferedReader;
 import java.io.FileReader;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -87,54 +89,66 @@ public class ModeAccessor {
 	
 	private int load(String filename) {
 		data = new HashMap<>();
-		try (BufferedReader br = new BufferedReader(new FileReader(filename));){
-            String line;
-            br.readLine();
-            
-            while ((line = br.readLine()) != null) {
-            	String[] items = line.split(",");
-            	EPTCity type = EPTCity.getType(Integer.valueOf(items[1]));
-            	EGender gender = EGender.getType(Integer.valueOf(items[2]));
-            	int age = Integer.valueOf(items[3]);
-               	int distance = Integer.valueOf(items[4]); 	
-            	List<EPurpose> purposes = new ArrayList<>();
-            	switch (Integer.valueOf(items[5])) {
-            	case 1: purposes.add(EPurpose.OFFICE);break;
-            	case 2: purposes.add(EPurpose.SCHOOL);break;
-            	case 5: 
-            		purposes.add(EPurpose.SHOPPING);
-            		purposes.add(EPurpose.EATING);
-            		purposes.add(EPurpose.HOSPITAL);
-            		purposes.add(EPurpose.FREE);
-            		purposes.add(EPurpose.BUSINESS);break;
-            	}
-            	
-            	List<Double> probs = new ArrayList<>();
-            	probs.add(Double.valueOf(items[19]));
-            	probs.add(Double.valueOf(items[18]));
-            	probs.add(Double.valueOf(items[13]));
-            	probs.add(Double.valueOf(items[12]));
-            	
-            	
-            	Map<EGender, Map<EPurpose, Map<Integer, Map<Integer,List<Double>>>>> l1 = data.containsKey(type) ? data.get(type) : new HashMap<>();
-            	data.put(type, l1);
-            	
-            	Map<EPurpose, Map<Integer, Map<Integer,List<Double>>>> l2 = l1.containsKey(gender) ? l1.get(gender) : new HashMap<>();
-            	l1.put(gender, l2);
-            	
-            	for (EPurpose e : purposes) {
-            		Map<Integer, Map<Integer,List<Double>>> l3 = l2.containsKey(e) ? l2.get(e) : new HashMap<>();
-            		l2.put(e, l3);
-            		
-                	Map<Integer,List<Double>> l4 = l3.containsKey(age) ? l3.get(age) : new HashMap<>();
-                	l3.put(age, l4);
-                	
-                	l4.put(distance, probs);
-            	}
-            }
-        } catch (Exception e) {
-            e.printStackTrace();
-        }
+		int lineNo = 0;
+		try (BufferedReader br = new BufferedReader(new FileReader(filename))) {
+			String line = br.readLine();
+			lineNo = 1;
+			if (line == null) {
+				throw new IllegalArgumentException("Empty file: " + filename);
+			}
+			while ((line = br.readLine()) != null) {
+				lineNo++;
+				String[] items = line.split(",");
+				if (items.length < 20) {
+					throw new IllegalArgumentException("Expected at least 20 columns, got " + items.length);
+				}
+				EPTCity type = EPTCity.getType(Integer.valueOf(items[1]));
+				EGender gender = EGender.getType(Integer.valueOf(items[2]));
+				if (type == null || gender == null) {
+					throw new IllegalArgumentException("Invalid city or gender code");
+				}
+				int age = Integer.valueOf(items[3]);
+				int distance = Integer.valueOf(items[4]);
+				List<EPurpose> purposes = new ArrayList<>();
+				switch (Integer.valueOf(items[5])) {
+				case 1: purposes.add(EPurpose.OFFICE); break;
+				case 2: purposes.add(EPurpose.SCHOOL); break;
+				case 5:
+					purposes.add(EPurpose.SHOPPING);
+					purposes.add(EPurpose.EATING);
+					purposes.add(EPurpose.HOSPITAL);
+					purposes.add(EPurpose.FREE);
+					purposes.add(EPurpose.BUSINESS);
+					break;
+				}
+
+				List<Double> probs = new ArrayList<>();
+				probs.add(Double.valueOf(items[19]));
+				probs.add(Double.valueOf(items[18]));
+				probs.add(Double.valueOf(items[13]));
+				probs.add(Double.valueOf(items[12]));
+
+				Map<EGender, Map<EPurpose, Map<Integer, Map<Integer, List<Double>>>>> l1 = data.containsKey(type) ? data.get(type) : new HashMap<>();
+				data.put(type, l1);
+
+				Map<EPurpose, Map<Integer, Map<Integer, List<Double>>>> l2 = l1.containsKey(gender) ? l1.get(gender) : new HashMap<>();
+				l1.put(gender, l2);
+
+				for (EPurpose e : purposes) {
+					Map<Integer, Map<Integer, List<Double>>> l3 = l2.containsKey(e) ? l2.get(e) : new HashMap<>();
+					l2.put(e, l3);
+
+					Map<Integer, List<Double>> l4 = l3.containsKey(age) ? l3.get(age) : new HashMap<>();
+					l3.put(age, l4);
+
+					l4.put(distance, probs);
+				}
+			}
+		} catch (IOException e) {
+			throw new UncheckedIOException("Failed to read " + filename + " at line " + lineNo, e);
+		} catch (RuntimeException e) {
+			throw new IllegalArgumentException("Malformed row in " + filename + " at line " + lineNo + ": " + e.getMessage(), e);
+		}
 		return 1;
 	}
 }

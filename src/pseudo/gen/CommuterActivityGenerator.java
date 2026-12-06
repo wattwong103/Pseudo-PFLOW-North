@@ -124,7 +124,7 @@ public class CommuterActivityGenerator extends AbstractActivityGenerator {
 				List<Double> probs = mkAcs.getProbs(i, prePurpose);
 
 				double randomValue = getRandom();
-				int choice = Roulette.choice(probs, randomValue);
+				int choice = Roulette.choiceOrFirst(probs, randomValue);
 				transition = mkAcs.getTransition(choice);
 				
 				EPurpose purpose = transition.getPurpose();

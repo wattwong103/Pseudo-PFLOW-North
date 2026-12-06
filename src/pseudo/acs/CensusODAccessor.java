@@ -2,6 +2,8 @@ package pseudo.acs;
 
 import java.io.BufferedReader;
 import java.io.FileReader;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -48,46 +50,66 @@ public class CensusODAccessor {
 	
 	public CensusOD get(EType type, String gcode) {
 		Map<String, CensusOD> map = data.get(type);
-		if (map.containsKey(gcode)) {
+		if (map != null && map.containsKey(gcode)) {
 			return map.get(gcode);
 		}
 		return null;
 	}
 	
 	private void load(String filename, Country japan){
-		try (BufferedReader br = new BufferedReader(new FileReader(filename));){
-            String line;
-            br.readLine();
-            while ((line = br.readLine()) != null) {
-            	String[] items = line.split(",");
-            	String o = items[0];
-            	String d = items[1];
-            	boolean isWorker = Boolean.valueOf(items[2]);
-            	EGender gender = Boolean.valueOf(items[3]) ? EGender.MALE : EGender.FEMALE;
-            	boolean isHome = Boolean.valueOf(items[4]);
-                int volume = Integer.valueOf(items[5]);
-                
-                City c1 = japan.getCity(o);
-                City c2 = japan.getCity(d);
-                
-                EType type = isWorker ? EType.COMMUTER : EType.STUDENT;
-                
-                if (c1 != null && c2 != null && DistanceUtils.distance(c1, c2) <= MAX_COMMUTE_DISTANCE) {    
-                	Map<String, CensusOD> map = data.containsKey(type) ? data.get(type) : new HashMap<>();
-                	data.put(type, map);
-                	
-                	CensusOD od = map.containsKey(o) ? map.get(o) : new CensusOD(o);
-                	map.put(o, od);
-                	
-                	if (isHome) {
-                		od.addHome(gender, volume);
-                	}else {
-                		od.addCities(gender, d, volume);
-                	}
-                }
-            }
-        } catch (Exception e) {
-            e.printStackTrace();
-        }
+		int lineNo = 0;
+		try (BufferedReader br = new BufferedReader(new FileReader(filename))) {
+			String line = br.readLine();
+			lineNo = 1;
+			if (line == null) {
+				throw new IllegalArgumentException("Empty file: " + filename);
+			}
+			while ((line = br.readLine()) != null) {
+				lineNo++;
+				String[] items = line.split(",");
+				if (items.length < 6) {
+					throw new IllegalArgumentException("Expected at least 6 columns, got " + items.length);
+				}
+				String o = items[0];
+				String d = items[1];
+				boolean isWorker = parseStrictBoolean(items[2]);
+				EGender gender = parseStrictBoolean(items[3]) ? EGender.MALE : EGender.FEMALE;
+				boolean isHome = parseStrictBoolean(items[4]);
+				int volume = Integer.valueOf(items[5]);
+
+				City c1 = japan.getCity(o);
+				City c2 = japan.getCity(d);
+
+				EType type = isWorker ? EType.COMMUTER : EType.STUDENT;
+
+				if (c1 != null && c2 != null && DistanceUtils.distance(c1, c2) <= MAX_COMMUTE_DISTANCE) {
+					Map<String, CensusOD> map = data.containsKey(type) ? data.get(type) : new HashMap<>();
+					data.put(type, map);
+
+					CensusOD od = map.containsKey(o) ? map.get(o) : new CensusOD(o);
+					map.put(o, od);
+
+					if (isHome) {
+						od.addHome(gender, volume);
+					} else {
+						od.addCities(gender, d, volume);
+					}
+				}
+			}
+		} catch (IOException e) {
+			throw new UncheckedIOException("Failed to read " + filename + " at line " + lineNo, e);
+		} catch (RuntimeException e) {
+			throw new IllegalArgumentException("Malformed row in " + filename + " at line " + lineNo + ": " + e.getMessage(), e);
+		}
+	}
+
+	private static boolean parseStrictBoolean(String raw) {
+		if ("true".equalsIgnoreCase(raw) || "t".equalsIgnoreCase(raw) || "1".equals(raw)) {
+			return true;
+		}
+		if ("false".equalsIgnoreCase(raw) || "f".equalsIgnoreCase(raw) || "0".equals(raw)) {
+			return false;
+		}
+		throw new IllegalArgumentException("Invalid boolean token: " + raw);
 	}
 }

@@ -190,12 +190,12 @@ public class TimeOfDayBinningTest {
 	@Test
 	public void linkVolumeBinsOnJstHourOfDay() throws Exception {
 		Path f = writeFile("trajectory_13101.csv",
-				row(1, jstMs(0, 0), 139.70, 35.68, 1, "L1"),   // 00:00 JST = 15:00 UTC the day before
-				row(1, jstMs(8, 59), 139.70, 35.68, 1, "L1"),  // 08:59 JST = 23:59 UTC the day before
-				row(1, jstMs(9, 0), 139.70, 35.68, 1, "L1"),   // 09:00 JST = 00:00 UTC
-				row(2, jstMs(23, 59), 139.70, 35.68, 1, "L1"),
+				row(1, jstMs(0, 0), 139.70, 35.68, 3, "L1"),   // 00:00 JST = 15:00 UTC the day before
+				row(1, jstMs(8, 59), 139.70, 35.68, 3, "L1"),  // 08:59 JST = 23:59 UTC the day before
+				row(1, jstMs(9, 0), 139.70, 35.68, 3, "L1"),   // 09:00 JST = 00:00 UTC
+				row(2, jstMs(23, 59), 139.70, 35.68, 3, "L1"),
 				row(2, jstMs(8, 30), 139.70, 35.68, 4, "L1"),  // TRAIN: not counted
-				row(2, jstMs(8, 30), 139.70, 35.68, 1, ""));   // no link: not counted
+				row(2, jstMs(8, 30), 139.70, 35.68, 3, ""));   // no link: not counted
 		Map<String, Map<Long, Integer>> data = new HashMap<>();
 
 		LinkVolumeCalculator.calcurate(f.toString(), data, BASE);
@@ -301,10 +301,10 @@ public class TimeOfDayBinningTest {
 	@Test
 	public void linkVolumeCountsPointsOutsideTheBaseDayInItsFirstAndLastHour() throws Exception {
 		Path f = writeFile("trajectory_13101.csv",
-				row(1, jstMs(0, 22, 30), 139.70, 35.68, 1, "L1"),   // 30 Sep 22:30
-				row(1, jstMs(0, 23, 55), 139.70, 35.68, 1, "L1"),   // 30 Sep 23:55
-				row(1, jstMs(1, 23, 30), 139.70, 35.68, 1, "L1"),
-				row(1, jstMs(2, 0, 10), 139.70, 35.68, 1, "L1"));   // 2 Oct 00:10
+				row(1, jstMs(0, 22, 30), 139.70, 35.68, 3, "L1"),   // 30 Sep 22:30
+				row(1, jstMs(0, 23, 55), 139.70, 35.68, 3, "L1"),   // 30 Sep 23:55
+				row(1, jstMs(1, 23, 30), 139.70, 35.68, 3, "L1"),
+				row(1, jstMs(2, 0, 10), 139.70, 35.68, 3, "L1"));   // 2 Oct 00:10
 		Map<String, Map<Long, Integer>> data = new HashMap<>();
 		LinkVolumeCalculator.calcurate(f.toString(), data, BASE);
 		assertEquals(Map.of(0L, 2, 23L, 2), data.get("L1"),

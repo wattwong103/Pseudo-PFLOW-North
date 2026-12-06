@@ -8,6 +8,9 @@ import java.util.Properties;
 import pseudo.res.ETransport;
 import util.PathResolver;
 
+/** Writes link_volume.csv: per road link, the number of trajectory rows on it in each hour of the
+ *  base day. Every row with a link counts except walking (WALK) and rail (TRAIN), so this is people
+ *  travelling by bicycle, car or bus, not vehicles: a car with two people counts twice. */
 public class LinkVolumeCalculator {
 
 	private static final long TIME_INTERVAL_MS = 3600L * 1000L;   // 1-hour bins
@@ -39,7 +42,8 @@ public class LinkVolumeCalculator {
             	long time = hourOfBaseDay(ms, baseStartMs);
             	ETransport transport = ETransport.getType(Integer.valueOf(items[5]));
             	String link = String.valueOf(items[8]);
-            	if (link.equals("") !=true && transport != ETransport.TRAIN) {
+            	// People on a road link: rail and people walking are left out (upstream 1a653bf)
+            	if (link.equals("") !=true && transport != ETransport.TRAIN && transport != ETransport.WALK) {
             		Map<Long,Integer> vols = data.containsKey(link) ? data.get(link) : new HashMap<>();
             		int volume = vols.containsKey(time) ? vols.get(time) : 0;
             		vols.put(time, volume+1);

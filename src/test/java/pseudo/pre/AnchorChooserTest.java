@@ -775,4 +775,84 @@ public class AnchorChooserTest {
 		assertNull(failed.gcode());
 		assertEquals("no_preschool_in_city", failed.reason());
 	}
+
+	@Test
+	public void work_anchor_skips_mesh_with_only_zero_capacity_buildings(@TempDir Path tmp) throws IOException {
+		Country country = new Country();
+		Mesh meshZero = MeshUtils.createMesh(3, 139.755, 35.680);
+		Mesh meshPos = MeshUtils.createMesh(3, 139.768, 35.680);
+		assertFalse(meshZero.getCode().equals(meshPos.getCode()),
+				"expected two distinct meshes, got " + meshZero.getCode());
+
+		// Same-city work anchor: meshZero has largest primary weight (and is at home) but only 0-capacity building.
+		City homeCity = new City(country, "13901", EPTCity.BIG3, ECity.UPPER10, 10.0, 1000.0, 1000.0,
+				new LonLat(139.755, 35.680));
+		GMesh homeZero = new GMesh(meshZero);
+		homeZero.setEconomics(constantEcon(10000.0));
+		homeZero.addFacility(new Facility(1, 139.7551, 35.6801, "13901", 0.0));
+		homeCity.addMesh(homeZero);
+		GMesh homePos = new GMesh(meshPos);
+		homePos.setEconomics(constantEcon(10.0));
+		homePos.addFacility(new Facility(2, 139.7681, 35.6801, "13901", 250.0));
+		homeCity.addMesh(homePos);
+
+		// Inter-city work anchor: meshZero has largest primary weight with 0-cap building, meshPos has positive econ.
+		City destPosEcon = new City(country, "13902", EPTCity.BIG3, ECity.UPPER10, 10.0, 1000.0, 1000.0,
+				new LonLat(139.755, 35.680));
+		GMesh destZero2 = new GMesh(meshZero);
+		destZero2.setEconomics(constantEcon(10000.0));
+		destZero2.addFacility(new Facility(3, 139.7552, 35.6802, "13902", 0.0));
+		destPosEcon.addMesh(destZero2);
+		GMesh destPos2 = new GMesh(meshPos);
+		destPos2.setEconomics(constantEcon(10.0));
+		destPos2.addFacility(new Facility(4, 139.7682, 35.6802, "13902", 300.0));
+		destPosEcon.addMesh(destPos2);
+
+		// Inter-city work anchor hitting building fallback: meshPos has 0 primary weight and positive building cap.
+		City destZeroEcon = new City(country, "13903", EPTCity.BIG3, ECity.UPPER10, 10.0, 1000.0, 1000.0,
+				new LonLat(139.755, 35.680));
+		GMesh destZero3 = new GMesh(meshZero);
+		destZero3.setEconomics(constantEcon(10000.0));
+		destZero3.addFacility(new Facility(5, 139.7553, 35.6803, "13903", 0.0));
+		destZeroEcon.addMesh(destZero3);
+		GMesh destPos3 = new GMesh(meshPos);
+		destPos3.setEconomics(constantEcon(0.0));
+		destPos3.addFacility(new Facility(6, 139.7683, 35.6803, "13903", 350.0));
+		destZeroEcon.addMesh(destPos3);
+
+		GLonLat home = new GLonLat(139.755, 35.680, "13901");
+		PopulationRow worker = makePerson("13901", 1, 1, 35, 1, 21, 139.755, 35.680);
+
+		CensusODAccessor odSame = loadSyntheticOd(tmp.resolve("od_zcap_same.csv"), country,
+				"13901,13901,true,true,false,100");
+		Anchor sameDirect = AnchorChooser.chooseWorkAnchor(
+				country, odSame, home, EGender.MALE, 250.0, fixedSequence(0.0, 0.0, 0.0, 0.0));
+		assertEquals("work", sameDirect.type());
+		assertEquals("13901", sameDirect.gcode());
+		assertNull(sameDirect.reason());
+		assertEquals(139.7681, sameDirect.point().getLon(), 1e-9);
+		assertEquals(35.6801, sameDirect.point().getLat(), 1e-9);
+
+		CensusODAccessor odInterPos = loadSyntheticOd(tmp.resolve("od_zcap_inter_pos.csv"), country,
+				"13901,13902,true,true,false,100");
+		Anchor interPosDirect = AnchorChooser.chooseWorkAnchor(
+				country, odInterPos, home, EGender.MALE, 250.0, fixedSequence(0.0, 0.0, 0.0, 0.0));
+		assertEquals("work", interPosDirect.type());
+		assertEquals("13902", interPosDirect.gcode());
+		assertNull(interPosDirect.reason());
+		assertEquals(139.7682, interPosDirect.point().getLon(), 1e-9);
+		assertEquals(35.6802, interPosDirect.point().getLat(), 1e-9);
+
+		CensusODAccessor odInterFb = loadSyntheticOd(tmp.resolve("od_zcap_inter_fb.csv"), country,
+				"13901,13903,true,true,false,100");
+		AnchorChooser fbChooser = new AnchorChooser(country, odInterFb, new SchoolRefAccessor(), 5000.0);
+		for (long seed = 1L; seed <= 20L; seed++) {
+			Anchor interFb = fbChooser.choose(worker, seed);
+			assertEquals("work", interFb.type());
+			assertEquals("13903", interFb.gcode());
+			assertNull(interFb.reason(), "work anchor must never record zero_weights when another mesh has capacity");
+			assertEquals(139.7683, interFb.point().getLon(), 1e-9);
+			assertEquals(35.6803, interFb.point().getLat(), 1e-9);
+		}
+	}
 }

@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
+import java.util.UUID;
 
 /**
  * Thread-safe writer for {@code days}, {@code stays}, {@code trips}, and {@code legs} of one municipality
@@ -129,20 +130,10 @@ public final class TablesWriter implements AutoCloseable {
 					throw new FileAlreadyExistsException(f.toString());
 				}
 			}
-			for (int i = 0; i < 4; i++) {
-				createParentDir(finalFiles[i]);
-				Path tmp = Files.createTempFile(
-						finalFiles[i].getParent(),
-						"." + tableNames[i] + "_" + gcode + ".",
-						".tmp");
-				temps[i] = tmp;
-				tempFiles.add(tmp);
-			}
-
-			try (BufferedWriter daysOut = newTempWriter(temps[0]);
-				 BufferedWriter staysOut = newTempWriter(temps[1]);
-				 BufferedWriter tripsOut = newTempWriter(temps[2]);
-				 BufferedWriter legsOut = newTempWriter(temps[3])) {
+			try (BufferedWriter daysOut = openTempWriter(finalFiles[0], tableNames[0], temps, 0);
+				 BufferedWriter staysOut = openTempWriter(finalFiles[1], tableNames[1], temps, 1);
+				 BufferedWriter tripsOut = openTempWriter(finalFiles[2], tableNames[2], temps, 2);
+				 BufferedWriter legsOut = openTempWriter(finalFiles[3], tableNames[3], temps, 3)) {
 				writeAll(sorted, daysOut, staysOut, tripsOut, legsOut);
 			}
 
@@ -289,11 +280,26 @@ public final class TablesWriter implements AutoCloseable {
 		}
 	}
 
-	private static BufferedWriter newTempWriter(Path file) throws IOException {
-		return Files.newBufferedWriter(
-				file,
-				StandardCharsets.UTF_8,
-				StandardOpenOption.WRITE,
-				StandardOpenOption.TRUNCATE_EXISTING);
+	private BufferedWriter openTempWriter(Path finalFile, String tableName, Path[] temps, int index)
+			throws IOException {
+		createParentDir(finalFile);
+		Path parent = finalFile.getParent();
+		for (int attempt = 0; attempt < 32; attempt++) {
+			String name = "." + tableName + "_" + gcode + "." + UUID.randomUUID() + ".tmp";
+			Path tmp = parent != null ? parent.resolve(name) : Path.of(name);
+			try {
+				BufferedWriter writer = Files.newBufferedWriter(
+						tmp,
+						StandardCharsets.UTF_8,
+						StandardOpenOption.CREATE_NEW,
+						StandardOpenOption.WRITE);
+				temps[index] = tmp;
+				tempFiles.add(tmp);
+				return writer;
+			} catch (FileAlreadyExistsException retry) {
+				// Retry with a fresh random name on the negligible chance of a collision.
+			}
+		}
+		throw new IOException("Could not create temporary file for " + finalFile);
 	}
 }

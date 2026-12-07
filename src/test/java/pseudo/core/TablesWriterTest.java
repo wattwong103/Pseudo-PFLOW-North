@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -11,8 +12,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.attribute.PosixFilePermission;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -398,6 +401,27 @@ public class TablesWriterTest {
 			List<Path> remaining = walk.filter(Files::isRegularFile).collect(Collectors.toList());
 			assertEquals(List.of(existingStays), remaining,
 					"Failed commit must leave no partial final or temporary files");
+		}
+	}
+
+	@Test
+	public void table_files_keep_default_file_permissions(@TempDir Path tmp) throws IOException {
+		assumeTrue(tmp.getFileSystem().supportedFileAttributeViews().contains("posix"),
+				"POSIX file attribute view not supported on this file system");
+
+		PersonDay day = new PersonDay(13101000000101L, 23, 0,
+				List.of(new Stay(1, HOME, "home", 0, 0L, 86400L)), List.of());
+		try (TablesWriter w = new TablesWriter(tmp, "13101")) {
+			w.add(day);
+			w.commit();
+		}
+
+		for (String table : new String[]{"days", "stays", "trips", "legs"}) {
+			Path tablePath = tmp.resolve(table).resolve("13").resolve(table + "_13101.csv");
+			Path refFile = Files.createFile(tablePath.getParent().resolve("mode_ref.tmp"));
+			Set<PosixFilePermission> expected = Files.getPosixFilePermissions(refFile);
+			Set<PosixFilePermission> actual = Files.getPosixFilePermissions(tablePath);
+			assertEquals(expected, actual, "Permissions mismatch for " + tablePath);
 		}
 	}
 }

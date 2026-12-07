@@ -525,4 +525,39 @@ public class PersonFactsGeneratorTest {
 					"work", 139.75, 35.68, bad, 1.0));
 		}
 	}
+
+	@Test
+	public void missing_rows_without_home_point_entry_stops_before_writing_or_claiming(@TempDir Path tmp)
+			throws IOException, FactoryException {
+		RunFolder rf = initAndRunPopulation(tmp, "run_missing_muni_facts", FIXTURE_CENSUS.resolve("kajiwara"), 1L);
+		// Fixture contains 13101 and 13102; rewrite population_facts.json omitting 13102.
+		Files.delete(rf.populationFactsFile());
+		PopulationAccessor.writePopulationFacts(rf.populationFactsFile(), 1L, Map.of("13101", 0));
+
+		Properties prop = baseFixtureProps(rf.dir());
+		PersonFactsGenerator.ReferenceData ref = PersonFactsGenerator.loadReferenceData(FIXTURE_PROC);
+		IllegalStateException ex = assertThrows(IllegalStateException.class,
+				() -> PersonFactsGenerator.generate(rf, prop, 1L, 0.5, ref));
+		assertTrue(ex.getMessage().contains("13102"),
+				"error message must name missing municipality 13102: " + ex.getMessage());
+		assertFalse(Files.exists(rf.dir().resolve(".person_facts.started")),
+				"missing municipality entry must stop before creating person_facts marker");
+		assertFalse(Files.exists(rf.dir().resolve("tables").resolve("households")),
+				"must not create tables/households before input validation succeeds");
+		assertFalse(Files.exists(rf.dir().resolve("tables").resolve("persons")),
+				"must not create tables/persons before input validation succeeds");
+		assertFalse(Files.exists(rf.householdsFile("13101")));
+		assertFalse(Files.exists(rf.householdsFile("13102")));
+		assertFalse(Files.exists(rf.personsFile("13101")));
+		assertFalse(Files.exists(rf.personsFile("13102")));
+		assertFalse(Files.exists(rf.personFactsFile()));
+
+		// Once population_facts.json includes both municipalities, the same run folder can run cleanly.
+		Files.delete(rf.populationFactsFile());
+		PopulationAccessor.writePopulationFacts(rf.populationFactsFile(), 1L, Map.of("13101", 0, "13102", 0));
+		PersonFactsGenerator.Result res = PersonFactsGenerator.generate(rf, prop, 1L, 0.5, ref);
+		assertEquals(Map.of("13101", 0, "13102", 0), res.rowsWithoutHomePoint());
+		assertTrue(Files.exists(rf.householdsFile("13101")));
+		assertTrue(Files.exists(rf.personsFile("13102")));
+	}
 }

@@ -728,4 +728,109 @@ public class ActivityFailuresTest {
 		assertEquals(anchorCityShopLat, studentPlan.activities().get(2).lat(), 1e-9,
 				"shopping after SCHOOL must stay in persons.anchor_gcode (13902)");
 	}
+
+	@Test
+	public void building_fallback_skips_mesh_with_only_zero_capacity_buildings(@TempDir Path tmp)
+			throws IOException {
+		Country country = new Country();
+		City city = new City(country, "13901", EPTCity.BIG3, ECity.UPPER10,
+				10.0, 1000.0, 1000.0, new LonLat(139.755, 35.680));
+
+		Mesh meshZero = MeshUtils.createMesh(3, 139.755, 35.680);
+		Mesh meshPos = MeshUtils.createMesh(3, 139.768, 35.680);
+		assertFalse(meshZero.getCode().equals(meshPos.getCode()),
+				"expected two distinct meshes, got " + meshZero.getCode());
+
+		List<Double> bigEcon = new ArrayList<>(16);
+		List<Double> smallEcon = new ArrayList<>(16);
+		List<Double> zeroEcon = new ArrayList<>(16);
+		for (int i = 0; i < 16; i++) {
+			bigEcon.add(10000.0);
+			smallEcon.add(10.0);
+			zeroEcon.add(0.0);
+		}
+
+		GMesh gZero = new GMesh(meshZero);
+		gZero.setEconomics(bigEcon);
+		gZero.addFacility(new Facility(1, 139.7551, 35.6801, "13901", 0.0));
+		city.addMesh(gZero);
+
+		GMesh gPos = new GMesh(meshPos);
+		gPos.setEconomics(smallEcon);
+		gPos.addFacility(new Facility(2, 139.7681, 35.6801, "13901", 250.0));
+		city.addMesh(gPos);
+
+		GLonLat origin = new GLonLat(139.755, 35.680, "13901");
+		for (double u : new double[]{0.0, 0.01, 0.5, 0.99}) {
+			AbstractActivityGenerator.ChosenDestination inter =
+					AbstractActivityGenerator.chooseDestinationDetailed(
+							city, ETransition.SHOPPING, EGender.MALE, () -> u);
+			assertNotNull(inter);
+			assertEquals("building", inter.placeKind());
+			assertEquals(1, inter.placeFallback());
+			assertEquals(139.7681, inter.point().getLon(), 1e-9);
+			assertEquals(35.6801, inter.point().getLat(), 1e-9);
+
+			AbstractActivityGenerator.ChosenDestination same =
+					AbstractActivityGenerator.chooseDestination2Detailed(
+							origin, city, ETransition.SHOPPING, EGender.MALE, 250.0, () -> u);
+			assertNotNull(same);
+			assertEquals("building", same.placeKind());
+			assertEquals(1, same.placeFallback());
+			assertEquals(139.7681, same.point().getLon(), 1e-9);
+			assertEquals(35.6801, same.point().getLat(), 1e-9);
+		}
+
+		// Also verify full V3.3 activity generation records place_fallback=1 and never zero_weights.
+		Path mkFile = writeDeterministicMarkov(tmp.resolve("mk_zero_cap_fb.csv"), Map.of(36, 100, 68, 1));
+		Map<EMarkov, Map<EGender, MkChainAccessor>> mrkMap = Map.of(
+				EMarkov.NOLABOR_JUNIOR, Map.of(EGender.MALE, new MkChainAccessor(mkFile.toString())));
+		Properties prop = new Properties();
+		prop.setProperty("run.number", "1");
+		prop.setProperty("numThreads", "1");
+		NonCommuterActivityGenerator gen = new NonCommuterActivityGenerator(
+				country, mrkMap, loadFixtureMnl(), prop);
+
+		long pid = PersonId.of("13901", 1, 1);
+		HouseholdRow hh = new HouseholdRow("13901_1", "13901", 139.755, 35.680, 16, 1, 0);
+		PersonRow person = new PersonRow(
+				pid, "13901_1", "13901", 35, 1, 35, "head", 23, 0, 0, null, null, null, null, 1.0);
+
+		FailureCounts counts = new FailureCounts();
+		PersonDayPlan plan = gen.assignV33(
+				List.of(new AbstractActivityGenerator.V33PersonInput(person, hh, 23)), counts).get(0);
+		assertEquals(0, plan.droppedActivities(), "activity must fall back to mesh with positive building capacity");
+		assertEquals(0L, counts.failureCount("13901", "zero_weights"));
+		assertEquals(1L, counts.noteCount("13901", "place_fallback"));
+		assertEquals(3, plan.activities().size());
+		GeneratedActivity shop = plan.activities().get(1);
+		assertEquals(100, shop.purpose());
+		assertEquals("building", shop.placeKind());
+		assertEquals(1, shop.placeFallback());
+		assertEquals(139.7681, shop.lon(), 1e-9);
+		assertEquals(35.6801, shop.lat(), 1e-9);
+
+		// When the only positive-capacity building mesh has primary weight 0, building totals decide.
+		Country c2 = new Country();
+		City cityZeroPrimary = new City(c2, "13902", EPTCity.BIG3, ECity.UPPER10,
+				10.0, 1000.0, 1000.0, new LonLat(139.755, 35.680));
+		GMesh gZero2 = new GMesh(meshZero);
+		gZero2.setEconomics(bigEcon);
+		gZero2.addFacility(new Facility(3, 139.7552, 35.6802, "13902", 0.0));
+		cityZeroPrimary.addMesh(gZero2);
+
+		GMesh gPos2 = new GMesh(meshPos);
+		gPos2.setEconomics(zeroEcon);
+		gPos2.addFacility(new Facility(4, 139.7682, 35.6802, "13902", 250.0));
+		cityZeroPrimary.addMesh(gPos2);
+
+		AbstractActivityGenerator.ChosenDestination fallbackZeroPrimary =
+				AbstractActivityGenerator.chooseDestinationDetailed(
+						cityZeroPrimary, ETransition.SHOPPING, EGender.MALE, () -> 0.0);
+		assertNotNull(fallbackZeroPrimary);
+		assertEquals("building", fallbackZeroPrimary.placeKind());
+		assertEquals(1, fallbackZeroPrimary.placeFallback());
+		assertEquals(139.7682, fallbackZeroPrimary.point().getLon(), 1e-9);
+		assertEquals(35.6802, fallbackZeroPrimary.point().getLat(), 1e-9);
+	}
 }

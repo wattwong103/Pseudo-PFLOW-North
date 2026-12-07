@@ -304,34 +304,49 @@ public abstract class AbstractActivityGenerator {
 		return sum > 0.0;
 	}
 
+	private static double positiveFiniteBuildingTotal(List<Facility> buildings) {
+		double total = 0.0;
+		for (Facility f : buildings) {
+			double cap = f.getCapacity();
+			if (!Double.isFinite(cap) || cap < 0.0) {
+				return 0.0;
+			}
+			total += cap;
+			if (!Double.isFinite(total)) {
+				return 0.0;
+			}
+		}
+		return total;
+	}
+
 	private static Facility pickBuildingFallback(
 			List<GMesh> meshes, List<Double> primaryMeshWeights, DoubleSupplier rng) {
+		boolean sawAnyBuilding = false;
 		List<GMesh> candidateMeshes = new ArrayList<>();
 		List<Double> candidatePrimaryWeights = new ArrayList<>();
+		List<Double> candidateBuildingTotals = new ArrayList<>();
 		for (int i = 0; i < meshes.size(); i++) {
 			GMesh m = meshes.get(i);
 			if (m != null && !m.getFacilities().isEmpty()) {
-				candidateMeshes.add(m);
-				candidatePrimaryWeights.add(primaryMeshWeights.get(i));
+				sawAnyBuilding = true;
+				double totalBuildingCap = positiveFiniteBuildingTotal(m.getFacilities());
+				if (totalBuildingCap > 0.0) {
+					candidateMeshes.add(m);
+					candidatePrimaryWeights.add(primaryMeshWeights.get(i));
+					candidateBuildingTotals.add(totalBuildingCap);
+				}
 			}
 		}
 		if (candidateMeshes.isEmpty()) {
+			if (sawAnyBuilding) {
+				throw new Roulette.NoWeight("all fallback buildings have zero or non-positive capacity");
+			}
 			return null;
 		}
 
-		List<Double> fallbackWeights;
-		if (hasPositiveFiniteTotal(candidatePrimaryWeights)) {
-			fallbackWeights = candidatePrimaryWeights;
-		} else {
-			fallbackWeights = new ArrayList<>(candidateMeshes.size());
-			for (GMesh m : candidateMeshes) {
-				double totalBuildingCap = 0.0;
-				for (Facility f : m.getFacilities()) {
-					totalBuildingCap += f.getCapacity();
-				}
-				fallbackWeights.add(totalBuildingCap);
-			}
-		}
+		List<Double> fallbackWeights = hasPositiveFiniteTotal(candidatePrimaryWeights)
+				? candidatePrimaryWeights
+				: candidateBuildingTotals;
 
 		int meshIdx = Roulette.choice(fallbackWeights, rng.getAsDouble());
 		List<Facility> buildings = candidateMeshes.get(meshIdx).getFacilities();
@@ -362,6 +377,7 @@ public abstract class AbstractActivityGenerator {
 		List<Double> meshCapacities = meshCapacities(transition, meshes, gender);
 
 		Set<Integer> excludedMeshes = new HashSet<>();
+		boolean sawZeroWeightWanted = false;
 
 		while (excludedMeshes.size() < meshes.size()) {
 			List<Double> filteredCapacities = new ArrayList<>();
@@ -393,13 +409,15 @@ public abstract class AbstractActivityGenerator {
 					for (Facility f : facilities) {
 						facilityCapacities.add(f.getCapacity());
 					}
-					int facilityChoice = Roulette.choice(facilityCapacities, rng.getAsDouble());
-					Facility fac = facilities.get(facilityChoice);
-					return new ChosenDestination(
-							new GLonLat(fac, city.getId()), wantedPlaceKind(transition), 0);
-				} else {
-					excludedMeshes.add(filteredIndices.get(choice));
+					if (hasPositiveFiniteTotal(facilityCapacities)) {
+						int facilityChoice = Roulette.choice(facilityCapacities, rng.getAsDouble());
+						Facility fac = facilities.get(facilityChoice);
+						return new ChosenDestination(
+								new GLonLat(fac, city.getId()), wantedPlaceKind(transition), 0);
+					}
+					sawZeroWeightWanted = true;
 				}
+				excludedMeshes.add(filteredIndices.get(choice));
 			}
 		}
 
@@ -407,6 +425,9 @@ public abstract class AbstractActivityGenerator {
 		if (fallbackFac != null) {
 			return new ChosenDestination(
 					new GLonLat(fallbackFac, city.getId()), "building", 1);
+		}
+		if (sawZeroWeightWanted) {
+			throw new Roulette.NoWeight("all matching facilities have zero capacity");
 		}
 		return null;
 	}
@@ -464,6 +485,7 @@ public abstract class AbstractActivityGenerator {
 		}
 
 		Set<Integer> excludedMeshes = new HashSet<>();
+		boolean sawZeroWeightWanted = false;
 
 		while (excludedMeshes.size() < meshes.size()) {
 			List<Double> probs = new ArrayList<>();
@@ -494,13 +516,15 @@ public abstract class AbstractActivityGenerator {
 					for (Facility f : facilities) {
 						facilityCapacities.add(f.getCapacity());
 					}
-					int facilityChoice = Roulette.choice(facilityCapacities, rng.getAsDouble());
-					Facility fac = facilities.get(facilityChoice);
-					return new ChosenDestination(
-							new GLonLat(fac, city.getId()), wantedPlaceKind(transition), 0);
-				} else {
-					excludedMeshes.add(filteredIndices.get(choice));
+					if (hasPositiveFiniteTotal(facilityCapacities)) {
+						int facilityChoice = Roulette.choice(facilityCapacities, rng.getAsDouble());
+						Facility fac = facilities.get(facilityChoice);
+						return new ChosenDestination(
+								new GLonLat(fac, city.getId()), wantedPlaceKind(transition), 0);
+					}
+					sawZeroWeightWanted = true;
 				}
+				excludedMeshes.add(filteredIndices.get(choice));
 			}
 		}
 
@@ -508,6 +532,9 @@ public abstract class AbstractActivityGenerator {
 		if (fallbackFac != null) {
 			return new ChosenDestination(
 					new GLonLat(fallbackFac, city.getId()), "building", 1);
+		}
+		if (sawZeroWeightWanted) {
+			throw new Roulette.NoWeight("all matching facilities have zero capacity");
 		}
 		return null;
 	}
@@ -612,6 +639,7 @@ public abstract class AbstractActivityGenerator {
 		List<Double> meshCapacities = getMeshCapacity(transition, meshes, gender);
 
 		Set<Integer> excludedMeshes = new HashSet<>();
+		boolean sawZeroWeightWanted = false;
 
 		while (excludedMeshes.size() < meshes.size()) {
 			List<Double> filteredCapacities = new ArrayList<>();
@@ -643,18 +671,23 @@ public abstract class AbstractActivityGenerator {
 					for (Facility f : facilities) {
 						facilityCapacities.add(f.getCapacity());
 					}
-					int facilityChoice = Roulette.choice(facilityCapacities, rng.getAsDouble());
-					Facility fac = facilities.get(facilityChoice);
-					return new GLonLat(fac, city.getId());
-				} else {
-					excludedMeshes.add(filteredIndices.get(choice));
+					if (hasPositiveFiniteTotal(facilityCapacities)) {
+						int facilityChoice = Roulette.choice(facilityCapacities, rng.getAsDouble());
+						Facility fac = facilities.get(facilityChoice);
+						return new GLonLat(fac, city.getId());
+					}
+					sawZeroWeightWanted = true;
 				}
+				excludedMeshes.add(filteredIndices.get(choice));
 			}
 		}
 
 		Facility fallbackFac = pickBuildingFallback(meshes, meshCapacities, rng);
 		if (fallbackFac != null) {
 			return new GLonLat(fallbackFac, city.getId());
+		}
+		if (sawZeroWeightWanted) {
+			throw new Roulette.NoWeight("all matching facilities have zero capacity");
 		}
 		return null;
 	}

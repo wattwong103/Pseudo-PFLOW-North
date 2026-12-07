@@ -192,6 +192,13 @@ public final class PersonFactsGenerator {
 		}
 		verifyPersistedPopulationSeed(popFactsFile, populationSeed);
 		Map<String, Integer> persistedSkipped = PopulationAccessor.readRowsWithoutHomePoint(popFactsFile);
+		for (Path popFile : popFiles) {
+			String gcode = populationGcode(popFile);
+			if (!persistedSkipped.containsKey(gcode)) {
+				throw new IllegalStateException(
+						"Missing rows_without_home_point entry for municipality " + gcode + " in " + popFactsFile);
+			}
+		}
 
 		run.claim("person_facts");
 
@@ -202,8 +209,7 @@ public final class PersonFactsGenerator {
 		Map<String, Integer> rowsWithoutHome = new TreeMap<>(persistedSkipped);
 
 		for (Path popFile : popFiles) {
-			String fileName = popFile.getFileName().toString();
-			String gcode = fileName.substring("population_".length(), fileName.length() - ".csv".length());
+			String gcode = populationGcode(popFile);
 			String pref = gcode.substring(0, 2);
 
 			List<PopulationRow> cityRows = PopulationAccessor.read(popFile);
@@ -291,10 +297,6 @@ public final class PersonFactsGenerator {
 
 			anchorsByCity.put(gcode, cityAnchorReasons);
 			schoolsBeyondByCity.put(gcode, beyondCount);
-			if (!rowsWithoutHome.containsKey(gcode)) {
-				throw new IllegalStateException(
-						"Missing rows_without_home_point entry for municipality " + gcode + " in " + popFactsFile);
-			}
 		}
 
 		allGroups.sort(Comparator.comparing(Group::gcode).thenComparingInt(Group::labor));
@@ -309,6 +311,11 @@ public final class PersonFactsGenerator {
 				rowsWithoutHome);
 		writePersonFacts(run.personFactsFile(), result);
 		return result;
+	}
+
+	private static String populationGcode(Path popFile) {
+		String fileName = popFile.getFileName().toString();
+		return fileName.substring("population_".length(), fileName.length() - ".csv".length());
 	}
 
 	static void writePersonFacts(Path path, Result res) {

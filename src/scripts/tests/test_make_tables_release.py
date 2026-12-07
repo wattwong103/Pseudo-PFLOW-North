@@ -75,6 +75,7 @@ def _assemble_run_folder_from_example(
         sampling_fraction,
         "plain",
         prefecture=prefecture,
+        overrides=extra_props,
     )
 
     for table in ("households", "persons"):
@@ -133,16 +134,6 @@ def _assemble_run_folder_from_example(
     }
     (run_dir / "days" / str(run_number) / "plain" / "trip_counts.json").write_text(
         json.dumps(trip_counts, indent=2) + "\n", encoding="utf-8"
-    )
-
-    run_tables_pipeline.write_pipeline_properties(
-        run_dir,
-        population_seed,
-        run_number,
-        sampling_fraction,
-        overrides=extra_props,
-        repo=repo,
-        prefecture=prefecture,
     )
     return run_dir
 
@@ -291,7 +282,10 @@ def test_credentials_are_withheld(tmp_path):
         "api.credentialFile": "cred_val",
         "db.pwd": "p2",
         "db.jdbcUrl": "jdbc_val",
+        "db.url": "jdbc:postgresql://u:p@host/db",
         "api.url": "https://u:p@host/x",
+        "api.query": "https://h/x?access_token=x&a=1",
+        "colon.setting": "a:b@c",
         "harmless.setting": "kept_value",
     }
     run_dir = _assemble_run_folder_from_example(
@@ -303,7 +297,7 @@ def test_credentials_are_withheld(tmp_path):
     )
 
     raw_text = (rel / "run_facts.json").read_text(encoding="utf-8")
-    for leaked in ("cred_val", "jdbc_val", "u:p@"):
+    for leaked in ("cred_val", "jdbc_val", "u:p@", "access_token=x"):
         assert leaked not in raw_text
 
     facts = json.loads(raw_text)
@@ -324,8 +318,12 @@ def test_credentials_are_withheld(tmp_path):
         assert key_name in withheld
         assert key_name not in facts["settings"]["resolved"]
     assert withheld == sorted(withheld)
+    assert facts["settings"]["resolved"]["db.url"] == "jdbc:postgresql://host/db"
     assert facts["settings"]["resolved"]["api.url"] == "https://host/x"
+    assert facts["settings"]["resolved"]["api.query"] == "https://h/x?access_token=WITHHELD&a=1"
+    assert facts["settings"]["resolved"]["colon.setting"] == "a:b@c"
     assert facts["settings"]["resolved"]["harmless.setting"] == "kept_value"
+    assert "pipeline_properties_sha256" not in facts
     assert len(facts["settings"]["sha256"]) == 64
 
 
@@ -657,3 +655,143 @@ def test_symlinked_csv_in_run_folder_is_refused(tmp_path):
             run_dir, 1, "plain", dest, "v3.3-plain-20261207-sym-s50", repo=repo
         )
     assert list(dest.iterdir()) == []
+
+
+def test_edited_or_unbound_pipeline_properties_is_refused(tmp_path):
+    repo = _init_git_repo(tmp_path / "repo_props_sha")
+    run_dir = _assemble_run_folder_from_example(tmp_path, repo, "run_edit_props")
+    props_path = run_dir / run_tables_pipeline.PIPELINE_PROPS_FILE
+    props_path.write_text(
+        props_path.read_text(encoding="utf-8") + "tampered.key=1\n", encoding="utf-8"
+    )
+    dest = tmp_path / "out"
+    dest.mkdir(parents=True, exist_ok=True)
+    with pytest.raises(ValueError, match=r"pipeline\.properties"):
+        make_tables_release.build(
+            run_dir, 1, "plain", dest, "v3.3-plain-20261207-edit-s50", repo=repo
+        )
+    assert list(dest.iterdir()) == []
+
+    # Missing pipeline_properties_sha256 key in start file is also refused.
+    run_missing_key = _assemble_run_folder_from_example(tmp_path, repo, "run_missing_props_sha")
+    start_path = run_missing_key / run_tables_pipeline.START_FILE
+    start_data = json.loads(start_path.read_text(encoding="utf-8"))
+    del start_data["pipeline_properties_sha256"]
+    start_path.write_text(json.dumps(start_data, indent=2) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"pipeline\.properties"):
+        make_tables_release.build(
+            run_missing_key, 1, "plain", dest, "v3.3-plain-20261207-nokey-s50", repo=repo
+        )
+    assert list(dest.iterdir()) == []
+
+
+def test_missing_municipality_or_bad_type_in_count_files_is_refused(tmp_path):
+    repo = _init_git_repo(tmp_path / "repo_counts")
+    dest = tmp_path / "out"
+    dest.mkdir(parents=True, exist_ok=True)
+
+    # 1) Missing municipality in activity_counts.json.
+    run_miss_act = _assemble_run_folder_from_example(
+        tmp_path, repo, "run_miss_act", activity_counts={}
+    )
+    with pytest.raises(ValueError, match=rf"(?=.*activity_counts\.json)(?=.*{CITY})"):
+        make_tables_release.build(
+            run_miss_act, 1, "plain", dest, "v3.3-plain-20261207-mact-s50", repo=repo
+        )
+    assert list(dest.iterdir()) == []
+
+    # 2) Missing municipality in trip_counts.json -> cities.
+    run_miss_tcities = _assemble_run_folder_from_example(tmp_path, repo, "run_miss_tcities")
+    tc_path = run_miss_tcities / "days" / "1" / "plain" / "trip_counts.json"
+    tc = json.loads(tc_path.read_text(encoding="utf-8"))
+    del tc["cities"][CITY]
+    tc_path.write_text(json.dumps(tc, indent=2) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=rf"(?=.*trip_counts\.json)(?=.*{CITY})"):
+        make_tables_release.build(
+            run_miss_tcities, 1, "plain", dest, "v3.3-plain-20261207-mtcit-s50", repo=repo
+        )
+    assert list(dest.iterdir()) == []
+
+    # 3) Missing municipality in trip_counts.json -> counts.
+    run_miss_tcounts = _assemble_run_folder_from_example(tmp_path, repo, "run_miss_tcounts")
+    tc_path2 = run_miss_tcounts / "days" / "1" / "plain" / "trip_counts.json"
+    tc2 = json.loads(tc_path2.read_text(encoding="utf-8"))
+    del tc2["counts"][CITY]
+    tc_path2.write_text(json.dumps(tc2, indent=2) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=rf"(?=.*trip_counts\.json)(?=.*{CITY})"):
+        make_tables_release.build(
+            run_miss_tcounts, 1, "plain", dest, "v3.3-plain-20261207-mtcnt-s50", repo=repo
+        )
+    assert list(dest.iterdir()) == []
+
+    # 4) Wrong-type trip_counts.json and wrong-type sections.
+    for tag, bad_payload in (
+        ("root", []),
+        ("cities", {"cities": [], "counts": {CITY: {}}}),
+        ("counts", {"cities": {CITY: {}}, "counts": []}),
+    ):
+        run_bad_type = _assemble_run_folder_from_example(tmp_path, repo, f"run_bad_{tag}")
+        bad_tc_path = run_bad_type / "days" / "1" / "plain" / "trip_counts.json"
+        bad_tc_path.write_text(json.dumps(bad_payload) + "\n", encoding="utf-8")
+        with pytest.raises(ValueError, match=r"trip_counts\.json"):
+            make_tables_release.build(
+                run_bad_type, 1, "plain", dest, f"v3.3-plain-20261207-b{tag}-s50", repo=repo
+            )
+        assert list(dest.iterdir()) == []
+
+
+def test_input_hashes_bound_to_start_refuse_post_start_changes(tmp_path, monkeypatch):
+    repo = _init_git_repo(tmp_path / "repo_inp_bind")
+    fake_pflow_home = tmp_path / "pflow_home"
+    census_dir = fake_pflow_home / "data" / "census"
+    census_dir.mkdir(parents=True)
+    labor_csv = census_dir / "pre_labor_rate.csv"
+    labor_csv.write_text("col1,col2\n1,2\n", encoding="utf-8")
+
+    res_dir = repo / "src" / "main" / "resources"
+    (res_dir / "config.properties").write_text(
+        "max.time=108000\n"
+        "driving.age=18\n"
+        "motorbike.age=16\n"
+        "cycling.age=6\n"
+        "max.walk.distance=3000.0\n"
+        "train.service.start=18000\n"
+        "road.time=false\n"
+        "legacy.stat.root=${PFLOW_HOME}/data/census/\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "add census path"], cwd=repo, check=True, capture_output=True)
+
+    monkeypatch.setenv("PFLOW_HOME", fake_pflow_home.as_posix())
+    run_ok = _assemble_run_folder_from_example(tmp_path, repo, "run_inp_ok")
+    start_facts = json.loads((run_ok / run_tables_pipeline.START_FILE).read_text(encoding="utf-8"))
+    assert "census/pre_labor_rate.csv" in start_facts["input_sha256"]
+
+    dest = tmp_path / "out"
+    rel = make_tables_release.build(
+        run_ok, 1, "plain", dest, "v3.3-plain-20261207-inpok-s50", repo=repo
+    )
+    facts = json.loads((rel / "run_facts.json").read_text(encoding="utf-8"))
+    assert facts["inputs"] == start_facts["input_sha256"]
+
+    # Mutate input file after start -> build refuses naming the changed file.
+    run_changed = _assemble_run_folder_from_example(tmp_path, repo, "run_inp_changed")
+    labor_csv.write_text("col1,col2\n9,9\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"census/pre_labor_rate\.csv"):
+        make_tables_release.build(
+            run_changed, 1, "plain", dest, "v3.3-plain-20261207-inpchg-s50", repo=repo
+        )
+    assert not (dest / "v3.3-plain-20261207-inpchg-s50").exists()
+
+    # Missing input_sha256 key in start file is refused.
+    run_no_key = _assemble_run_folder_from_example(tmp_path, repo, "run_inp_nokey")
+    start_path = run_no_key / run_tables_pipeline.START_FILE
+    data = json.loads(start_path.read_text(encoding="utf-8"))
+    del data["input_sha256"]
+    start_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="input_sha256"):
+        make_tables_release.build(
+            run_no_key, 1, "plain", dest, "v3.3-plain-20261207-inpnok-s50", repo=repo
+        )
+    assert not (dest / "v3.3-plain-20261207-inpnok-s50").exists()

@@ -20,12 +20,13 @@ import json
 import math
 import os
 import platform
+import re
 import shlex
 import shutil
 import subprocess
 import sys
 from pathlib import Path
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import unquote_plus
 
 START_FILE = "run_facts.start.json"
 PIPELINE_PROPS_FILE = "pipeline.properties"
@@ -33,6 +34,19 @@ ALLOWED_TRIP_STEPS = ("plain", "routed")
 CENSUS_PERSON_TREE = ("data", "census", "person")
 RELEASES_TREE = ("10_people", "releases")
 PROTECTED_TREES = (CENSUS_PERSON_TREE, RELEASES_TREE)
+CREDENTIAL_SUBSTRINGS = (
+    "pass",
+    "user",
+    "token",
+    "secret",
+    "cookie",
+    "key",
+    "session",
+    "auth",
+    "credential",
+    "pwd",
+    "jdbc",
+)
 PATH_SETTING_KEYS = (
     "root",
     "outputDir",
@@ -174,17 +188,57 @@ def check_not_forbidden_tree(
             )
 
 
-def _check_path_settings(props: dict[str, str]) -> None:
+def get_pflow_home() -> str:
+    """Resolve ${PFLOW_HOME} the same way Java's util.PathResolver.getPflowHome() does."""
+    home = os.environ.get("PFLOW_HOME")
+    if home:
+        if home.endswith("/") or home.endswith("\\"):
+            return home[:-1]
+        return home
+    sys_name = platform.system().lower()
+    if (
+        sys_name == "darwin"
+        or "mac" in sys_name
+        or "linux" in sys_name
+        or "nix" in sys_name
+        or "nux" in sys_name
+    ):
+        return f"{os.path.expanduser('~')}/Dropbox/PFLOW"
+    return "H:/Dropbox/PFLOW"
+
+
+def expand_pflow_home(raw: str) -> str:
+    """Expand ${PFLOW_HOME} in a property value using Java PathResolver rules."""
+    value = raw.strip()
+    if "${PFLOW_HOME}" in value:
+        value = value.replace("${PFLOW_HOME}", get_pflow_home())
+    return value
+
+
+def _resolve_prop_path(raw: str, repo: Path | None = None) -> Path:
+    expanded = os.path.expanduser(expand_pflow_home(raw))
+    if not os.path.isabs(expanded) and repo is not None:
+        return Path(repo).resolve() / expanded
+    return Path(expanded)
+
+
+def _check_path_settings(props: dict[str, str], repo: Path | None = None) -> None:
     """Apply check_not_forbidden_tree to every path-valued setting in props."""
-    pflow_home = os.environ.get("PFLOW_HOME")
     for key in PATH_SETTING_KEYS:
         raw = props.get(key)
         if raw is None or not raw.strip():
             continue
-        val = raw.strip()
-        if "${PFLOW_HOME}" in val and pflow_home:
-            val = val.replace("${PFLOW_HOME}", pflow_home)
-        check_not_forbidden_tree(Path(val), label=key)
+        val = expand_pflow_home(raw)
+        if "${" in val:
+            raise ValueError(
+                f"Path setting {key} ({raw}) contains an unexpanded placeholder"
+            )
+        expanded = os.path.expanduser(val)
+        if not os.path.isabs(expanded) and repo is not None:
+            target = Path(repo).resolve() / expanded
+        else:
+            target = Path(val)
+        check_not_forbidden_tree(target, label=key)
 
 
 def _resolve_java_bin() -> str:
@@ -236,20 +290,92 @@ def _git_output(repo: Path, *args: str) -> str:
     return res.stdout.strip()
 
 
-def strip_url_userinfo(url: str) -> str:
-    """Remove any embedded user or token credentials from a URL."""
-    stripped = url.strip()
-    if "://" in stripped:
-        parts = urlsplit(stripped)
-        if "@" in parts.netloc:
-            netloc = parts.netloc.rsplit("@", 1)[1]
-            return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
-        return url
-    elif "@" in stripped:
-        userinfo, rest = stripped.split("@", 1)
-        if ":" in userinfo:
-            return rest
+def is_credential_key(name: str) -> bool:
+    lower = name.lower()
+    return any(sub in lower for sub in CREDENTIAL_SUBSTRINGS)
+
+
+def _redact_query_string(query: str) -> str:
+    if not query:
+        return query
+    parts: list[str] = []
+    for part in query.split("&"):
+        if "=" in part:
+            k, _ = part.split("=", 1)
+            decoded_k = unquote_plus(k)
+            if is_credential_key(k) or is_credential_key(decoded_k):
+                parts.append(f"{k}=WITHHELD")
+            else:
+                parts.append(part)
+        else:
+            parts.append(part)
+    return "&".join(parts)
+
+
+def strip_url_userinfo(url: str, *, allow_schemeless: bool = False) -> str:
+    """Remove embedded userinfo and credential query parameters from a URL."""
+    if "//" in url:
+        cleaned = re.sub(r"//[^/?#\s]*@", "//", url)
+        before_frag, hash_sep, frag = cleaned.partition("#")
+        base, q_sep, query = before_frag.partition("?")
+        if q_sep:
+            cleaned = f"{base}?{_redact_query_string(query)}{hash_sep}{frag}"
+        return cleaned
+    if allow_schemeless:
+        stripped = url.strip()
+        if "@" in stripped:
+            userinfo, rest = stripped.split("@", 1)
+            if ":" in userinfo:
+                return rest
     return url
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def collect_input_hashes(
+    repo_props: dict[str, str], repo: Path | None = None
+) -> dict[str, str]:
+    """Hash input tables and household files from repo/run layered config (with ${PFLOW_HOME} expanded)."""
+    hashes: dict[str, str] = {}
+    census_raw = repo_props.get("v33.census.root") or repo_props.get("legacy.stat.root")
+    if census_raw and census_raw.strip():
+        census_dir = _resolve_prop_path(census_raw, repo)
+        if census_dir.is_dir():
+            for rate_name in (
+                "pre_labor_rate.csv",
+                "pre_holiday_rate.csv",
+                "pre_enrollment_rate.csv",
+            ):
+                p = census_dir / rate_name
+                if p.is_file():
+                    hashes[f"census/{rate_name}"] = _sha256_file(p)
+            kaj = census_dir / "kajiwara"
+            if kaj.is_dir():
+                for p in sorted(kaj.iterdir()):
+                    if p.is_file() and p.name.endswith(".csv"):
+                        hashes[f"census/kajiwara/{p.name}"] = _sha256_file(p)
+
+    input_raw = repo_props.get("inputDir")
+    input_dir: Path | None = None
+    if input_raw and input_raw.strip():
+        input_dir = _resolve_prop_path(input_raw, repo)
+    else:
+        root_raw = repo_props.get("root")
+        if root_raw and root_raw.strip():
+            input_dir = _resolve_prop_path(root_raw, repo) / "processing"
+
+    if input_dir is not None and input_dir.is_dir():
+        for p in sorted(input_dir.rglob("*")):
+            if p.is_file():
+                rel = p.relative_to(input_dir).as_posix()
+                hashes[f"input/{rel}"] = _sha256_file(p)
+    return dict(sorted(hashes.items()))
 
 
 def fingerprint_classes(repo: Path) -> str:
@@ -288,7 +414,11 @@ def _detect_repository(repo: Path) -> str:
         check=False,
     )
     url = res.stdout.strip()
-    return strip_url_userinfo(url) if res.returncode == 0 and url else repo.resolve().name
+    return (
+        strip_url_userinfo(url, allow_schemeless=True)
+        if res.returncode == 0 and url
+        else repo.resolve().name
+    )
 
 
 def _validate_start_args(
@@ -369,8 +499,11 @@ def start(
     sampling_fraction: float,
     trip_step: str,
     prefecture: int | None = None,
+    *,
+    base_config: Path | None = None,
+    overrides: dict[str, str] | None = None,
 ) -> dict:
-    """Validate run_dir and repo, write run_facts.start.json, and return its dict."""
+    """Validate run_dir and repo, write pipeline.properties and run_facts.start.json, and return its dict."""
     _validate_start_args(population_seed, run_number, sampling_fraction, trip_step, prefecture)
 
     run_dir = Path(run_dir)
@@ -378,14 +511,31 @@ def start(
     check_not_forbidden_tree(run_dir, "run_dir")
 
     start_path = run_dir / START_FILE
+    props_path = run_dir / PIPELINE_PROPS_FILE
     if start_path.exists() or start_path.is_symlink():
         raise FileExistsError(f"{start_path} already exists; refusing second start in {run_dir}")
+    if props_path.exists() or props_path.is_symlink():
+        raise FileExistsError(f"{props_path} already exists; refusing second start in {run_dir}")
 
+    merged_props = _prepare_pipeline_properties(
+        run_dir,
+        population_seed,
+        run_number,
+        sampling_fraction,
+        base_config=base_config,
+        overrides=overrides,
+        repo=repo,
+        prefecture=prefecture,
+    )
     facts = _build_start_facts(
         repo, population_seed, run_number, sampling_fraction, trip_step, prefecture
     )
+    props_bytes = _serialize_properties(merged_props)
+    input_sha256 = collect_input_hashes(merged_props, repo=repo)
 
     run_dir.mkdir(parents=True, exist_ok=True)
+    facts["pipeline_properties_sha256"] = _write_private_exclusive(props_path, props_bytes)
+    facts["input_sha256"] = input_sha256
     with open(start_path, "x", encoding="utf-8", newline="") as f:
         f.write(json.dumps(facts, indent=2, sort_keys=True) + "\n")
     return facts
@@ -503,7 +653,25 @@ def load_layered_properties(
     return merged
 
 
-def write_pipeline_properties(
+def _serialize_properties(props: dict[str, str]) -> bytes:
+    lines = [f"{k}={_escape_prop_val(v)}" for k, v in props.items()]
+    return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+def _write_private_exclusive(path: Path, content: bytes) -> str:
+    """Atomically create path with mode 0o600 (refusing if it exists) and return its sha256."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        f = os.fdopen(fd, "wb")
+    except BaseException:
+        os.close(fd)
+        raise
+    with f:
+        f.write(content)
+    return hashlib.sha256(content).hexdigest()
+
+
+def _prepare_pipeline_properties(
     run_dir: Path,
     population_seed: int,
     run_number: int,
@@ -514,7 +682,7 @@ def write_pipeline_properties(
     repo: Path | None = None,
     prefecture: int | None = None,
     layered_props: dict[str, str] | None = None,
-) -> Path:
+) -> dict[str, str]:
     run_dir = Path(run_dir)
     check_not_forbidden_tree(run_dir, "run_dir")
 
@@ -523,7 +691,7 @@ def write_pipeline_properties(
         user_props.update(parse_properties_file(Path(base_config)))
     if overrides:
         user_props.update(overrides)
-    _check_path_settings(user_props)
+    _check_path_settings(user_props, repo=repo)
 
     if layered_props is not None:
         merged = dict(layered_props)
@@ -538,26 +706,58 @@ def write_pipeline_properties(
     merged["population.seed"] = str(population_seed)
     merged["run.number"] = str(run_number)
     merged["sampling.fraction"] = str(float(sampling_fraction))
+    return merged
 
+
+def write_pipeline_properties(
+    run_dir: Path,
+    population_seed: int,
+    run_number: int,
+    sampling_fraction: float,
+    base_config: Path | None = None,
+    overrides: dict[str, str] | None = None,
+    *,
+    repo: Path | None = None,
+    prefecture: int | None = None,
+    layered_props: dict[str, str] | None = None,
+) -> Path:
+    run_dir = Path(run_dir)
+    merged = _prepare_pipeline_properties(
+        run_dir,
+        population_seed,
+        run_number,
+        sampling_fraction,
+        base_config=base_config,
+        overrides=overrides,
+        repo=repo,
+        prefecture=prefecture,
+        layered_props=layered_props,
+    )
     out_path = run_dir / PIPELINE_PROPS_FILE
     run_dir.mkdir(parents=True, exist_ok=True)
-    lines = [f"{k}={_escape_prop_val(v)}" for k, v in merged.items()]
-    with open(out_path, "x", encoding="utf-8", newline="") as f:
-        f.write("\n".join(lines) + "\n")
+    _write_private_exclusive(out_path, _serialize_properties(merged))
     return out_path
 
 
 def resolve_classpath(repo: Path, explicit_classpath: str | None = None) -> str:
-    if explicit_classpath:
-        parts = [
-            p
-            for p in explicit_classpath.split(os.pathsep)
-            if p and Path(p).name != "bin"
-        ]
-        return os.pathsep.join(parts)
-
     repo = Path(repo).resolve()
     classes_dir = repo / "target" / "classes"
+    if explicit_classpath:
+        expected_classes = os.path.realpath(classes_dir)
+        parts: list[str] = []
+        for p in explicit_classpath.split(os.pathsep):
+            if not p or Path(p).name == "bin":
+                continue
+            if p.lower().endswith(".jar") and not os.path.isdir(p):
+                parts.append(p)
+                continue
+            if os.path.realpath(p) != expected_classes:
+                raise ValueError(
+                    f"Refusing classpath entry ({p}): must be a .jar file or resolve to {classes_dir}"
+                )
+            parts.append(p)
+        return os.pathsep.join(parts)
+
     if not classes_dir.is_dir():
         raise FileNotFoundError(
             f"Compiled classes directory not found at {classes_dir}; run 'mvn -o compile' first"
@@ -621,6 +821,10 @@ def _parse_set_pairs(pairs: list[str] | None) -> dict[str, str]:
     return out
 
 
+def _run_java_step(cmd: list[str], cwd: Path) -> subprocess.CompletedProcess:
+    return subprocess.run(cmd, cwd=cwd, check=False)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Start a PPFLOW V3.3 run folder and print (or --run execute) the 4 steps."
@@ -674,17 +878,15 @@ def main(argv: list[str] | None = None) -> int:
         if props_path.exists() or props_path.is_symlink():
             raise FileExistsError(f"{props_path} already exists; refusing second start in {run_dir}")
 
-        user_props: dict[str, str] = {}
-        if args.config is not None:
-            user_props.update(parse_properties_file(Path(args.config)))
-        user_props.update(overrides)
-        _check_path_settings(user_props)
-
-        layered_props = load_layered_properties(
-            repo,
-            prefecture=args.prefecture,
+        merged_props = _prepare_pipeline_properties(
+            run_dir,
+            args.population_seed,
+            args.run_number,
+            args.sampling_fraction,
             base_config=args.config,
             overrides=overrides,
+            repo=repo,
+            prefecture=args.prefecture,
         )
         classpath = resolve_classpath(repo, args.classpath)
         java_bin = _resolve_java_bin()
@@ -697,21 +899,17 @@ def main(argv: list[str] | None = None) -> int:
             args.prefecture,
             java_bin=java_bin,
         )
+        props_bytes = _serialize_properties(merged_props)
+        input_sha256 = collect_input_hashes(merged_props, repo=repo)
 
         # Validation succeeded: write pipeline.properties (full layered set) and start file last.
-        cfg_file = write_pipeline_properties(
-            run_dir,
-            args.population_seed,
-            args.run_number,
-            args.sampling_fraction,
-            base_config=args.config,
-            overrides=overrides,
-            layered_props=layered_props,
-        )
+        run_dir.mkdir(parents=True, exist_ok=True)
+        facts["pipeline_properties_sha256"] = _write_private_exclusive(props_path, props_bytes)
+        facts["input_sha256"] = input_sha256
         with open(start_path, "x", encoding="utf-8", newline="") as f:
             f.write(json.dumps(facts, indent=2, sort_keys=True) + "\n")
 
-        cmds = build_commands(java_bin, classpath, cfg_file, args.trip_step, args.prefecture)
+        cmds = build_commands(java_bin, classpath, props_path, args.trip_step, args.prefecture)
     except (ValueError, FileExistsError, FileNotFoundError, subprocess.CalledProcessError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -720,8 +918,22 @@ def main(argv: list[str] | None = None) -> int:
         print(shlex.join(cmd))
 
     if args.run:
+        expected_classes = facts["classes_sha256"]
         for cmd in cmds:
-            res = subprocess.run(cmd, cwd=args.repo, check=False)
+            step_name = cmd[4] if len(cmd) > 4 else shlex.join(cmd)
+            try:
+                current_classes = fingerprint_classes(repo)
+            except FileNotFoundError as exc:
+                print(f"error: before step {step_name}: {exc}", file=sys.stderr)
+                return 1
+            if current_classes != expected_classes:
+                print(
+                    f"error: target/classes changed before step {step_name}: "
+                    f"fingerprint ({current_classes}) differs from start ({expected_classes})",
+                    file=sys.stderr,
+                )
+                return 1
+            res = _run_java_step(cmd, repo)
             if res.returncode != 0:
                 return res.returncode
     return 0

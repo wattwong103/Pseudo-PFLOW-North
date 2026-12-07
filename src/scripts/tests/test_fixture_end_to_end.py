@@ -150,7 +150,9 @@ def test_fixture_end_to_end(tmp_path):
         pytest.skip(f"{classes_dir} is absent; run 'mvn -o test-compile' before end-to-end test")
 
     clean_repo = _prepare_clean_metadata_repo(tmp_path / "clean_repo")
-    classpath = run_tables_pipeline.resolve_classpath(REPO_ROOT)
+    repo_cp_entries = run_tables_pipeline.resolve_classpath(REPO_ROOT).split(os.pathsep)
+    jar_entries = [p for p in repo_cp_entries if p.lower().endswith(".jar")]
+    classpath = os.pathsep.join([str(clean_repo / "target" / "classes"), *jar_entries])
 
     fixture_root = REPO_ROOT / "src" / "test" / "resources" / "fixture_v33"
     census_dir = (fixture_root / "census").resolve().as_posix() + "/"

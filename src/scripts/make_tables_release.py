@@ -25,14 +25,16 @@ if _SCRIPTS_DIR not in sys.path:
 
 from check_tables_release import Finding, _finding_line, check_release  # noqa: E402
 from make_people_release import NAME_RE  # noqa: E402
-import merge_activity  # noqa: E402
 from run_tables_pipeline import (  # noqa: E402
     CENSUS_PERSON_TREE,
+    CREDENTIAL_SUBSTRINGS,
     PIPELINE_PROPS_FILE,
     RELEASES_TREE,
     START_FILE,
     check_not_forbidden_tree,
+    collect_input_hashes,
     fingerprint_classes,
+    is_credential_key,
     parse_properties_file,
     strip_url_userinfo,
 )
@@ -42,19 +44,6 @@ from tables_schema import LAYOUT  # noqa: E402
 MANIFEST = "MANIFEST.sha256"
 RUN_FACTS = "run_facts.json"
 BASELINE_SUFFIX = "-BASELINE-NOT-A-RELEASE"
-CREDENTIAL_SUBSTRINGS = (
-    "pass",
-    "user",
-    "token",
-    "secret",
-    "cookie",
-    "key",
-    "session",
-    "auth",
-    "credential",
-    "pwd",
-    "jdbc",
-)
 BUNDLED_DIR = Path(__file__).resolve().parent / LAYOUT
 RENAME_ATTEMPTS = 5
 RENAME_BACKOFF_S = 0.5
@@ -94,8 +83,7 @@ def _write_manifest(release_dir: Path) -> None:
 
 
 def _is_credential_key(name: str) -> bool:
-    lower = name.lower()
-    return any(sub in lower for sub in CREDENTIAL_SUBSTRINGS)
+    return is_credential_key(name)
 
 
 def _clear_read_only_and_retry(func, path, _exc) -> None:
@@ -211,12 +199,23 @@ def _copy_table_tree(
     return cities
 
 
-def _load_run_properties(run_dir: Path) -> dict[str, str]:
-    """Read the resolved properties recorded in the run folder at start time."""
+def _load_run_properties(run_dir: Path, start_facts: dict) -> dict[str, str]:
+    """Read and verify the resolved properties recorded in the run folder at start time."""
     pipe_cfg = run_dir / PIPELINE_PROPS_FILE
     _check_path_chain_inside_run(pipe_cfg, run_dir)
     if not pipe_cfg.is_file():
         raise FileNotFoundError(f"Missing required {PIPELINE_PROPS_FILE} in {run_dir}: {pipe_cfg}")
+    recorded_sha = start_facts.get("pipeline_properties_sha256")
+    if not isinstance(recorded_sha, str) or not recorded_sha:
+        raise ValueError(
+            f"{START_FILE} is missing pipeline_properties_sha256 for {PIPELINE_PROPS_FILE}"
+        )
+    actual_sha = _sha256(pipe_cfg)
+    if actual_sha != recorded_sha:
+        raise ValueError(
+            f"Refusing release: {pipe_cfg} sha256 ({actual_sha}) "
+            f"differs from recorded pipeline_properties_sha256 ({recorded_sha})"
+        )
     return parse_properties_file(pipe_cfg)
 
 
@@ -295,49 +294,36 @@ def _build_settings(layered_props: dict[str, str]) -> tuple[dict, dict[str, int]
     return settings, limits, zero_transit_reasons
 
 
-def _expand_pflow_home(raw: str) -> str:
-    value = raw.strip()
-    if "${PFLOW_HOME}" in value:
-        value = value.replace("${PFLOW_HOME}", merge_activity.default_pflow_home())
-    return value
+_collect_input_hashes = collect_input_hashes
 
 
-def _collect_input_hashes(repo_props: dict[str, str]) -> dict[str, str]:
-    """Hash input tables and household files from repo/run layered config (with ${PFLOW_HOME} expanded)."""
-    hashes: dict[str, str] = {}
-    census_raw = repo_props.get("v33.census.root") or repo_props.get("legacy.stat.root")
-    if census_raw and census_raw.strip():
-        census_dir = Path(_expand_pflow_home(census_raw))
-        if census_dir.is_dir():
-            for rate_name in (
-                "pre_labor_rate.csv",
-                "pre_holiday_rate.csv",
-                "pre_enrollment_rate.csv",
-            ):
-                p = census_dir / rate_name
-                if p.is_file():
-                    hashes[f"census/{rate_name}"] = _sha256(p)
-            kaj = census_dir / "kajiwara"
-            if kaj.is_dir():
-                for p in sorted(kaj.iterdir()):
-                    if p.is_file() and p.name.endswith(".csv"):
-                        hashes[f"census/kajiwara/{p.name}"] = _sha256(p)
+def _verify_input_hashes(start_facts: dict, actual_inputs: dict[str, str]) -> dict[str, str]:
+    recorded_inputs = start_facts.get("input_sha256")
+    if not isinstance(recorded_inputs, dict) or not all(
+        isinstance(k, str) and isinstance(v, str) for k, v in recorded_inputs.items()
+    ):
+        raise ValueError(f"{START_FILE} is missing a valid input_sha256 mapping")
 
-    input_raw = repo_props.get("inputDir")
-    input_dir: Path | None = None
-    if input_raw and input_raw.strip():
-        input_dir = Path(_expand_pflow_home(input_raw))
-    else:
-        root_raw = repo_props.get("root")
-        if root_raw and root_raw.strip():
-            input_dir = Path(_expand_pflow_home(root_raw)) / "processing"
-
-    if input_dir is not None and input_dir.is_dir():
-        for p in sorted(input_dir.rglob("*")):
-            if p.is_file():
-                rel = p.relative_to(input_dir).as_posix()
-                hashes[f"input/{rel}"] = _sha256(p)
-    return dict(sorted(hashes.items()))
+    if actual_inputs != recorded_inputs:
+        for key in sorted(set(recorded_inputs) | set(actual_inputs)):
+            rec = recorded_inputs.get(key)
+            act = actual_inputs.get(key)
+            if rec != act:
+                if rec is None:
+                    raise ValueError(
+                        f"Refusing release: input file {key} was added after start "
+                        f"(not recorded in {START_FILE} input_sha256)"
+                    )
+                if act is None:
+                    raise ValueError(
+                        f"Refusing release: input file {key} is missing since start "
+                        f"(recorded in {START_FILE} input_sha256)"
+                    )
+                raise ValueError(
+                    f"Refusing release: input file {key} changed since start "
+                    f"({act} != {rec})"
+                )
+    return dict(sorted(recorded_inputs.items()))
 
 
 def _load_disclosures(repo: Path) -> list[dict]:
@@ -352,11 +338,36 @@ def _merge_city_counts(
     person_facts: dict,
     activity_counts: dict,
     trip_counts: dict,
+    *,
+    person_cities: set[str] | None = None,
 ) -> dict[str, dict]:
-    merged: dict[str, dict] = {}
-    trip_cities = trip_counts.get("cities", {}) if isinstance(trip_counts, dict) else {}
-    trip_failure_counts = trip_counts.get("counts", {}) if isinstance(trip_counts, dict) else {}
+    if not isinstance(activity_counts, dict):
+        raise ValueError("activity_counts.json must contain a JSON object")
+    if not isinstance(trip_counts, dict):
+        raise ValueError("trip_counts.json must contain a JSON object")
+    trip_cities = trip_counts.get("cities")
+    if not isinstance(trip_cities, dict):
+        raise ValueError("trip_counts.json section 'cities' must be a JSON object")
+    trip_failure_counts = trip_counts.get("counts")
+    if not isinstance(trip_failure_counts, dict):
+        raise ValueError("trip_counts.json section 'counts' must be a JSON object")
 
+    required = set(cities) if person_cities is None else set(person_cities)
+    for city in sorted(required):
+        if city not in activity_counts or not isinstance(activity_counts[city], dict):
+            raise ValueError(
+                f"Municipality {city} is missing or invalid in activity_counts.json"
+            )
+        if city not in trip_cities or not isinstance(trip_cities[city], dict):
+            raise ValueError(
+                f"Municipality {city} is missing or invalid in trip_counts.json (cities)"
+            )
+        if city not in trip_failure_counts or not isinstance(trip_failure_counts[city], dict):
+            raise ValueError(
+                f"Municipality {city} is missing or invalid in trip_counts.json (counts)"
+            )
+
+    merged: dict[str, dict] = {}
     anchors_map = person_facts.get("anchors", {})
     beyond_map = person_facts.get("schools_beyond_search_limit", {})
     no_home_map = person_facts.get("rows_without_home_point", {})
@@ -383,7 +394,9 @@ def _merge_city_counts(
         if int(no_home_map.get(city, 0)) > 0:
             notes["rows_without_home_point"] = int(no_home_map[city])
 
-        t_city = trip_cities.get(city, {}) if isinstance(trip_cities, dict) else {}
+        t_city = trip_cities.get(city, {})
+        if not isinstance(t_city, dict):
+            t_city = {}
         merged[city] = {
             "anchors_unresolved": dict(sorted(anchors_map.get(city, {}).items())),
             "count_unit": "kept_persons_unweighted",
@@ -518,6 +531,12 @@ def build(
     if not trip_counts_path.is_file():
         raise FileNotFoundError(f"Missing {trip_counts_path}")
     trip_counts = json.loads(trip_counts_path.read_text(encoding="utf-8"))
+    if not isinstance(trip_counts, dict):
+        raise ValueError(f"{trip_counts_path} must contain a JSON object")
+    if not isinstance(trip_counts.get("cities"), dict):
+        raise ValueError(f"{trip_counts_path} section 'cities' must be a JSON object")
+    if not isinstance(trip_counts.get("counts"), dict):
+        raise ValueError(f"{trip_counts_path} section 'counts' must be a JSON object")
 
     population_seed = int(start_facts["population_seed"])
     sampling_fraction = float(start_facts["sampling_fraction"])
@@ -526,10 +545,11 @@ def build(
     if abs(float(person_facts["sampling_fraction"]) - sampling_fraction) > 1e-12:
         raise ValueError("sampling_fraction mismatch between start file and person_facts.json")
 
-    run_props = _load_run_properties(run_dir)
+    run_props = _load_run_properties(run_dir, start_facts)
     run_props["run.number"] = str(int(run_number))
     settings, limits, zero_transit_reasons = _build_settings(run_props)
-    inputs = _collect_input_hashes(run_props)
+    actual_inputs = collect_input_hashes(run_props, repo=resolved_repo)
+    inputs = _verify_input_hashes(start_facts, actual_inputs)
     disclosures = _load_disclosures(resolved_repo)
 
     dest_root.mkdir(parents=True, exist_ok=True)
@@ -552,7 +572,9 @@ def build(
         shutil.copyfile(BUNDLED_DIR / "codes.json", partial_dir / "codes.json")
 
         cities = sorted(hh_cities | p_cities)
-        merged_counts = _merge_city_counts(cities, person_facts, activity_counts, trip_counts)
+        merged_counts = _merge_city_counts(
+            cities, person_facts, activity_counts, trip_counts, person_cities=p_cities
+        )
         rep = tables_report.report(partial_dir)
 
         check_nums = [str(i) for i in range(1, 9 if same_people_as is not None else 8)]
@@ -560,7 +582,10 @@ def build(
             "branch": start_facts["generating_code"]["branch"],
             "clean": start_facts["generating_code"]["clean"],
             "commit": start_facts["generating_code"]["commit"],
-            "repository": strip_url_userinfo(str(start_facts["generating_code"]["repository"])),
+            "repository": strip_url_userinfo(
+                str(start_facts["generating_code"]["repository"]),
+                allow_schemeless=True,
+            ),
         }
 
         facts: dict = {

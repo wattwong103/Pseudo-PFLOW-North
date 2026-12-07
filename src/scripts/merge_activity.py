@@ -41,6 +41,7 @@ import sys
 PART_SUFFIXES = ("_labor.csv", "_nolabor.csv", "_student.csv")
 # person_<5-digit-city>_<part>.csv  ->  capture the 5-digit city code
 CITY_RE = re.compile(r"^person_(\d{5})_(?:labor|nolabor|student)\.csv$")
+WINDOWS_DEFAULT_PFLOW_HOME = "H:/Dropbox/PFLOW"
 
 
 def default_pflow_home():
@@ -53,7 +54,7 @@ def default_pflow_home():
     if os.path.isdir(os.path.join(guess, "data", "census", "person")):
         return guess
     if os.name == "nt":
-        return "H:/Dropbox/PFLOW"
+        return WINDOWS_DEFAULT_PFLOW_HOME
     return os.path.expanduser("~/Dropbox/PFLOW")
 
 

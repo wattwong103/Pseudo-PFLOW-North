@@ -28,6 +28,8 @@ import sys
 from pathlib import Path
 from urllib.parse import unquote_plus
 
+from merge_activity import WINDOWS_DEFAULT_PFLOW_HOME
+
 START_FILE = "run_facts.start.json"
 PIPELINE_PROPS_FILE = "pipeline.properties"
 ALLOWED_TRIP_STEPS = ("plain", "routed")
@@ -204,7 +206,7 @@ def get_pflow_home() -> str:
         or "nux" in sys_name
     ):
         return f"{os.path.expanduser('~')}/Dropbox/PFLOW"
-    return "H:/Dropbox/PFLOW"
+    return WINDOWS_DEFAULT_PFLOW_HOME
 
 
 def expand_pflow_home(raw: str) -> str:

@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+import merge_activity
 import run_tables_pipeline
 
 
@@ -451,3 +452,12 @@ def test_path_settings_expand_default_pflow_home_refuse_unknown_var_and_resolve_
     ])
     assert rc3 == 1
     assert not (run3 / run_tables_pipeline.START_FILE).exists()
+
+
+def test_get_pflow_home_windows_default_and_trailing_slash(monkeypatch):
+    monkeypatch.delenv("PFLOW_HOME", raising=False)
+    monkeypatch.setattr(run_tables_pipeline.platform, "system", lambda: "Windows")
+    assert run_tables_pipeline.get_pflow_home() == merge_activity.WINDOWS_DEFAULT_PFLOW_HOME
+
+    monkeypatch.setenv("PFLOW_HOME", "/custom/pflow/")
+    assert run_tables_pipeline.get_pflow_home() == "/custom/pflow"

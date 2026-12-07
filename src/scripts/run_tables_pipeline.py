@@ -14,6 +14,8 @@ already holds run_facts.start.json. Pure stdlib.
 from __future__ import annotations
 
 import argparse
+from collections import deque
+import hashlib
 import json
 import math
 import os
@@ -28,38 +30,161 @@ from urllib.parse import urlsplit, urlunsplit
 START_FILE = "run_facts.start.json"
 PIPELINE_PROPS_FILE = "pipeline.properties"
 ALLOWED_TRIP_STEPS = ("plain", "routed")
+CENSUS_PERSON_TREE = ("data", "census", "person")
+RELEASES_TREE = ("10_people", "releases")
+PROTECTED_TREES = (CENSUS_PERSON_TREE, RELEASES_TREE)
+PATH_SETTING_KEYS = (
+    "root",
+    "outputDir",
+    "inputDir",
+    "legacy.stat.root",
+    "v33.census.root",
+    "v33.run.dir",
+)
 
 
 def resolve_real_ancestors(path: Path) -> Path:
-    """Resolve symlinks on the deepest existing ancestor while keeping non-existent leaf segments."""
-    norm = Path(os.path.abspath(os.path.expanduser(str(path))))
-    tail: list[str] = []
-    cur = norm
-    while not cur.exists() and cur.parent != cur:
-        tail.append(cur.name)
-        cur = cur.parent
-    real = cur.resolve() if cur.exists() else cur
-    for part in reversed(tail):
-        real = real / part
-    return Path(os.path.normpath(str(real)))
+    """Resolve the longest existing prefix with os.path.realpath, then append the rest.
+
+    Refuses '..' in the non-existent tail so parent traversal cannot hide a protected tree
+    behind a symlink or missing directory.
+    """
+    raw = os.path.expanduser(str(path))
+    if not os.path.isabs(raw):
+        raw = os.path.join(os.getcwd(), raw)
+    parts = Path(raw).parts
+    if not parts:
+        return Path(os.path.realpath(raw))
+
+    prefix_end = 0
+    for i in range(1, len(parts) + 1):
+        candidate = os.path.join(*parts[:i])
+        if os.path.lexists(candidate):
+            prefix_end = i
+        else:
+            break
+
+    tail = parts[prefix_end:]
+    if ".." in tail:
+        raise ValueError(
+            f"Path ({path}) must not contain '..' in a non-existent segment"
+        )
+
+    if prefix_end == 0:
+        return Path(os.path.join(*parts))
+
+    base = Path(os.path.realpath(os.path.join(*parts[:prefix_end])))
+    for segment in tail:
+        base = base / segment
+    return base
 
 
-def check_not_forbidden_tree(path: Path, label: str = "run_dir") -> None:
-    """Refuse paths at or inside data/census/person or 10_people/releases."""
-    norm = Path(os.path.abspath(os.path.expanduser(str(path))))
-    real = resolve_real_ancestors(norm)
-    for candidate in (norm, real):
+def _has_relative_ci(base: Path, segments: tuple[str, ...]) -> bool:
+    """Return True if segments exist case-insensitively beneath base."""
+    if not segments:
+        return True
+    target = segments[0]
+    try:
+        with os.scandir(base) as it:
+            entries = list(it)
+    except OSError:
+        return False
+    for entry in entries:
+        if entry.name.lower() == target:
+            if len(segments) == 1:
+                return True
+            try:
+                if entry.is_dir(follow_symlinks=True) and _has_relative_ci(
+                    Path(entry.path), segments[1:]
+                ):
+                    return True
+            except OSError:
+                pass
+    return False
+
+
+def _contains_protected_tree(real_dir: Path, trees: tuple[tuple[str, ...], ...]) -> tuple[str, ...] | None:
+    """Return the first protected tree found beneath real_dir (straddling or wholly contained)."""
+    lowered = [p.lower() for p in real_dir.parts]
+    for tree in trees:
+        for k in range(1, len(tree)):
+            if len(lowered) >= k and tuple(lowered[-k:]) == tree[:k]:
+                if _has_relative_ci(real_dir, tree[k:]):
+                    return tree
+
+    queue: deque[Path] = deque([real_dir])
+    while queue:
+        cur = queue.popleft()
+        try:
+            with os.scandir(cur) as it:
+                entries = list(it)
+        except OSError:
+            continue
+        for entry in entries:
+            name_low = entry.name.lower()
+            for tree in trees:
+                if name_low == tree[0]:
+                    if len(tree) == 1:
+                        return tree
+                    try:
+                        if entry.is_dir(follow_symlinks=True) and _has_relative_ci(
+                            Path(entry.path), tree[1:]
+                        ):
+                            return tree
+                    except OSError:
+                        pass
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    queue.append(Path(entry.path))
+            except OSError:
+                pass
+    return None
+
+
+def check_not_forbidden_tree(
+    path: Path,
+    label: str = "run_dir",
+    trees: tuple[tuple[str, ...], ...] = PROTECTED_TREES,
+) -> None:
+    """Refuse paths that are, lie inside, or contain any protected tree (case-insensitively)."""
+    real = resolve_real_ancestors(path)
+    candidates: list[Path] = [real]
+    raw = os.path.expanduser(str(path))
+    raw_path = Path(raw if os.path.isabs(raw) else os.path.join(os.getcwd(), raw))
+    if ".." not in raw_path.parts:
+        candidates.append(raw_path)
+
+    for candidate in candidates:
         lowered = [p.lower() for p in candidate.parts]
-        for i in range(len(lowered) - 2):
-            if lowered[i : i + 3] == ["data", "census", "person"]:
-                raise ValueError(
-                    f"{label} ({path}) must not be at or inside data/census/person"
-                )
-        for i in range(len(lowered) - 1):
-            if lowered[i : i + 2] == ["10_people", "releases"]:
-                raise ValueError(
-                    f"{label} ({path}) must not be at or inside 10_people/releases"
-                )
+        for tree in trees:
+            n = len(tree)
+            for i in range(len(lowered) - n + 1):
+                if tuple(lowered[i : i + n]) == tree:
+                    tree_str = "/".join(tree)
+                    raise ValueError(
+                        f"{label} ({path}) must not be at or inside {tree_str}"
+                    )
+
+    if real.is_dir():
+        contained = _contains_protected_tree(real, trees)
+        if contained is not None:
+            tree_str = "/".join(contained)
+            raise ValueError(
+                f"{label} ({path}) must not contain protected tree {tree_str}"
+            )
+
+
+def _check_path_settings(props: dict[str, str]) -> None:
+    """Apply check_not_forbidden_tree to every path-valued setting in props."""
+    pflow_home = os.environ.get("PFLOW_HOME")
+    for key in PATH_SETTING_KEYS:
+        raw = props.get(key)
+        if raw is None or not raw.strip():
+            continue
+        val = raw.strip()
+        if "${PFLOW_HOME}" in val and pflow_home:
+            val = val.replace("${PFLOW_HOME}", pflow_home)
+        check_not_forbidden_tree(Path(val), label=key)
 
 
 def _resolve_java_bin() -> str:
@@ -112,18 +237,46 @@ def _git_output(repo: Path, *args: str) -> str:
 
 
 def strip_url_userinfo(url: str) -> str:
-    """Remove any embedded user or token credentials from a git remote URL."""
-    if "://" in url:
-        parts = urlsplit(url)
-        if parts.hostname:
-            host = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
-            netloc = f"{host}:{parts.port}" if parts.port is not None else host
+    """Remove any embedded user or token credentials from a URL."""
+    stripped = url.strip()
+    if "://" in stripped:
+        parts = urlsplit(stripped)
+        if "@" in parts.netloc:
+            netloc = parts.netloc.rsplit("@", 1)[1]
             return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
-    elif "@" in url:
-        userinfo, rest = url.split("@", 1)
+        return url
+    elif "@" in stripped:
+        userinfo, rest = stripped.split("@", 1)
         if ":" in userinfo:
             return rest
     return url
+
+
+def fingerprint_classes(repo: Path) -> str:
+    """Compute a sha256 fingerprint over target/classes (sorted relative paths and file bytes)."""
+    classes_dir = Path(repo) / "target" / "classes"
+    if not classes_dir.is_dir():
+        raise FileNotFoundError(
+            f"Compiled classes directory not found at {classes_dir}; run 'mvn -o compile' first"
+        )
+    digest = hashlib.sha256()
+    files = sorted(
+        (p.relative_to(classes_dir).as_posix(), p)
+        for p in classes_dir.rglob("*")
+        if p.is_file()
+    )
+    for rel, path in files:
+        rel_bytes = rel.encode("utf-8")
+        digest.update(f"{len(rel_bytes)}:".encode("ascii"))
+        digest.update(rel_bytes)
+        digest.update(b"\0")
+        size = path.stat().st_size
+        digest.update(f"{size}:".encode("ascii"))
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                digest.update(chunk)
+        digest.update(b"\0")
+    return digest.hexdigest()
 
 
 def _detect_repository(repo: Path) -> str:
@@ -138,16 +291,13 @@ def _detect_repository(repo: Path) -> str:
     return strip_url_userinfo(url) if res.returncode == 0 and url else repo.resolve().name
 
 
-def start(
-    run_dir: Path,
-    repo: Path,
+def _validate_start_args(
     population_seed: int,
     run_number: int,
     sampling_fraction: float,
     trip_step: str,
     prefecture: int | None = None,
-) -> dict:
-    """Validate run_dir and repo, write run_facts.start.json, and return its dict."""
+) -> None:
     if isinstance(population_seed, bool) or not isinstance(population_seed, int):
         raise ValueError(f"population_seed must be an int, got {population_seed!r}")
     if isinstance(run_number, bool) or not isinstance(run_number, int) or run_number < 0:
@@ -166,14 +316,17 @@ def start(
     ):
         raise ValueError(f"prefecture must be a positive int or None, got {prefecture!r}")
 
-    run_dir = Path(run_dir)
-    repo = Path(repo)
-    check_not_forbidden_tree(run_dir, "run_dir")
 
-    start_path = run_dir / START_FILE
-    if start_path.exists():
-        raise FileExistsError(f"{start_path} already exists; refusing second start in {run_dir}")
-
+def _build_start_facts(
+    repo: Path,
+    population_seed: int,
+    run_number: int,
+    sampling_fraction: float,
+    trip_step: str,
+    prefecture: int | None = None,
+    java_bin: str | None = None,
+) -> dict:
+    classes_sha256 = fingerprint_classes(repo)
     commit = _git_output(repo, "rev-parse", "HEAD")
     branch = _git_output(repo, "rev-parse", "--abbrev-ref", "HEAD")
     status = subprocess.run(
@@ -185,16 +338,17 @@ def start(
     ).stdout
     clean = status.strip() == ""
     repository = _detect_repository(repo)
-    java_bin = _resolve_java_bin()
+    jbin = java_bin if java_bin is not None else _resolve_java_bin()
 
     facts: dict = {
+        "classes_sha256": classes_sha256,
         "generating_code": {
             "branch": branch,
             "clean": clean,
             "commit": commit,
             "repository": repository,
         },
-        "java_version": _detect_java_version(java_bin),
+        "java_version": _detect_java_version(jbin),
         "machine": f"{platform.system()} {platform.release()} ({platform.machine()})",
         "population_seed": population_seed,
         "repo_dir": str(repo.resolve()),
@@ -204,6 +358,32 @@ def start(
     }
     if prefecture is not None:
         facts["prefecture"] = int(prefecture)
+    return facts
+
+
+def start(
+    run_dir: Path,
+    repo: Path,
+    population_seed: int,
+    run_number: int,
+    sampling_fraction: float,
+    trip_step: str,
+    prefecture: int | None = None,
+) -> dict:
+    """Validate run_dir and repo, write run_facts.start.json, and return its dict."""
+    _validate_start_args(population_seed, run_number, sampling_fraction, trip_step, prefecture)
+
+    run_dir = Path(run_dir)
+    repo = Path(repo)
+    check_not_forbidden_tree(run_dir, "run_dir")
+
+    start_path = run_dir / START_FILE
+    if start_path.exists() or start_path.is_symlink():
+        raise FileExistsError(f"{start_path} already exists; refusing second start in {run_dir}")
+
+    facts = _build_start_facts(
+        repo, population_seed, run_number, sampling_fraction, trip_step, prefecture
+    )
 
     run_dir.mkdir(parents=True, exist_ok=True)
     with open(start_path, "x", encoding="utf-8", newline="") as f:
@@ -288,6 +468,41 @@ def _escape_prop_val(val: str) -> str:
     )
 
 
+def load_layered_properties(
+    repo: Path,
+    prefecture: int | None = None,
+    base_config: Path | None = None,
+    overrides: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """Load the full layered properties (base -> pref -> local -> --config -> --set).
+
+    Requires repo/src/main/resources/config.properties to exist.
+    """
+    repo = Path(repo)
+    merged: dict[str, str] = {}
+
+    repo_base = repo / "src" / "main" / "resources" / "config.properties"
+    if not repo_base.is_file():
+        raise FileNotFoundError(f"Missing required base config: {repo_base}")
+    merged.update(parse_properties_file(repo_base))
+
+    if prefecture is not None and int(prefecture) > 0:
+        repo_pref = repo / "src" / "main" / "resources" / f"config.pref.{int(prefecture)}.properties"
+        if repo_pref.is_file():
+            merged.update(parse_properties_file(repo_pref))
+
+    local_cfg = repo / "src" / "main" / "resources" / "config.local.properties"
+    if local_cfg.is_file():
+        merged.update(parse_properties_file(local_cfg))
+
+    if base_config is not None:
+        merged.update(parse_properties_file(Path(base_config)))
+
+    if overrides:
+        merged.update(overrides)
+    return merged
+
+
 def write_pipeline_properties(
     run_dir: Path,
     population_seed: int,
@@ -295,20 +510,39 @@ def write_pipeline_properties(
     sampling_fraction: float,
     base_config: Path | None = None,
     overrides: dict[str, str] | None = None,
+    *,
+    repo: Path | None = None,
+    prefecture: int | None = None,
+    layered_props: dict[str, str] | None = None,
 ) -> Path:
-    merged: dict[str, str] = {}
+    run_dir = Path(run_dir)
+    check_not_forbidden_tree(run_dir, "run_dir")
+
+    user_props: dict[str, str] = {}
     if base_config is not None:
-        merged.update(parse_properties_file(Path(base_config)))
+        user_props.update(parse_properties_file(Path(base_config)))
     if overrides:
-        merged.update(overrides)
-    merged["v33.run.dir"] = Path(run_dir).resolve().as_posix()
+        user_props.update(overrides)
+    _check_path_settings(user_props)
+
+    if layered_props is not None:
+        merged = dict(layered_props)
+    elif repo is not None:
+        merged = load_layered_properties(
+            repo, prefecture=prefecture, base_config=base_config, overrides=overrides
+        )
+    else:
+        merged = dict(user_props)
+
+    merged["v33.run.dir"] = run_dir.resolve().as_posix()
     merged["population.seed"] = str(population_seed)
     merged["run.number"] = str(run_number)
     merged["sampling.fraction"] = str(float(sampling_fraction))
 
-    out_path = Path(run_dir) / PIPELINE_PROPS_FILE
+    out_path = run_dir / PIPELINE_PROPS_FILE
+    run_dir.mkdir(parents=True, exist_ok=True)
     lines = [f"{k}={_escape_prop_val(v)}" for k, v in merged.items()]
-    with open(out_path, "w", encoding="utf-8", newline="") as f:
+    with open(out_path, "x", encoding="utf-8", newline="") as f:
         f.write("\n".join(lines) + "\n")
     return out_path
 
@@ -422,28 +656,61 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         overrides = _parse_set_pairs(args.overrides)
-        start(
-            args.run_dir,
-            args.repo,
+        _validate_start_args(
             args.population_seed,
             args.run_number,
             args.sampling_fraction,
             args.trip_step,
-            prefecture=args.prefecture,
+            args.prefecture,
         )
+        run_dir = Path(args.run_dir)
+        repo = Path(args.repo)
+        check_not_forbidden_tree(run_dir, "run_dir")
+
+        start_path = run_dir / START_FILE
+        props_path = run_dir / PIPELINE_PROPS_FILE
+        if start_path.exists() or start_path.is_symlink():
+            raise FileExistsError(f"{start_path} already exists; refusing second start in {run_dir}")
+        if props_path.exists() or props_path.is_symlink():
+            raise FileExistsError(f"{props_path} already exists; refusing second start in {run_dir}")
+
+        user_props: dict[str, str] = {}
+        if args.config is not None:
+            user_props.update(parse_properties_file(Path(args.config)))
+        user_props.update(overrides)
+        _check_path_settings(user_props)
+
+        layered_props = load_layered_properties(
+            repo,
+            prefecture=args.prefecture,
+            base_config=args.config,
+            overrides=overrides,
+        )
+        classpath = resolve_classpath(repo, args.classpath)
+        java_bin = _resolve_java_bin()
+        facts = _build_start_facts(
+            repo,
+            args.population_seed,
+            args.run_number,
+            args.sampling_fraction,
+            args.trip_step,
+            args.prefecture,
+            java_bin=java_bin,
+        )
+
+        # Validation succeeded: write pipeline.properties (full layered set) and start file last.
         cfg_file = write_pipeline_properties(
-            args.run_dir,
+            run_dir,
             args.population_seed,
             args.run_number,
             args.sampling_fraction,
             base_config=args.config,
             overrides=overrides,
+            layered_props=layered_props,
         )
-        java_bin = _resolve_java_bin()
-        if args.classpath is not None or args.run or (Path(args.repo) / "target" / "classes").is_dir():
-            classpath = resolve_classpath(args.repo, args.classpath)
-        else:
-            classpath = str((Path(args.repo).resolve() / "target" / "classes"))
+        with open(start_path, "x", encoding="utf-8", newline="") as f:
+            f.write(json.dumps(facts, indent=2, sort_keys=True) + "\n")
+
         cmds = build_commands(java_bin, classpath, cfg_file, args.trip_step, args.prefecture)
     except (ValueError, FileExistsError, FileNotFoundError, subprocess.CalledProcessError) as exc:
         print(f"error: {exc}", file=sys.stderr)

@@ -19,9 +19,33 @@ def _init_git_repo(path: Path) -> Path:
     subprocess.run(["git", "init", "-b", "main"], cwd=path, check=True, capture_output=True)
     subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=path, check=True)
     subprocess.run(["git", "config", "user.name", "Test User"], cwd=path, check=True)
+    (path / ".gitignore").write_text(
+        "target/\nsrc/main/resources/config.local.properties\n", encoding="utf-8"
+    )
     (path / "README.md").write_text("fixture repo\n", encoding="utf-8")
-    subprocess.run(["git", "add", "README.md"], cwd=path, check=True)
+    res_dir = path / "src" / "main" / "resources"
+    res_dir.mkdir(parents=True, exist_ok=True)
+    (res_dir / "config.properties").write_text(
+        "\n".join([
+            "max.time=108000",
+            "driving.age=18",
+            "motorbike.age=16",
+            "cycling.age=6",
+            "max.walk.distance=3000.0",
+            "train.service.start=18000",
+            "road.time=false",
+        ]) + "\n",
+        encoding="utf-8",
+    )
+    (res_dir / "v33_disclosures.json").write_text(
+        json.dumps([{"id": "X1", "what": "fixture disclosure", "pr": "S2a"}], indent=2) + "\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "add", "."], cwd=path, check=True)
     subprocess.run(["git", "commit", "-m", "initial"], cwd=path, check=True, capture_output=True)
+    cls_dir = path / "target" / "classes"
+    cls_dir.mkdir(parents=True, exist_ok=True)
+    (cls_dir / "Dummy.class").write_bytes(b"dummy-bytecode")
     return path
 
 
@@ -33,6 +57,10 @@ def _assemble_run_folder_from_example(
     run_number: int = 1,
     sampling_fraction: float = 0.5,
     extra_props: dict[str, str] | None = None,
+    *,
+    activity_counts: dict | None = None,
+    write_activity_counts: bool = True,
+    prefecture: int | None = None,
 ) -> Path:
     ex_root = tmp_path / f"_ex_{run_name}"
     ex_root.mkdir(parents=True, exist_ok=True)
@@ -40,7 +68,13 @@ def _assemble_run_folder_from_example(
 
     run_dir = tmp_path / run_name
     run_tables_pipeline.start(
-        run_dir, repo, population_seed, run_number, sampling_fraction, "plain"
+        run_dir,
+        repo,
+        population_seed,
+        run_number,
+        sampling_fraction,
+        "plain",
+        prefecture=prefecture,
     )
 
     for table in ("households", "persons"):
@@ -63,6 +97,16 @@ def _assemble_run_folder_from_example(
     (facts_dir / "person_facts.json").write_text(
         json.dumps(person_facts, indent=2) + "\n", encoding="utf-8"
     )
+
+    if write_activity_counts:
+        act_data = (
+            activity_counts
+            if activity_counts is not None
+            else {CITY: {"failures": {}, "failures_by_car_access": {}, "notes": {}}}
+        )
+        (run_dir / "days" / str(run_number) / "activity_counts.json").write_text(
+            json.dumps(act_data, indent=2) + "\n", encoding="utf-8"
+        )
 
     trip_counts = {
         "cities": {
@@ -91,23 +135,15 @@ def _assemble_run_folder_from_example(
         json.dumps(trip_counts, indent=2) + "\n", encoding="utf-8"
     )
 
-    props = {
-        "v33.run.dir": str(run_dir),
-        "population.seed": str(population_seed),
-        "run.number": str(run_number),
-        "sampling.fraction": str(sampling_fraction),
-        "max.time": "108000",
-        "driving.age": "18",
-        "motorbike.age": "16",
-        "cycling.age": "6",
-        "max.walk.distance": "3000.0",
-        "train.service.start": "18000",
-        "road.time": "false",
-    }
-    if extra_props:
-        props.update(extra_props)
-    prop_lines = [f"{k}={v}" for k, v in props.items()]
-    (run_dir / "pipeline.properties").write_text("\n".join(prop_lines) + "\n", encoding="utf-8")
+    run_tables_pipeline.write_pipeline_properties(
+        run_dir,
+        population_seed,
+        run_number,
+        sampling_fraction,
+        overrides=extra_props,
+        repo=repo,
+        prefecture=prefecture,
+    )
     return run_dir
 
 
@@ -118,7 +154,9 @@ def test_release_is_refused_from_a_dirty_tree(tmp_path):
 
     dest = tmp_path / "releases_out"
     with pytest.raises(ValueError, match="clean"):
-        make_tables_release.build(run_dir, 1, "plain", dest, "v3.3-plain-20261207-ex-s50")
+        make_tables_release.build(
+            run_dir, 1, "plain", dest, "v3.3-plain-20261207-ex-s50", repo=repo
+        )
     assert not (dest / "v3.3-plain-20261207-ex-s50").exists()
 
 
@@ -133,7 +171,9 @@ def test_release_is_refused_when_the_commit_moved(tmp_path):
 
     dest = tmp_path / "releases_out"
     with pytest.raises(ValueError, match="commit"):
-        make_tables_release.build(run_dir, 1, "plain", dest, "v3.3-plain-20261207-ex-s50")
+        make_tables_release.build(
+            run_dir, 1, "plain", dest, "v3.3-plain-20261207-ex-s50", repo=repo
+        )
     assert not (dest / "v3.3-plain-20261207-ex-s50").exists()
 
 
@@ -142,8 +182,11 @@ def test_a_good_run_folder_becomes_a_release_that_passes(tmp_path):
     run_dir = _assemble_run_folder_from_example(tmp_path, repo, "good_run")
     dest = tmp_path / "out"
 
-    rel = make_tables_release.build(run_dir, 1, "plain", dest, "v3.3-plain-20261207-ex-s50")
+    rel = make_tables_release.build(
+        run_dir, 1, "plain", dest, "v3.3-plain-20261207-ex-s50", repo=repo
+    )
     assert rel == dest / "v3.3-plain-20261207-ex-s50"
+    assert not (dest / "v3.3-plain-20261207-ex-s50.partial").exists()
     assert chk.check_release(rel, "engine") == []
 
     facts = json.loads((rel / "run_facts.json").read_text(encoding="utf-8"))
@@ -153,10 +196,13 @@ def test_a_good_run_folder_becomes_a_release_that_passes(tmp_path):
     assert facts["settings"]["max_time_s"] == 108000
     assert isinstance(facts["disclosures"], list) and len(facts["disclosures"]) > 0
     assert facts["report"]["share_at_home_all_day"] == pytest.approx(0.2)
+    assert facts["counts"][CITY]["count_unit"] == "kept_persons_unweighted"
 
     # Building into an existing target name is refused.
     with pytest.raises(FileExistsError):
-        make_tables_release.build(run_dir, 1, "plain", dest, "v3.3-plain-20261207-ex-s50")
+        make_tables_release.build(
+            run_dir, 1, "plain", dest, "v3.3-plain-20261207-ex-s50", repo=repo
+        )
 
 
 def test_a_failing_release_leaves_no_folder(tmp_path):
@@ -174,16 +220,19 @@ def test_a_failing_release_leaves_no_folder(tmp_path):
     dest = tmp_path / "out"
     dest.mkdir(parents=True, exist_ok=True)
     with pytest.raises(make_tables_release.ReleaseCheckError):
-        make_tables_release.build(run_dir, 1, "plain", dest, "v3.3-plain-20261207-bad-s50")
+        make_tables_release.build(
+            run_dir, 1, "plain", dest, "v3.3-plain-20261207-bad-s50", repo=repo
+        )
     assert list(dest.iterdir()) == []
 
-    # CLI exits 1 and leaves no folder.
+    # CLI exits 1 and leaves neither final nor .partial folder.
     rc = make_tables_release.main([
         "--run-dir", str(run_dir),
         "--run-number", "1",
         "--trip-step", "plain",
         "--dest-root", str(dest),
         "--name", "v3.3-plain-20261207-bad-s50",
+        "--repo", str(repo),
     ])
     assert rc == 1
     assert list(dest.iterdir()) == []
@@ -208,15 +257,16 @@ def test_report_only_marks_the_folder_counts_findings_and_refuses_releases_dir(t
     forbidden_dest = tmp_path / "10_people" / "releases"
     with pytest.raises(ValueError, match=r"10_people/releases"):
         make_tables_release.build(
-            run_dir, 1, "plain", forbidden_dest, "v3.3-plain-20261207-ex-s50", report_only=True
+            run_dir, 1, "plain", forbidden_dest, "v3.3-plain-20261207-ex-s50", report_only=True, repo=repo
         )
 
     dest = tmp_path / "scratch_out"
     out_dir = make_tables_release.build(
-        run_dir, 1, "plain", dest, "v3.3-plain-20261207-ex-s50", report_only=True
+        run_dir, 1, "plain", dest, "v3.3-plain-20261207-ex-s50", report_only=True, repo=repo
     )
     assert out_dir == dest / "v3.3-plain-20261207-ex-s50-BASELINE-NOT-A-RELEASE"
     assert out_dir.is_dir()
+    assert not (dest / "v3.3-plain-20261207-ex-s50-BASELINE-NOT-A-RELEASE.partial").exists()
 
     facts = json.loads((out_dir / "run_facts.json").read_text(encoding="utf-8"))
     assert "baseline_findings" in facts
@@ -230,29 +280,30 @@ def test_report_only_marks_the_folder_counts_findings_and_refuses_releases_dir(t
 def test_credentials_are_withheld(tmp_path):
     repo = _init_git_repo(tmp_path / "repo")
     secret_props = {
-        "api.password": "hunter2_secret_pw",
-        "route.user": "alice_account",
-        "API_TOKEN": "tok_xyz_999",
-        "clientSecret": "sec_abc_888",
-        "sessionCookie": "JSESSIONID=12345",
-        "signingKey": "priv_key_777",
+        "api.password": "p1",
+        "route.user": "u1",
+        "API_TOKEN": "t1",
+        "clientSecret": "s1",
+        "sessionCookie": "c1",
+        "signingKey": "k1",
+        "api.sessionId": "x",
+        "api.authHeader": "a1",
+        "api.credentialFile": "cred_val",
+        "db.pwd": "p2",
+        "db.jdbcUrl": "jdbc_val",
+        "api.url": "https://u:p@host/x",
         "harmless.setting": "kept_value",
     }
     run_dir = _assemble_run_folder_from_example(
         tmp_path, repo, "cred_run", extra_props=secret_props
     )
     dest = tmp_path / "out"
-    rel = make_tables_release.build(run_dir, 1, "plain", dest, "v3.3-plain-20261207-cred-s50")
+    rel = make_tables_release.build(
+        run_dir, 1, "plain", dest, "v3.3-plain-20261207-cred-s50", repo=repo
+    )
 
     raw_text = (rel / "run_facts.json").read_text(encoding="utf-8")
-    for leaked in (
-        "hunter2_secret_pw",
-        "alice_account",
-        "tok_xyz_999",
-        "sec_abc_888",
-        "JSESSIONID=12345",
-        "priv_key_777",
-    ):
+    for leaked in ("cred_val", "jdbc_val", "u:p@"):
         assert leaked not in raw_text
 
     facts = json.loads(raw_text)
@@ -264,10 +315,16 @@ def test_credentials_are_withheld(tmp_path):
         "clientSecret",
         "sessionCookie",
         "signingKey",
+        "api.sessionId",
+        "api.authHeader",
+        "api.credentialFile",
+        "db.pwd",
+        "db.jdbcUrl",
     ):
         assert key_name in withheld
         assert key_name not in facts["settings"]["resolved"]
     assert withheld == sorted(withheld)
+    assert facts["settings"]["resolved"]["api.url"] == "https://host/x"
     assert facts["settings"]["resolved"]["harmless.setting"] == "kept_value"
     assert len(facts["settings"]["sha256"]) == 64
 
@@ -278,9 +335,11 @@ def test_same_people_as_is_passed_to_the_checker(tmp_path):
     run2 = _assemble_run_folder_from_example(tmp_path, repo, "run_day2", run_number=2)
 
     dest = tmp_path / "out"
-    rel1 = make_tables_release.build(run1, 1, "plain", dest, "v3.3-plain-20261207-d1-s50")
+    rel1 = make_tables_release.build(
+        run1, 1, "plain", dest, "v3.3-plain-20261207-d1-s50", repo=repo
+    )
     rel2 = make_tables_release.build(
-        run2, 2, "plain", dest, "v3.3-plain-20261207-d2-s50", same_people_as=rel1
+        run2, 2, "plain", dest, "v3.3-plain-20261207-d2-s50", same_people_as=rel1, repo=repo
     )
     assert chk.check_release(rel2, "engine", same_people_as=rel1) == []
 
@@ -295,10 +354,11 @@ def test_same_people_as_is_passed_to_the_checker(tmp_path):
 
     with pytest.raises(make_tables_release.ReleaseCheckError) as exc_info:
         make_tables_release.build(
-            run3, 3, "plain", dest, "v3.3-plain-20261207-d3-s50", same_people_as=rel1
+            run3, 3, "plain", dest, "v3.3-plain-20261207-d3-s50", same_people_as=rel1, repo=repo
         )
     assert any(f.check == "8" for f in exc_info.value.findings)
     assert not (dest / "v3.3-plain-20261207-d3-s50").exists()
+    assert not (dest / "v3.3-plain-20261207-d3-s50.partial").exists()
 
 
 def test_config_local_and_pflow_home_and_root_fallback_populate_input_hashes(tmp_path, monkeypatch):
@@ -314,19 +374,20 @@ def test_config_local_and_pflow_home_and_root_fallback_populate_input_hashes(tmp
     (proc_dir / "city_boundary.csv").write_text("gcode\n13101\n", encoding="utf-8")
 
     res_dir = repo / "src" / "main" / "resources"
-    res_dir.mkdir(parents=True)
     (res_dir / "config.properties").write_text(
+        "max.time=108000\n"
+        "driving.age=18\n"
+        "motorbike.age=16\n"
+        "cycling.age=6\n"
+        "max.walk.distance=3000.0\n"
+        "train.service.start=18000\n"
+        "road.time=false\n"
         "legacy.stat.root=${PFLOW_HOME}/data/census/\n"
         "api.tls.trustStore=${PFLOW_HOME}/certs/relay.p12\n",
         encoding="utf-8",
     )
     subprocess.run(["git", "add", "."], cwd=repo, check=True)
     subprocess.run(["git", "commit", "-m", "add base config"], cwd=repo, check=True, capture_output=True)
-
-    # gitignore config.local.properties as in real repo so repo stays clean.
-    (repo / ".gitignore").write_text("src/main/resources/config.local.properties\n", encoding="utf-8")
-    subprocess.run(["git", "add", ".gitignore"], cwd=repo, check=True)
-    subprocess.run(["git", "commit", "-m", "ignore local config"], cwd=repo, check=True, capture_output=True)
 
     (res_dir / "config.local.properties").write_text(
         "root=${PFLOW_HOME}/data_root\n",
@@ -336,7 +397,9 @@ def test_config_local_and_pflow_home_and_root_fallback_populate_input_hashes(tmp
     monkeypatch.setenv("PFLOW_HOME", fake_pflow_home.as_posix())
     run_dir = _assemble_run_folder_from_example(tmp_path, repo, "run_local_inputs")
     dest = tmp_path / "out"
-    rel = make_tables_release.build(run_dir, 1, "plain", dest, "v3.3-plain-20261207-inp-s50")
+    rel = make_tables_release.build(
+        run_dir, 1, "plain", dest, "v3.3-plain-20261207-inp-s50", repo=repo
+    )
 
     facts = json.loads((rel / "run_facts.json").read_text(encoding="utf-8"))
     assert "census/pre_labor_rate.csv" in facts["inputs"]
@@ -348,46 +411,249 @@ def test_config_local_and_pflow_home_and_root_fallback_populate_input_hashes(tmp
 def test_prefecture_layer_and_multiday_run_number_sync_and_name_guards(tmp_path):
     repo = _init_git_repo(tmp_path / "repo_pref")
     res_dir = repo / "src" / "main" / "resources"
-    res_dir.mkdir(parents=True)
-    (res_dir / "config.properties").write_text("max.walk.distance=3000.0\n", encoding="utf-8")
     (res_dir / "config.pref.13.properties").write_text("max.walk.distance=2500.0\n", encoding="utf-8")
     subprocess.run(["git", "add", "."], cwd=repo, check=True)
     subprocess.run(["git", "commit", "-m", "add pref config"], cwd=repo, check=True, capture_output=True)
 
-    run_dir = _assemble_run_folder_from_example(tmp_path, repo, "run_pref_multiday", run_number=1)
-    # Record prefecture=13 in start file (as run_tables_pipeline --prefecture 13 writes).
-    start_path = run_dir / "run_facts.start.json"
-    sf = json.loads(start_path.read_text(encoding="utf-8"))
-    sf["prefecture"] = 13
-    start_path.write_text(json.dumps(sf, indent=2) + "\n", encoding="utf-8")
-
-    # Remove pipeline.properties override of max.walk.distance so config.pref.13.properties takes effect,
-    # while leaving run.number=1 in pipeline.properties and copying day 1 outputs to days/2/.
-    pipe_path = run_dir / "pipeline.properties"
-    filtered = [
-        ln for ln in pipe_path.read_text(encoding="utf-8").splitlines()
-        if not ln.startswith("max.walk.distance=")
-    ]
-    pipe_path.write_text("\n".join(filtered) + "\n", encoding="utf-8")
+    run_dir = _assemble_run_folder_from_example(
+        tmp_path, repo, "run_pref_multiday", run_number=1, prefecture=13
+    )
     shutil.copytree(run_dir / "days" / "1", run_dir / "days" / "2")
 
     dest = tmp_path / "out"
-    rel2 = make_tables_release.build(run_dir, 2, "plain", dest, "v3.3-plain-20261207-d2pref-s50")
+    rel2 = make_tables_release.build(
+        run_dir, 2, "plain", dest, "v3.3-plain-20261207-d2pref-s50", repo=repo
+    )
     facts = json.loads((rel2 / "run_facts.json").read_text(encoding="utf-8"))
     assert facts["run_number"] == 2
     assert facts["settings"]["resolved"]["run.number"] == "2"
     assert facts["settings"]["max_walk_m"] == pytest.approx(2500.0)
 
-    # Destination and name edge-case guards:
-    # 1) dest_root=.../data/census with name="person" must be refused!
+    # Destination guards:
     with pytest.raises(ValueError, match=r"data/census/person"):
-        make_tables_release.build(run_dir, 2, "plain", tmp_path / "data" / "census", "person")
-    # 2) report_only with dest_root=.../10_people and name="releases" must be refused!
+        make_tables_release.build(
+            run_dir,
+            2,
+            "plain",
+            tmp_path / "data" / "census" / "person",
+            "v3.3-plain-20261207-d2pref-s50",
+            repo=repo,
+        )
     with pytest.raises(ValueError, match=r"10_people/releases"):
         make_tables_release.build(
-            run_dir, 2, "plain", tmp_path / "10_people", "releases", report_only=True
+            run_dir,
+            2,
+            "plain",
+            tmp_path / "10_people" / "releases",
+            "v3.3-plain-20261207-d2pref-s50",
+            report_only=True,
+            repo=repo,
         )
-    # 3) Whitespace-padded or dot names must be refused!
-    for bad_name in (" bad", "bad ", ".", ".."):
-        with pytest.raises(ValueError):
-            make_tables_release.build(run_dir, 2, "plain", dest, bad_name)
+
+
+def test_partial_cleanup_on_copy_error_and_keyboard_interrupt_and_existing_partial(
+    tmp_path, monkeypatch, capsys
+):
+    repo = _init_git_repo(tmp_path / "repo_partial")
+    run_dir = _assemble_run_folder_from_example(tmp_path, repo, "partial_run")
+    dest = tmp_path / "out"
+    dest.mkdir(parents=True, exist_ok=True)
+    name = "v3.3-plain-20261207-part-s50"
+
+    # 1) RuntimeError injected during copy leaves neither target nor .partial.
+    real_copy = make_tables_release._copy_table_tree
+    calls = {"n": 0}
+
+    def fail_on_second_copy(src, dst, rdir=None):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise RuntimeError("injected copy failure")
+        return real_copy(src, dst, rdir)
+
+    monkeypatch.setattr(make_tables_release, "_copy_table_tree", fail_on_second_copy)
+    with pytest.raises(RuntimeError, match="injected copy failure"):
+        make_tables_release.build(run_dir, 1, "plain", dest, name, repo=repo)
+    assert list(dest.iterdir()) == []
+
+    # 2) KeyboardInterrupt (BaseException) during copy also removes .partial.
+    def interrupt_copy(src, dst, rdir=None):
+        raise KeyboardInterrupt("simulated Ctrl-C")
+
+    monkeypatch.setattr(make_tables_release, "_copy_table_tree", interrupt_copy)
+    with pytest.raises(KeyboardInterrupt):
+        make_tables_release.build(run_dir, 1, "plain", dest, name, repo=repo)
+    assert list(dest.iterdir()) == []
+    monkeypatch.setattr(make_tables_release, "_copy_table_tree", real_copy)
+
+    # 3) Existing .partial folder is refused and left intact.
+    stale_partial = dest / f"{name}.partial"
+    stale_partial.mkdir()
+    (stale_partial / "marker.txt").write_text("keep\n", encoding="utf-8")
+    with pytest.raises(FileExistsError, match=r"\.partial"):
+        make_tables_release.build(run_dir, 1, "plain", dest, name, repo=repo)
+    assert (stale_partial / "marker.txt").is_file()
+    assert not (dest / name).exists()
+
+    # 4) Failed removal in _remove_partial warns on stderr instead of silently ignoring.
+    def fail_rmtree(path, **kwargs):
+        raise OSError("locked handle")
+
+    monkeypatch.setattr(shutil, "rmtree", fail_rmtree)
+    make_tables_release._remove_partial(stale_partial)
+    assert "could not remove" in capsys.readouterr().err
+
+
+def test_release_name_rule(tmp_path):
+    repo = _init_git_repo(tmp_path / "repo_name")
+    run_dir = _assemble_run_folder_from_example(tmp_path, repo, "name_run")
+    dest = tmp_path / "out"
+
+    valid = "v3.3-plain-20261207-13121-s50"
+    rel = make_tables_release.build(run_dir, 1, "plain", dest, valid, repo=repo)
+    assert rel == dest / valid
+
+    baseline = make_tables_release.build(
+        run_dir, 1, "plain", tmp_path / "base_out", valid, report_only=True, repo=repo
+    )
+    assert baseline == tmp_path / "base_out" / f"{valid}-BASELINE-NOT-A-RELEASE"
+
+    for bad_name in (
+        "foo",
+        "V3.3-plain-20261207-13121-s50",
+        "v3.3-Plain-20261207-13121-s50",
+        "v3.3-plain-20261207-Tokyo-s50",
+        " bad",
+        "bad ",
+        ".",
+        "..",
+    ):
+        with pytest.raises(ValueError, match="Invalid release name"):
+            make_tables_release.build(run_dir, 1, "plain", dest, bad_name, repo=repo)
+
+
+def test_missing_activity_counts_refused_and_written_failures_reach_run_facts(tmp_path):
+    repo = _init_git_repo(tmp_path / "repo_act")
+    run_missing = _assemble_run_folder_from_example(
+        tmp_path, repo, "run_no_act", write_activity_counts=False
+    )
+    dest = tmp_path / "out"
+    with pytest.raises(FileNotFoundError, match=r"activity_counts\.json"):
+        make_tables_release.build(
+            run_missing, 1, "plain", dest, "v3.3-plain-20261207-noact-s50", repo=repo
+        )
+    assert not dest.exists() or list(dest.iterdir()) == []
+
+    act_counts = {
+        CITY: {
+            "failures": {"no_destination": 2},
+            "failures_by_car_access": {"no_destination": {"0": 1, "1": 1}},
+            "notes": {"dropped_activities": 2, "place_fallback": 1},
+        }
+    }
+    run_with_act = _assemble_run_folder_from_example(
+        tmp_path,
+        repo,
+        "run_with_act",
+        activity_counts=act_counts,
+        extra_props={"limit.no_destination": "5"},
+    )
+    rel = make_tables_release.build(
+        run_with_act, 1, "plain", dest, "v3.3-plain-20261207-act-s50", repo=repo
+    )
+    assert chk.check_release(rel, "engine") == []
+    facts = json.loads((rel / "run_facts.json").read_text(encoding="utf-8"))
+    city_counts = facts["counts"][CITY]
+    assert city_counts["count_unit"] == "kept_persons_unweighted"
+    assert city_counts["failures"] == {"no_destination": 2}
+    assert city_counts["failures_by_car_access"] == {"no_destination": {"0": 1, "1": 1}}
+    assert city_counts["notes"] == {"dropped_activities": 2, "place_fallback": 1}
+
+
+def test_repo_required_and_must_match_recorded_repo_dir(tmp_path, monkeypatch):
+    repo = _init_git_repo(tmp_path / "repo_a")
+    other_repo = _init_git_repo(tmp_path / "repo_b")
+    run_dir = _assemble_run_folder_from_example(tmp_path, repo, "run_repo_check")
+    dest = tmp_path / "out"
+
+    with pytest.raises(ValueError, match="--repo"):
+        make_tables_release.build(
+            run_dir, 1, "plain", dest, "v3.3-plain-20261207-norepo-s50"
+        )
+
+    with pytest.raises(SystemExit) as exc_info:
+        make_tables_release.main([
+            "--run-dir", str(run_dir),
+            "--run-number", "1",
+            "--trip-step", "plain",
+            "--dest-root", str(dest),
+            "--name", "v3.3-plain-20261207-norepo-s50",
+        ])
+    assert exc_info.value.code == 2
+
+    # When --repo differs from recorded repo_dir, refuse before running git.
+    def fail_if_git_runs(*args, **kwargs):
+        raise AssertionError("git must not run when --repo differs from recorded repo_dir")
+
+    monkeypatch.setattr(subprocess, "check_output", fail_if_git_runs)
+    with pytest.raises(ValueError, match="recorded repository"):
+        make_tables_release.build(
+            run_dir, 1, "plain", dest, "v3.3-plain-20261207-diffrepo-s50", repo=other_repo
+        )
+
+
+def test_settings_come_from_run_folder_not_working_tree(tmp_path):
+    repo = _init_git_repo(tmp_path / "repo_settings")
+    local_cfg = repo / "src" / "main" / "resources" / "config.local.properties"
+    local_cfg.write_text("max.walk.distance=2500.0\n", encoding="utf-8")
+
+    run_dir = _assemble_run_folder_from_example(tmp_path, repo, "run_frozen_cfg")
+
+    # Mutate working tree config.local.properties after start; build must ignore it.
+    local_cfg.write_text(
+        "max.walk.distance=9999.0\nmutated.after.start=yes\n", encoding="utf-8"
+    )
+    dest = tmp_path / "out"
+    rel = make_tables_release.build(
+        run_dir, 1, "plain", dest, "v3.3-plain-20261207-cfg-s50", repo=repo
+    )
+    facts = json.loads((rel / "run_facts.json").read_text(encoding="utf-8"))
+    assert facts["settings"]["max_walk_m"] == pytest.approx(2500.0)
+    assert "mutated.after.start" not in facts["settings"]["resolved"]
+
+    # Missing pipeline.properties in the run folder is an error.
+    (run_dir / run_tables_pipeline.PIPELINE_PROPS_FILE).unlink()
+    with pytest.raises(FileNotFoundError, match=r"pipeline\.properties"):
+        make_tables_release.build(
+            run_dir, 1, "plain", dest, "v3.3-plain-20261207-nocfg-s50", repo=repo
+        )
+
+
+def test_classes_fingerprint_mismatch_refuses_build(tmp_path):
+    repo = _init_git_repo(tmp_path / "repo_cls")
+    run_dir = _assemble_run_folder_from_example(tmp_path, repo, "run_cls_check")
+    dest = tmp_path / "out"
+
+    (repo / "target" / "classes" / "Dummy.class").write_bytes(b"recompiled-different-bytes")
+    with pytest.raises(ValueError, match="classes_sha256"):
+        make_tables_release.build(
+            run_dir, 1, "plain", dest, "v3.3-plain-20261207-cls-s50", repo=repo
+        )
+    assert not (dest / "v3.3-plain-20261207-cls-s50").exists()
+
+
+def test_symlinked_csv_in_run_folder_is_refused(tmp_path):
+    repo = _init_git_repo(tmp_path / "repo_sym")
+    run_dir = _assemble_run_folder_from_example(tmp_path, repo, "run_sym_csv")
+    persons_csv = run_dir / "tables" / "persons" / "13" / "persons_13101.csv"
+    outside_csv = tmp_path / "outside_persons.csv"
+    outside_csv.write_text(persons_csv.read_text(encoding="utf-8"), encoding="utf-8")
+    persons_csv.unlink()
+    persons_csv.symlink_to(outside_csv)
+
+    dest = tmp_path / "out"
+    dest.mkdir(parents=True, exist_ok=True)
+    with pytest.raises(ValueError, match="symlink"):
+        make_tables_release.build(
+            run_dir, 1, "plain", dest, "v3.3-plain-20261207-sym-s50", repo=repo
+        )
+    assert list(dest.iterdir()) == []

@@ -49,6 +49,9 @@ def _prepare_clean_metadata_repo(dest: Path) -> Path:
         return REPO_ROOT
 
     dest.mkdir(parents=True, exist_ok=True)
+    (dest / ".gitignore").write_text(
+        "target/\nsrc/main/resources/config.local.properties\n", encoding="utf-8"
+    )
     res_dst = dest / "src" / "main" / "resources"
     res_dst.mkdir(parents=True, exist_ok=True)
     for name in ("config.properties", "v33_disclosures.json"):
@@ -59,6 +62,7 @@ def _prepare_clean_metadata_repo(dest: Path) -> Path:
     subprocess.run(["git", "config", "user.name", "Test User"], cwd=dest, check=True)
     subprocess.run(["git", "add", "."], cwd=dest, check=True)
     subprocess.run(["git", "commit", "-m", "fixture snapshot"], cwd=dest, check=True, capture_output=True)
+    shutil.copytree(REPO_ROOT / "target" / "classes", dest / "target" / "classes")
     return dest
 
 

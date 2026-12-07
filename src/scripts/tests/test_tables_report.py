@@ -12,14 +12,16 @@ def test_report_on_the_example(tmp_path):
     rep = tables_report.report(release)
 
     # Five persons, weights 2.0 each -> total weight 10.0; 9 trips total (weighted 18.0).
-    # Modes: train 2/9, car 3/9, bicycle 3/9, walk 1/9, bus 0, community_bus 0.
+    # Modes: train 2/9, car 3/9, bicycle 3/9, walk 1/9, bus 0, mix 0, community_bus 0.
     shares = rep["main_mode_share"]
     assert shares["train"] == pytest.approx(2.0 / 9.0)
     assert shares["car"] == pytest.approx(3.0 / 9.0)
     assert shares["bicycle"] == pytest.approx(3.0 / 9.0)
     assert shares["walk"] == pytest.approx(1.0 / 9.0)
     assert shares["bus"] == pytest.approx(0.0)
+    assert shares["mix"] == pytest.approx(0.0)
     assert shares["community_bus"] == pytest.approx(0.0)
+    assert sum(shares.values()) == pytest.approx(1.0)
 
     # At home all day: 1 of 5 (person A).
     assert rep["share_at_home_all_day"] == pytest.approx(1.0 / 5.0)
@@ -64,18 +66,53 @@ def test_report_on_the_example(tmp_path):
     assert set(by_dist.keys()) == {"<1km", "1-3km", "3-10km", "10km+"}
 
 
+def test_main_mode_shares_cover_every_mode_including_mix(tmp_path):
+    assert (6, "mix") in tables_report.MAIN_MODE_ORDER
+    release = write_example(tmp_path)
+    trips_csv = release / "trips" / "13" / "trips_13101.csv"
+    lines = trips_csv.read_text(encoding="utf-8").splitlines()
+    # Change the first trip's mode (column 6) to 6 (mix).
+    cols = lines[1].split(",")
+    cols[6] = "6"
+    lines[1] = ",".join(cols)
+    trips_csv.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    rep = tables_report.report(release)
+    shares = rep["main_mode_share"]
+    assert shares["mix"] == pytest.approx(1.0 / 9.0)
+    assert sum(shares.values()) == pytest.approx(1.0)
+
+
 def test_report_respects_unequal_person_weights(tmp_path):
     release = write_example(tmp_path)
     persons_csv = release / "persons" / "13" / "persons_13101.csv"
     lines = persons_csv.read_text(encoding="utf-8").splitlines()
-    # Give person A (first row, at home all day) weight 10.000000 and others 1.000000 -> total weight 14.0.
+    # Distinct weights for A (0 trips), B (2 train: 2400s, 2400s), C (2 car: 1800s, 1800s),
+    # D (3 bicycle: 900s, 900s, 1500s), E (1 walk: 900s, 1 car: 600s).
+    # Total person weight = 10 + 5 + 3 + 4 + 1 = 23.0; going-out weight = 13.0.
+    # Weighted trips = 2*5 + 2*3 + 3*4 + 2*1 = 30.0.
+    # Weighted mode trips: train=10, car=7, bicycle=12, walk=1.
+    # Weighted travel time = 5*4800 + 3*3600 + 4*3300 + 1*1500 = 49500.0 -> mean = 1650.0 s.
+    weights = ("10.000000", "5.000000", "3.000000", "4.000000", "1.000000")
     updated = [lines[0]]
     for idx, row in enumerate(lines[1:]):
         cols = row.split(",")
-        cols[-1] = "10.000000" if idx == 0 else "1.000000"
+        cols[-1] = weights[idx]
         updated.append(",".join(cols))
     persons_csv.write_text("\n".join(updated) + "\n", encoding="utf-8")
 
     rep = tables_report.report(release)
-    assert rep["share_at_home_all_day"] == pytest.approx(10.0 / 14.0)
-    assert rep["trips_per_person_who_goes_out"] == pytest.approx(9.0 / 4.0)
+    assert rep["share_at_home_all_day"] == pytest.approx(10.0 / 23.0)
+    assert rep["trips_per_person_who_goes_out"] == pytest.approx(30.0 / 13.0)
+
+    shares = rep["main_mode_share"]
+    assert shares["train"] == pytest.approx(10.0 / 30.0)
+    assert shares["car"] == pytest.approx(7.0 / 30.0)
+    assert shares["bicycle"] == pytest.approx(12.0 / 30.0)
+    assert shares["walk"] == pytest.approx(1.0 / 30.0)
+    assert shares["bus"] == pytest.approx(0.0)
+    assert shares["mix"] == pytest.approx(0.0)
+    assert shares["community_bus"] == pytest.approx(0.0)
+    assert sum(shares.values()) == pytest.approx(1.0)
+
+    assert rep["mean_travel_time_s"]["overall"] == pytest.approx(49500.0 / 30.0)

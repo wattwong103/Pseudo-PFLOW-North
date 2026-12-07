@@ -10,14 +10,25 @@ import pytest
 import run_tables_pipeline
 
 
-def _init_git_repo(path: Path) -> Path:
+def _init_git_repo(path: Path, *, with_classes: bool = True, with_config: bool = True) -> Path:
     path.mkdir(parents=True, exist_ok=True)
     subprocess.run(["git", "init", "-b", "main"], cwd=path, check=True, capture_output=True)
     subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=path, check=True)
     subprocess.run(["git", "config", "user.name", "Test User"], cwd=path, check=True)
+    (path / ".gitignore").write_text(
+        "target/\nsrc/main/resources/config.local.properties\n", encoding="utf-8"
+    )
     (path / "README.md").write_text("fixture repo\n", encoding="utf-8")
-    subprocess.run(["git", "add", "README.md"], cwd=path, check=True)
+    if with_config:
+        res_dir = path / "src" / "main" / "resources"
+        res_dir.mkdir(parents=True, exist_ok=True)
+        (res_dir / "config.properties").write_text("max.walk.distance=3000.0\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=path, check=True)
     subprocess.run(["git", "commit", "-m", "initial"], cwd=path, check=True, capture_output=True)
+    if with_classes:
+        cls_dir = path / "target" / "classes"
+        cls_dir.mkdir(parents=True, exist_ok=True)
+        (cls_dir / "Dummy.class").write_bytes(b"dummy-class-bytes")
     return path
 
 
@@ -58,6 +69,7 @@ def test_start_records_clean_and_dirty_trees_and_refuses_a_second_start(tmp_path
     assert facts_clean["run_number"] == 2
     assert facts_clean["sampling_fraction"] == 0.25
     assert facts_clean["trip_step"] == "plain"
+    assert len(facts_clean["classes_sha256"]) == 64
     assert (clean_run / "run_facts.start.json").is_file()
 
     # Second start into the same folder is refused.
@@ -117,3 +129,124 @@ def test_start_strips_git_remote_userinfo_and_records_prefecture(tmp_path):
     assert "alice" not in raw
     assert facts["generating_code"]["repository"] == "https://github.com/example/Pseudo-PFLOW.git"
     assert facts["prefecture"] == 13
+
+
+def test_missing_target_classes_and_missing_config_leave_no_start_file(tmp_path):
+    repo_noclass = _init_git_repo(tmp_path / "repo_noclass", with_classes=False)
+    run_dir = tmp_path / "run_noclass"
+    rc = run_tables_pipeline.main([
+        "--run-dir", str(run_dir),
+        "--repo", str(repo_noclass),
+        "--population-seed", "1",
+        "--run-number", "1",
+        "--sampling-fraction", "0.5",
+        "--trip-step", "plain",
+    ])
+    assert rc == 1
+    assert not (run_dir / run_tables_pipeline.START_FILE).exists()
+    assert not (run_dir / run_tables_pipeline.PIPELINE_PROPS_FILE).exists()
+
+    repo_ok = _init_git_repo(tmp_path / "repo_ok")
+    run_bad_cfg = tmp_path / "run_bad_cfg"
+    rc_cfg = run_tables_pipeline.main([
+        "--run-dir", str(run_bad_cfg),
+        "--repo", str(repo_ok),
+        "--population-seed", "1",
+        "--run-number", "1",
+        "--sampling-fraction", "0.5",
+        "--trip-step", "plain",
+        "--config", str(tmp_path / "nonexistent.properties"),
+    ])
+    assert rc_cfg == 1
+    assert not (run_bad_cfg / run_tables_pipeline.START_FILE).exists()
+    assert not (run_bad_cfg / run_tables_pipeline.PIPELINE_PROPS_FILE).exists()
+
+    repo_no_base_cfg = _init_git_repo(tmp_path / "repo_nobase", with_config=False)
+    run_no_base = tmp_path / "run_nobase"
+    rc_nobase = run_tables_pipeline.main([
+        "--run-dir", str(run_no_base),
+        "--repo", str(repo_no_base_cfg),
+        "--population-seed", "1",
+        "--run-number", "1",
+        "--sampling-fraction", "0.5",
+        "--trip-step", "plain",
+    ])
+    assert rc_nobase == 1
+    assert not (run_no_base / run_tables_pipeline.START_FILE).exists()
+
+
+def test_write_pipeline_properties_refuses_overwrite(tmp_path):
+    run_dir = tmp_path / "run_excl"
+    run_tables_pipeline.write_pipeline_properties(run_dir, 1, 1, 0.5)
+    with pytest.raises(FileExistsError):
+        run_tables_pipeline.write_pipeline_properties(run_dir, 1, 1, 0.5)
+
+
+def test_guard_refuses_dotdot_through_symlink_and_nonexistent_dotdot(tmp_path):
+    repo = _init_git_repo(tmp_path / "repo_sym")
+    real_sub = tmp_path / "data" / "census" / "person" / "sub"
+    real_sub.mkdir(parents=True)
+    sym = tmp_path / "link_to_sub"
+    sym.symlink_to(real_sub)
+
+    with pytest.raises(ValueError, match=r"data/census/person"):
+        run_tables_pipeline.start(sym / ".." / "x", repo, 1, 1, 0.5, "plain")
+    assert not (real_sub.parent / "x").exists()
+
+    with pytest.raises(ValueError, match=r"\.\."):
+        run_tables_pipeline.check_not_forbidden_tree(sym / "no_such_dir" / ".." / "x", "run_dir")
+
+
+def test_guard_refuses_ancestor_run_folder(tmp_path):
+    repo = _init_git_repo(tmp_path / "repo_anc")
+    pflow = tmp_path / "PFLOW"
+    (pflow / "data" / "census" / "person").mkdir(parents=True)
+
+    for ancestor in (pflow, pflow / "data", pflow / "data" / "census"):
+        with pytest.raises(ValueError, match=r"data/census/person"):
+            run_tables_pipeline.start(ancestor, repo, 1, 1, 0.5, "plain")
+        assert not (ancestor / run_tables_pipeline.START_FILE).exists()
+
+    rel_root = tmp_path / "workspace"
+    (rel_root / "10_people" / "releases").mkdir(parents=True)
+    for ancestor in (rel_root, rel_root / "10_people"):
+        with pytest.raises(ValueError, match=r"10_people/releases"):
+            run_tables_pipeline.start(ancestor, repo, 1, 1, 0.5, "plain")
+        assert not (ancestor / run_tables_pipeline.START_FILE).exists()
+
+
+def test_guard_refuses_forbidden_path_settings_via_set_and_config(tmp_path):
+    repo = _init_git_repo(tmp_path / "repo_paths")
+    protected_out = tmp_path / "data" / "census" / "person" / "out"
+    run_dir = tmp_path / "safe_run_1"
+    rc = run_tables_pipeline.main([
+        "--run-dir", str(run_dir),
+        "--repo", str(repo),
+        "--population-seed", "1",
+        "--run-number", "1",
+        "--sampling-fraction", "0.5",
+        "--trip-step", "plain",
+        "--set", f"outputDir={protected_out}",
+    ])
+    assert rc == 1
+    assert not (run_dir / run_tables_pipeline.START_FILE).exists()
+    assert not (run_dir / run_tables_pipeline.PIPELINE_PROPS_FILE).exists()
+
+    # Check each of the guarded path-valued settings via --config as well.
+    bad_cfg = tmp_path / "bad_cfg.properties"
+    bad_rel = tmp_path / "10_people" / "releases" / "sub"
+    for key in ("root", "outputDir", "inputDir", "legacy.stat.root", "v33.census.root", "v33.run.dir"):
+        bad_cfg.write_text(f"{key}={bad_rel.as_posix()}\n", encoding="utf-8")
+        rdir = tmp_path / f"safe_run_{key.replace('.', '_')}"
+        rc_cfg = run_tables_pipeline.main([
+            "--run-dir", str(rdir),
+            "--repo", str(repo),
+            "--population-seed", "1",
+            "--run-number", "1",
+            "--sampling-fraction", "0.5",
+            "--trip-step", "plain",
+            "--config", str(bad_cfg),
+        ])
+        assert rc_cfg == 1
+        assert not (rdir / run_tables_pipeline.START_FILE).exists()
+        assert not (rdir / run_tables_pipeline.PIPELINE_PROPS_FILE).exists()

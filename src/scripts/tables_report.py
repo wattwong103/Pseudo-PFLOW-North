@@ -19,14 +19,15 @@ if _SCRIPTS_DIR not in sys.path:
 
 from tables_schema import load_codes, load_schema, parse_cell  # noqa: E402
 
-MAIN_MODE_ORDER = (
-    (1, "walk"),
-    (2, "bicycle"),
-    (3, "car"),
-    (4, "train"),
-    (5, "bus"),
-    (7, "community_bus"),
-)
+def _main_mode_order(codes: dict | None = None) -> tuple[tuple[int, str], ...]:
+    mode_table = (codes if codes is not None else load_codes())["mode"]
+    return tuple(
+        (int(code), name)
+        for code, name in sorted(mode_table.items(), key=lambda kv: int(kv[0]))
+    )
+
+
+MAIN_MODE_ORDER = _main_mode_order()
 CAR_MODE = 3
 WORKER_LABOR = 21
 AGE_BANDS = ("0-17", "18-39", "40-64", "65+")
@@ -88,6 +89,7 @@ def report(release: Path) -> dict:
     release = Path(release)
     schema = load_schema("engine")["tables"]
     codes = load_codes()
+    mode_order = _main_mode_order(codes)
     purpose_names: dict[int, str] = {int(k): v for k, v in codes["purpose"].items()}
 
     persons_files = _list_city_files(release, "persons")
@@ -205,7 +207,7 @@ def report(release: Path) -> dict:
 
     main_mode_share = {
         name: (mode_trip_weight[code] / total_trip_weight if total_trip_weight > 0.0 else 0.0)
-        for code, name in MAIN_MODE_ORDER
+        for code, name in mode_order
     }
     departures_by_hour = {
         k: (v / total_trip_weight if total_trip_weight > 0.0 else 0.0)

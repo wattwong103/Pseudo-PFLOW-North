@@ -12,8 +12,10 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -22,13 +24,16 @@ if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
 from check_tables_release import Finding, _finding_line, check_release  # noqa: E402
+from make_people_release import NAME_RE  # noqa: E402
 import merge_activity  # noqa: E402
 from run_tables_pipeline import (  # noqa: E402
+    CENSUS_PERSON_TREE,
     PIPELINE_PROPS_FILE,
+    RELEASES_TREE,
     START_FILE,
     check_not_forbidden_tree,
+    fingerprint_classes,
     parse_properties_file,
-    resolve_real_ancestors,
     strip_url_userinfo,
 )
 import tables_report  # noqa: E402
@@ -37,9 +42,22 @@ from tables_schema import LAYOUT  # noqa: E402
 MANIFEST = "MANIFEST.sha256"
 RUN_FACTS = "run_facts.json"
 BASELINE_SUFFIX = "-BASELINE-NOT-A-RELEASE"
-CREDENTIAL_SUBSTRINGS = ("pass", "user", "token", "secret", "cookie", "key")
+CREDENTIAL_SUBSTRINGS = (
+    "pass",
+    "user",
+    "token",
+    "secret",
+    "cookie",
+    "key",
+    "session",
+    "auth",
+    "credential",
+    "pwd",
+    "jdbc",
+)
 BUNDLED_DIR = Path(__file__).resolve().parent / LAYOUT
-FALLBACK_REPO_ROOT = Path(__file__).resolve().parents[2]
+RENAME_ATTEMPTS = 5
+RENAME_BACKOFF_S = 0.5
 
 
 class ReleaseCheckError(RuntimeError):
@@ -80,40 +98,109 @@ def _is_credential_key(name: str) -> bool:
     return any(sub in lower for sub in CREDENTIAL_SUBSTRINGS)
 
 
+def _clear_read_only_and_retry(func, path, _exc) -> None:
+    """rmtree error handler: clear read-only bit and retry without stopping the walk."""
+    try:
+        os.chmod(path, os.stat(path).st_mode | stat.S_IWRITE)
+        func(path)
+    except OSError:
+        pass
+
+
+def _remove_partial(partial: Path) -> None:
+    handler = {"onexc" if sys.version_info >= (3, 12) else "onerror": _clear_read_only_and_retry}
+    try:
+        shutil.rmtree(partial, **handler)
+    except OSError as exc:
+        print(
+            f"warning: could not remove {partial}: {exc}; delete it by hand before re-running",
+            file=sys.stderr,
+        )
+        return
+    if os.path.lexists(partial):
+        print(
+            f"warning: could not remove {partial}; delete it by hand before re-running",
+            file=sys.stderr,
+        )
+
+
+def _rename_with_retry(src: Path, dst: Path) -> None:
+    """Rename, retrying on PermissionError (sync client or scanner holding a handle)."""
+    delay = RENAME_BACKOFF_S
+    for attempt in range(1, RENAME_ATTEMPTS + 1):
+        try:
+            src.rename(dst)
+            return
+        except PermissionError:
+            if attempt == RENAME_ATTEMPTS:
+                raise
+            time.sleep(delay)
+            delay *= 2
+
+
 def _check_not_in_releases(path: Path) -> None:
-    norm = Path(os.path.abspath(os.path.expanduser(str(path))))
-    real = resolve_real_ancestors(norm)
-    for candidate in (norm, real):
-        lowered = [p.lower() for p in candidate.parts]
-        for i in range(len(lowered) - 1):
-            if lowered[i : i + 2] == ["10_people", "releases"]:
-                raise ValueError(
-                    f"report_only destination ({path}) must not be at or inside 10_people/releases"
-                )
+    check_not_forbidden_tree(path, label="report_only destination", trees=(RELEASES_TREE,))
 
 
 def _check_not_in_census_person(path: Path) -> None:
-    norm = Path(os.path.abspath(os.path.expanduser(str(path))))
-    real = resolve_real_ancestors(norm)
-    for candidate in (norm, real):
-        lowered = [p.lower() for p in candidate.parts]
-        for i in range(len(lowered) - 2):
-            if lowered[i : i + 3] == ["data", "census", "person"]:
-                raise ValueError(
-                    f"dest_root ({path}) must not be at or inside data/census/person"
-                )
+    check_not_forbidden_tree(path, label="dest_root", trees=(CENSUS_PERSON_TREE,))
 
 
-def _copy_table_tree(src_table_dir: Path, dst_table_dir: Path) -> set[str]:
+def _is_link(path: Path) -> bool:
+    if path.is_symlink():
+        return True
+    isjunction = getattr(os.path, "isjunction", None)
+    if isjunction is not None:
+        return bool(isjunction(path))
+    return False
+
+
+def _require_inside_run_dir(path: Path, run_root_real: Path) -> None:
+    if _is_link(path):
+        raise ValueError(f"Refusing symlink in run folder: {path}")
+    resolved = path.resolve()
+    try:
+        resolved.relative_to(run_root_real)
+    except ValueError:
+        raise ValueError(
+            f"Refusing path resolving outside run folder ({run_root_real}): {path} -> {resolved}"
+        ) from None
+
+
+def _check_path_chain_inside_run(path: Path, run_dir: Path) -> None:
+    run_root_real = run_dir.resolve()
+    rel = path.relative_to(run_dir)
+    cur = run_dir
+    for part in rel.parts:
+        cur = cur / part
+        if not cur.exists() and not _is_link(cur):
+            return
+        _require_inside_run_dir(cur, run_root_real)
+
+
+def _copy_table_tree(
+    src_table_dir: Path, dst_table_dir: Path, run_dir: Path | None = None
+) -> set[str]:
     cities: set[str] = set()
+    root = run_dir if run_dir is not None else src_table_dir
+    run_root_real = root.resolve()
+    if run_dir is not None:
+        _check_path_chain_inside_run(src_table_dir, run_dir)
+    elif _is_link(src_table_dir):
+        raise ValueError(f"Refusing symlink in run folder: {src_table_dir}")
+
     if not src_table_dir.is_dir():
         raise FileNotFoundError(f"Missing required table directory: {src_table_dir}")
+    _require_inside_run_dir(src_table_dir, run_root_real)
+
     table_name = src_table_dir.name
     prefix = f"{table_name}_"
     for pref_dir in sorted(src_table_dir.iterdir()):
+        _require_inside_run_dir(pref_dir, run_root_real)
         if not pref_dir.is_dir():
             continue
         for src_file in sorted(pref_dir.iterdir()):
+            _require_inside_run_dir(src_file, run_root_real)
             if not src_file.is_file() or not src_file.name.endswith(".csv"):
                 continue
             if src_file.name.startswith(prefix):
@@ -124,51 +211,13 @@ def _copy_table_tree(src_table_dir: Path, dst_table_dir: Path) -> set[str]:
     return cities
 
 
-def _load_layered_properties(
-    repo: Path, run_dir: Path, prefecture: int | None = None
-) -> tuple[dict[str, str], dict[str, str]]:
-    """Return (all_layered_props, repo_owned_layered_props).
-
-    all_layered_props falls back to FALLBACK_REPO_ROOT/src/main/resources/config.properties
-    for model setting defaults when a synthetic test repo has no config.properties of its own.
-    repo_owned_layered_props reads ONLY config files inside repo and run_dir so synthetic test
-    repos never inherit real workspace paths from FALLBACK_REPO_ROOT.
-    """
-    layered: dict[str, str] = {}
-    repo_owned: dict[str, str] = {}
-
-    repo_base = repo / "src" / "main" / "resources" / "config.properties"
-    fallback_base = FALLBACK_REPO_ROOT / "src" / "main" / "resources" / "config.properties"
-    if repo_base.is_file():
-        parsed = parse_properties_file(repo_base)
-        layered.update(parsed)
-        repo_owned.update(parsed)
-    elif fallback_base.is_file():
-        layered.update(parse_properties_file(fallback_base))
-
-    if prefecture is not None and int(prefecture) > 0:
-        pref_name = f"config.pref.{int(prefecture)}.properties"
-        repo_pref = repo / "src" / "main" / "resources" / pref_name
-        fallback_pref = FALLBACK_REPO_ROOT / "src" / "main" / "resources" / pref_name
-        if repo_pref.is_file():
-            parsed = parse_properties_file(repo_pref)
-            layered.update(parsed)
-            repo_owned.update(parsed)
-        elif fallback_pref.is_file():
-            layered.update(parse_properties_file(fallback_pref))
-
-    local_cfg = repo / "src" / "main" / "resources" / "config.local.properties"
-    if local_cfg.is_file():
-        parsed = parse_properties_file(local_cfg)
-        layered.update(parsed)
-        repo_owned.update(parsed)
-
+def _load_run_properties(run_dir: Path) -> dict[str, str]:
+    """Read the resolved properties recorded in the run folder at start time."""
     pipe_cfg = run_dir / PIPELINE_PROPS_FILE
-    if pipe_cfg.is_file():
-        parsed = parse_properties_file(pipe_cfg)
-        layered.update(parsed)
-        repo_owned.update(parsed)
-    return layered, repo_owned
+    _check_path_chain_inside_run(pipe_cfg, run_dir)
+    if not pipe_cfg.is_file():
+        raise FileNotFoundError(f"Missing required {PIPELINE_PROPS_FILE} in {run_dir}: {pipe_cfg}")
+    return parse_properties_file(pipe_cfg)
 
 
 def _build_settings(layered_props: dict[str, str]) -> tuple[dict, dict[str, int], dict[str, str]]:
@@ -228,7 +277,7 @@ def _build_settings(layered_props: dict[str, str]) -> tuple[dict, dict[str, int]
             zero_transit_reasons[key[len("zero.transit.reason.") :]] = val.strip()
         if key in path_keys:
             continue
-        resolved[key] = val
+        resolved[key] = strip_url_userinfo(val)
 
     canonical_resolved = json.dumps(resolved, sort_keys=True, separators=(",", ":")).encode("utf-8")
     settings = {
@@ -292,13 +341,10 @@ def _collect_input_hashes(repo_props: dict[str, str]) -> dict[str, str]:
 
 
 def _load_disclosures(repo: Path) -> list[dict]:
-    for cand in (
-        repo / "src" / "main" / "resources" / "v33_disclosures.json",
-        FALLBACK_REPO_ROOT / "src" / "main" / "resources" / "v33_disclosures.json",
-    ):
-        if cand.is_file():
-            return json.loads(cand.read_text(encoding="utf-8"))
-    return []
+    path = repo / "src" / "main" / "resources" / "v33_disclosures.json"
+    if not path.is_file():
+        raise FileNotFoundError(f"Missing required disclosures file: {path}")
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def _merge_city_counts(
@@ -340,6 +386,7 @@ def _merge_city_counts(
         t_city = trip_cities.get(city, {}) if isinstance(trip_cities, dict) else {}
         merged[city] = {
             "anchors_unresolved": dict(sorted(anchors_map.get(city, {}).items())),
+            "count_unit": "kept_persons_unweighted",
             "failures": dict(sorted(failures.items())),
             "failures_by_car_access": dict(sorted(by_car.items())),
             "largest_time_s": int(t_city.get("largest_time_s", 0)),
@@ -353,6 +400,8 @@ def _merge_city_counts(
 
 
 def _verify_git_provenance(start_facts: dict, repo_override: Path | None) -> Path:
+    if repo_override is None:
+        raise ValueError("--repo is required to verify release provenance")
     gen_code = start_facts.get("generating_code")
     if not isinstance(gen_code, dict):
         raise ValueError("run_facts.start.json is missing generating_code")
@@ -361,13 +410,17 @@ def _verify_git_provenance(start_facts: dict, repo_override: Path | None) -> Pat
             "Refusing release: generating_code.clean is false in run_facts.start.json (dirty working tree)"
         )
 
-    repo = (
-        Path(repo_override)
-        if repo_override is not None
-        else Path(start_facts["repo_dir"])
-        if "repo_dir" in start_facts
-        else FALLBACK_REPO_ROOT
-    )
+    recorded_repo_dir = start_facts.get("repo_dir")
+    if not isinstance(recorded_repo_dir, str) or not recorded_repo_dir.strip():
+        raise ValueError("run_facts.start.json is missing repo_dir")
+
+    repo = Path(repo_override).resolve()
+    recorded_repo = Path(recorded_repo_dir).resolve()
+    if repo != recorded_repo:
+        raise ValueError(
+            f"Refusing release: --repo ({repo}) differs from recorded repository ({recorded_repo})"
+        )
+
     head = subprocess.check_output(
         ["git", "rev-parse", "HEAD"], cwd=repo, text=True
     ).strip()
@@ -381,6 +434,16 @@ def _verify_git_provenance(start_facts: dict, repo_override: Path | None) -> Pat
     )
     if status.strip() != "":
         raise ValueError("Refusing release: repository working tree is no longer clean")
+
+    recorded_classes = start_facts.get("classes_sha256")
+    if not isinstance(recorded_classes, str) or not recorded_classes:
+        raise ValueError("run_facts.start.json is missing classes_sha256")
+    actual_classes = fingerprint_classes(repo)
+    if actual_classes != recorded_classes:
+        raise ValueError(
+            f"Refusing release: target/classes fingerprint ({actual_classes}) "
+            f"differs from recorded classes_sha256 ({recorded_classes})"
+        )
     return repo
 
 
@@ -404,45 +467,54 @@ def build(
 
     if trip_step not in ("plain", "routed"):
         raise ValueError(f"trip_step must be 'plain' or 'routed', got {trip_step!r}")
-    if (
-        not name
-        or name.strip() != name
-        or name in (".", "..")
-        or "/" in name
-        or "\\" in name
-    ):
-        raise ValueError(f"Invalid release name: {name!r}")
+    if not isinstance(name, str) or not NAME_RE.fullmatch(name):
+        raise ValueError(
+            f"Invalid release name {name!r}: must match "
+            f"{NAME_RE.pattern} (e.g. v3.3-plain-20261207-13121-s50)"
+        )
 
     target_name = f"{name}{BASELINE_SUFFIX}" if report_only else name
     release_dir = dest_root / target_name
+    partial_dir = dest_root / f"{target_name}.partial"
     _check_not_in_census_person(dest_root / name)
     _check_not_in_census_person(release_dir)
+    _check_not_in_census_person(partial_dir)
     if report_only:
         _check_not_in_releases(dest_root / name)
         _check_not_in_releases(release_dir)
+        _check_not_in_releases(partial_dir)
+
+    if os.path.lexists(release_dir) or os.path.lexists(dest_root / name):
+        raise FileExistsError(f"Target release folder already exists under {dest_root}: {target_name}")
+    if os.path.lexists(partial_dir):
+        raise FileExistsError(
+            f"{partial_dir} is left over from an interrupted run; inspect it and remove it by hand"
+        )
 
     start_file = run_dir / START_FILE
+    _check_path_chain_inside_run(start_file, run_dir)
     if not start_file.is_file():
         raise FileNotFoundError(f"Missing {START_FILE} in {run_dir}")
     start_facts = json.loads(start_file.read_text(encoding="utf-8"))
     resolved_repo = _verify_git_provenance(start_facts, repo)
 
-    if release_dir.exists() or (dest_root / name).exists():
-        raise FileExistsError(f"Target release folder already exists under {dest_root}: {target_name}")
-
     person_facts_path = run_dir / "facts" / "person_facts.json"
+    _check_path_chain_inside_run(person_facts_path, run_dir)
     if not person_facts_path.is_file():
         raise FileNotFoundError(f"Missing {person_facts_path}")
     person_facts = json.loads(person_facts_path.read_text(encoding="utf-8"))
 
     day_dir = run_dir / "days" / str(run_number)
     act_counts_path = day_dir / "activity_counts.json"
-    activity_counts = (
-        json.loads(act_counts_path.read_text(encoding="utf-8"))
-        if act_counts_path.is_file()
-        else {}
-    )
+    _check_path_chain_inside_run(act_counts_path, run_dir)
+    if not act_counts_path.is_file():
+        raise FileNotFoundError(f"Missing {act_counts_path}")
+    activity_counts = json.loads(act_counts_path.read_text(encoding="utf-8"))
+    if not isinstance(activity_counts, dict):
+        raise ValueError(f"{act_counts_path} must contain a JSON object keyed by municipality code")
+
     trip_counts_path = day_dir / trip_step / "trip_counts.json"
+    _check_path_chain_inside_run(trip_counts_path, run_dir)
     if not trip_counts_path.is_file():
         raise FileNotFoundError(f"Missing {trip_counts_path}")
     trip_counts = json.loads(trip_counts_path.read_text(encoding="utf-8"))
@@ -454,31 +526,34 @@ def build(
     if abs(float(person_facts["sampling_fraction"]) - sampling_fraction) > 1e-12:
         raise ValueError("sampling_fraction mismatch between start file and person_facts.json")
 
-    prefecture = start_facts.get("prefecture")
-    layered_props, repo_props = _load_layered_properties(
-        resolved_repo, run_dir, int(prefecture) if prefecture is not None else None
-    )
-    layered_props["run.number"] = str(int(run_number))
-    settings, limits, zero_transit_reasons = _build_settings(layered_props)
-    inputs = _collect_input_hashes(repo_props)
+    run_props = _load_run_properties(run_dir)
+    run_props["run.number"] = str(int(run_number))
+    settings, limits, zero_transit_reasons = _build_settings(run_props)
+    inputs = _collect_input_hashes(run_props)
     disclosures = _load_disclosures(resolved_repo)
 
-    release_dir.mkdir(parents=True, exist_ok=False)
+    dest_root.mkdir(parents=True, exist_ok=True)
+    partial_dir.mkdir(exist_ok=False)
+    renamed = False
     try:
-        hh_cities = _copy_table_tree(run_dir / "tables" / "households", release_dir / "households")
-        p_cities = _copy_table_tree(run_dir / "tables" / "persons", release_dir / "persons")
+        hh_cities = _copy_table_tree(
+            run_dir / "tables" / "households", partial_dir / "households", run_dir
+        )
+        p_cities = _copy_table_tree(
+            run_dir / "tables" / "persons", partial_dir / "persons", run_dir
+        )
         step_tables_dir = day_dir / trip_step / "tables"
         for tbl in ("days", "stays", "trips", "legs"):
-            _copy_table_tree(step_tables_dir / tbl, release_dir / tbl)
+            _copy_table_tree(step_tables_dir / tbl, partial_dir / tbl, run_dir)
         if trip_step == "routed":
-            _copy_table_tree(step_tables_dir / "offers", release_dir / "offers")
+            _copy_table_tree(step_tables_dir / "offers", partial_dir / "offers", run_dir)
 
-        shutil.copyfile(BUNDLED_DIR / "schema.engine.json", release_dir / "schema.json")
-        shutil.copyfile(BUNDLED_DIR / "codes.json", release_dir / "codes.json")
+        shutil.copyfile(BUNDLED_DIR / "schema.engine.json", partial_dir / "schema.json")
+        shutil.copyfile(BUNDLED_DIR / "codes.json", partial_dir / "codes.json")
 
         cities = sorted(hh_cities | p_cities)
         merged_counts = _merge_city_counts(cities, person_facts, activity_counts, trip_counts)
-        rep = tables_report.report(release_dir)
+        rep = tables_report.report(partial_dir)
 
         check_nums = [str(i) for i in range(1, 9 if same_people_as is not None else 8)]
         gen_code_clean = {
@@ -508,28 +583,28 @@ def build(
             "zero_transit_reasons": zero_transit_reasons,
         }
 
-        _write_json(release_dir / RUN_FACTS, facts)
-        _write_manifest(release_dir)
+        _write_json(partial_dir / RUN_FACTS, facts)
+        _write_manifest(partial_dir)
 
-        findings = check_release(release_dir, "engine", same_people_as)
+        findings = check_release(partial_dir, "engine", same_people_as)
         if not report_only:
             if findings:
-                shutil.rmtree(release_dir)
                 raise ReleaseCheckError(findings)
-            return release_dir
+        else:
+            by_check = Counter(f.check for f in findings)
+            facts["baseline_findings"] = {k: by_check[k] for k in sorted(by_check)}
+            facts["checks"] = {
+                n: (f"FAIL ({by_check[n]})" if n in by_check else "PASS") for n in check_nums
+            }
+            _write_json(partial_dir / RUN_FACTS, facts)
+            _write_manifest(partial_dir)
 
-        by_check = Counter(f.check for f in findings)
-        facts["baseline_findings"] = {k: by_check[k] for k in sorted(by_check)}
-        facts["checks"] = {
-            n: (f"FAIL ({by_check[n]})" if n in by_check else "PASS") for n in check_nums
-        }
-        _write_json(release_dir / RUN_FACTS, facts)
-        _write_manifest(release_dir)
+        _rename_with_retry(partial_dir, release_dir)
+        renamed = True
         return release_dir
-    except Exception:
-        if release_dir.exists():
-            shutil.rmtree(release_dir, ignore_errors=True)
-        raise
+    finally:
+        if not renamed and os.path.lexists(partial_dir):
+            _remove_partial(partial_dir)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -543,7 +618,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--name", required=True, type=str)
     parser.add_argument("--same-people-as", type=Path, default=None)
     parser.add_argument("--report-only", action="store_true")
-    parser.add_argument("--repo", type=Path, default=None)
+    parser.add_argument("--repo", required=True, type=Path)
     args = parser.parse_args(argv)
 
     try:

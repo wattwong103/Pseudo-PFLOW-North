@@ -1015,9 +1015,9 @@ def test_guard_refuses_protected_write_keys_in_repo_layers(tmp_path, capsys):
     ])
     assert rc_local == 1
     err_local = capsys.readouterr().err
-    assert "outputDir" in err_local
-    assert "config.local.properties" in err_local
+    assert "outputDir in config.local.properties" in err_local
     assert "data/census/person" in err_local
+    assert "Missing required base config" not in err_local
     assert not (run_local / run_tables_pipeline.START_FILE).exists()
     assert not (run_local / run_tables_pipeline.PIPELINE_PROPS_FILE).exists()
 
@@ -1045,9 +1045,9 @@ def test_guard_refuses_protected_write_keys_in_repo_layers(tmp_path, capsys):
     ])
     assert rc_base == 1
     err_base = capsys.readouterr().err
-    assert "root" in err_base
-    assert "config.properties" in err_base
+    assert "root in config.properties" in err_base
     assert "data/census/person" in err_base
+    assert "Missing required base config" not in err_base
     assert not (run_base / run_tables_pipeline.START_FILE).exists()
     assert not (run_base / run_tables_pipeline.PIPELINE_PROPS_FILE).exists()
 
@@ -1076,9 +1076,9 @@ def test_guard_refuses_protected_write_keys_in_repo_layers(tmp_path, capsys):
     ])
     assert rc_pref == 1
     err_pref = capsys.readouterr().err
-    assert "outputDir" in err_pref
-    assert "config.pref.13.properties" in err_pref
+    assert "outputDir in config.pref.13.properties" in err_pref
     assert "data/census/person" in err_pref
+    assert "Missing required base config" not in err_pref
     assert not (run_pref / run_tables_pipeline.START_FILE).exists()
     assert not (run_pref / run_tables_pipeline.PIPELINE_PROPS_FILE).exists()
 
@@ -1103,9 +1103,9 @@ def test_guard_refuses_write_key_containing_protected_tree(tmp_path, capsys):
     ])
     assert rc_local == 1
     err_local = capsys.readouterr().err
-    assert "outputDir" in err_local
-    assert "config.local.properties" in err_local
+    assert "outputDir in config.local.properties" in err_local
     assert "data/census/person" in err_local
+    assert "Missing required base config" not in err_local
     assert not (run_local / run_tables_pipeline.START_FILE).exists()
     assert not (run_local / run_tables_pipeline.PIPELINE_PROPS_FILE).exists()
 
@@ -1123,9 +1123,9 @@ def test_guard_refuses_write_key_containing_protected_tree(tmp_path, capsys):
     ])
     assert rc_set == 1
     err_set = capsys.readouterr().err
-    assert "outputDir" in err_set
-    assert "--set" in err_set
+    assert "outputDir in --set" in err_set
     assert "data/census/person" in err_set
+    assert "Missing required base config" not in err_set
     assert not (run_set / run_tables_pipeline.START_FILE).exists()
     assert not (run_set / run_tables_pipeline.PIPELINE_PROPS_FILE).exists()
 
@@ -1215,9 +1215,9 @@ def test_guard_refuses_read_keys_inside_protected_tree_from_every_layer(tmp_path
     ])
     assert rc_local == 1
     err_local = capsys.readouterr().err
-    assert "legacy.stat.root" in err_local
-    assert "config.local.properties" in err_local
+    assert "legacy.stat.root in config.local.properties" in err_local
     assert "data/census/person" in err_local
+    assert "Missing required base config" not in err_local
     assert not (run_local / run_tables_pipeline.START_FILE).exists()
     assert not (run_local / run_tables_pipeline.PIPELINE_PROPS_FILE).exists()
 
@@ -1235,9 +1235,9 @@ def test_guard_refuses_read_keys_inside_protected_tree_from_every_layer(tmp_path
     ])
     assert rc_set == 1
     err_set = capsys.readouterr().err
-    assert "v33.census.root" in err_set
-    assert "--set" in err_set
+    assert "v33.census.root in --set" in err_set
     assert "10_people/releases" in err_set
+    assert "Missing required base config" not in err_set
     assert not (run_set / run_tables_pipeline.START_FILE).exists()
     assert not (run_set / run_tables_pipeline.PIPELINE_PROPS_FILE).exists()
 
@@ -1264,9 +1264,9 @@ def test_guard_refuses_read_keys_inside_protected_tree_from_every_layer(tmp_path
     ])
     assert rc_base == 1
     err_base = capsys.readouterr().err
-    assert "inputDir" in err_base
-    assert "config.properties" in err_base
+    assert "inputDir in config.properties" in err_base
     assert "data/census/person" in err_base
+    assert "Missing required base config" not in err_base
     assert not (run_base / run_tables_pipeline.START_FILE).exists()
     assert not (run_base / run_tables_pipeline.PIPELINE_PROPS_FILE).exists()
 
@@ -1294,9 +1294,9 @@ def test_guard_refuses_read_keys_inside_protected_tree_from_every_layer(tmp_path
     ])
     assert rc_pref == 1
     err_pref = capsys.readouterr().err
-    assert "v33.census.root" in err_pref
-    assert "config.pref.13.properties" in err_pref
+    assert "v33.census.root in config.pref.13.properties" in err_pref
     assert "10_people/releases" in err_pref
+    assert "Missing required base config" not in err_pref
     assert not (run_pref / run_tables_pipeline.START_FILE).exists()
     assert not (run_pref / run_tables_pipeline.PIPELINE_PROPS_FILE).exists()
 
@@ -1315,9 +1315,9 @@ def test_guard_refuses_read_keys_inside_protected_tree_from_every_layer(tmp_path
     ])
     assert rc_sym == 1
     err_sym = capsys.readouterr().err
-    assert "legacy.stat.root" in err_sym
-    assert "--set" in err_sym
+    assert "legacy.stat.root in --set" in err_sym
     assert "data/census/person" in err_sym
+    assert "Missing required base config" not in err_sym
     assert not (run_sym / run_tables_pipeline.START_FILE).exists()
     assert not (run_sym / run_tables_pipeline.PIPELINE_PROPS_FILE).exists()
 
@@ -1349,9 +1349,9 @@ def test_guard_checks_overridden_lower_layer_and_layered_props(tmp_path, capsys)
     ])
     assert rc == 1
     err = capsys.readouterr().err
-    assert "outputDir" in err
-    assert "config.properties" in err
+    assert "outputDir in config.properties" in err
     assert "data/census/person" in err
+    assert "Missing required base config" not in err
     assert not (run_dir / run_tables_pipeline.START_FILE).exists()
     assert not (run_dir / run_tables_pipeline.PIPELINE_PROPS_FILE).exists()
 
@@ -1369,10 +1369,11 @@ def test_guard_checks_overridden_lower_layer_and_layered_props(tmp_path, capsys)
     ])
     assert rc_nobase == 1
     err_nobase = capsys.readouterr().err
-    assert "outputDir" in err_nobase
-    assert "--set" in err_nobase
+    assert "outputDir in --set" in err_nobase
     assert "data/census/person" in err_nobase
+    assert "Missing required base config" not in err_nobase
     assert not (run_nobase / run_tables_pipeline.START_FILE).exists()
+    assert not (run_nobase / run_tables_pipeline.PIPELINE_PROPS_FILE).exists()
 
     # 3) Explicit layered_props passed to _prepare_pipeline_properties is checked as 'layered properties'
     with pytest.raises(ValueError, match=r"outputDir in layered properties.*data/census/person"):
@@ -1468,3 +1469,157 @@ def test_load_property_layers_and_load_layered_properties_precedence(tmp_path):
         run_tables_pipeline.load_property_layers(repo_nobase)
     with pytest.raises(FileNotFoundError, match=r"Missing required base config"):
         run_tables_pipeline.load_layered_properties(repo_nobase)
+
+
+def test_guard_refuses_config_file_with_config_layer_label(tmp_path, capsys):
+    repo = _init_git_repo(tmp_path / "repo_cfg_label")
+    bad_out = tmp_path / "data" / "census" / "person" / "c"
+    bad_cfg = tmp_path / "bad.properties"
+    bad_cfg.write_text(f"outputDir={bad_out.as_posix()}\n", encoding="utf-8")
+
+    run_dir = tmp_path / "run_cfg_label"
+    rc = run_tables_pipeline.main([
+        "--run-dir", str(run_dir),
+        "--repo", str(repo),
+        "--population-seed", "1",
+        "--run-number", "1",
+        "--sampling-fraction", "0.5",
+        "--trip-step", "plain",
+        "--config", str(bad_cfg),
+    ])
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "outputDir in --config bad.properties" in err
+    assert "data/census/person" in err
+    assert "Missing required base config" not in err
+    assert not (run_dir / run_tables_pipeline.START_FILE).exists()
+    assert not (run_dir / run_tables_pipeline.PIPELINE_PROPS_FILE).exists()
+
+
+def test_guard_checks_config_file_before_missing_base_config(tmp_path, capsys):
+    repo = _init_git_repo(tmp_path / "repo_cfg_nobase", with_config=False)
+    bad_out = tmp_path / "data" / "census" / "person" / "c"
+    bad_cfg = tmp_path / "bad.properties"
+    bad_cfg.write_text(f"outputDir={bad_out.as_posix()}\n", encoding="utf-8")
+
+    run_dir = tmp_path / "run_cfg_nobase"
+    rc = run_tables_pipeline.main([
+        "--run-dir", str(run_dir),
+        "--repo", str(repo),
+        "--population-seed", "1",
+        "--run-number", "1",
+        "--sampling-fraction", "0.5",
+        "--trip-step", "plain",
+        "--config", str(bad_cfg),
+    ])
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "outputDir in --config bad.properties" in err
+    assert "data/census/person" in err
+    assert "Missing required base config" not in err
+    assert not (run_dir / run_tables_pipeline.START_FILE).exists()
+    assert not (run_dir / run_tables_pipeline.PIPELINE_PROPS_FILE).exists()
+
+
+def test_guard_refuses_unexpanded_placeholder_in_repo_layer(tmp_path, capsys):
+    repo = _init_git_repo(tmp_path / "repo_placeholder_local")
+    (repo / "src" / "main" / "resources" / "config.local.properties").write_text(
+        "outputDir=${NOT_A_REAL_VAR}/out\n", encoding="utf-8"
+    )
+
+    run_dir = tmp_path / "run_placeholder_local"
+    rc = run_tables_pipeline.main([
+        "--run-dir", str(run_dir),
+        "--repo", str(repo),
+        "--population-seed", "1",
+        "--run-number", "1",
+        "--sampling-fraction", "0.5",
+        "--trip-step", "plain",
+    ])
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "outputDir in config.local.properties" in err
+    assert "unexpanded placeholder" in err
+    assert "Missing required base config" not in err
+    assert not (run_dir / run_tables_pipeline.START_FILE).exists()
+    assert not (run_dir / run_tables_pipeline.PIPELINE_PROPS_FILE).exists()
+    assert not run_dir.exists()
+
+
+def test_prepare_pipeline_properties_matches_layered_merge(tmp_path):
+    repo = _init_git_repo(tmp_path / "repo_merge_agree")
+    res_dir = repo / "src" / "main" / "resources"
+    safe_base = tmp_path / "safe_base_out"
+    safe_local = tmp_path / "safe_local_out"
+    safe_cfg = tmp_path / "safe_cfg_out"
+
+    (res_dir / "config.properties").write_text(
+        f"k1=base\nk2=base\nk3=base\nk4=base\nk5=base\noutputDir={safe_base.as_posix()}\n",
+        encoding="utf-8",
+    )
+    (res_dir / "config.pref.13.properties").write_text(
+        "k2=pref\nk3=pref\nk4=pref\nk5=pref\n", encoding="utf-8"
+    )
+    (res_dir / "config.local.properties").write_text(
+        f"k3=local\nk4=local\nk5=local\noutputDir={safe_local.as_posix()}\n",
+        encoding="utf-8",
+    )
+    cfg_file = tmp_path / "override.properties"
+    cfg_file.write_text(
+        f"k4=cfg\nk5=cfg\noutputDir={safe_cfg.as_posix()}\n", encoding="utf-8"
+    )
+    overrides = {"k5": "set"}
+    run_dir = tmp_path / "run_merge_agree"
+
+    four_keys = {
+        "v33.run.dir": run_dir.resolve().as_posix(),
+        "population.seed": "1",
+        "run.number": "2",
+        "sampling.fraction": "0.5",
+    }
+
+    prepared = run_tables_pipeline._prepare_pipeline_properties(
+        run_dir,
+        1,
+        2,
+        0.5,
+        base_config=cfg_file,
+        overrides=overrides,
+        repo=repo,
+        prefecture=13,
+    )
+    expected = run_tables_pipeline.load_layered_properties(
+        repo,
+        prefecture=13,
+        base_config=cfg_file,
+        overrides=overrides,
+    )
+    expected.update(four_keys)
+    assert prepared == expected
+    assert prepared["k1"] == "base"
+    assert prepared["k2"] == "pref"
+    assert prepared["k3"] == "local"
+    assert prepared["k4"] == "cfg"
+    assert prepared["k5"] == "set"
+    assert prepared["outputDir"] == safe_cfg.as_posix()
+
+    # With repo=None (only --config and --set), matches _merge_layers plus the four keys.
+    prepared_no_repo = run_tables_pipeline._prepare_pipeline_properties(
+        run_dir,
+        1,
+        2,
+        0.5,
+        base_config=cfg_file,
+        overrides=overrides,
+        repo=None,
+    )
+    cfg_props = run_tables_pipeline.parse_properties_file(cfg_file)
+    expected_no_repo = run_tables_pipeline._merge_layers([
+        (f"--config {cfg_file.name}", cfg_props),
+        ("--set", overrides),
+    ])
+    expected_no_repo.update(four_keys)
+    assert prepared_no_repo == expected_no_repo
+    assert prepared_no_repo["k4"] == "cfg"
+    assert prepared_no_repo["k5"] == "set"
+    assert prepared_no_repo["outputDir"] == safe_cfg.as_posix()

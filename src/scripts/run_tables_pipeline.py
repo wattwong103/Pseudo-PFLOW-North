@@ -761,6 +761,14 @@ def load_property_layers(
     return layers
 
 
+def _merge_layers(layers: list[tuple[str, dict[str, str]]]) -> dict[str, str]:
+    """Merge (label, props) layers in list order (later wins) into a new dict."""
+    merged: dict[str, str] = {}
+    for _, layer_props in layers:
+        merged.update(layer_props)
+    return merged
+
+
 def load_layered_properties(
     repo: Path,
     prefecture: int | None = None,
@@ -771,12 +779,11 @@ def load_layered_properties(
 
     Requires repo/src/main/resources/config.properties to exist.
     """
-    merged: dict[str, str] = {}
-    for _, layer_props in load_property_layers(
-        repo, prefecture=prefecture, base_config=base_config, overrides=overrides
-    ):
-        merged.update(layer_props)
-    return merged
+    return _merge_layers(
+        load_property_layers(
+            repo, prefecture=prefecture, base_config=base_config, overrides=overrides
+        )
+    )
 
 
 def _serialize_properties(props: dict[str, str]) -> bytes:
@@ -809,37 +816,41 @@ def _prepare_pipeline_properties(
     prefecture: int | None = None,
     layered_props: dict[str, str] | None = None,
 ) -> dict[str, str]:
+    """Return the merged pipeline properties dict with the four run-specific keys set.
+
+    Layer order (later wins): config.properties -> config.pref.<N>.properties ->
+    config.local.properties (when repo is given) -> --config -> --set, or a copy of
+    layered_props alone when provided. Every layer's path settings are checked before
+    the merge.
+    """
     run_dir = Path(run_dir)
     check_not_forbidden_tree(run_dir, "run_dir")
 
-    config_props: dict[str, str] | None = None
+    config_layer: tuple[str, dict[str, str]] | None = None
     if base_config is not None:
         base_path = Path(base_config)
+        config_label = f"--config {base_path.name}"
         config_props = parse_properties_file(base_path)
-        _check_path_settings(config_props, repo=repo, layer=f"--config {base_path.name}")
+        _check_path_settings(config_props, repo=repo, layer=config_label)
+        config_layer = (config_label, config_props)
     if overrides:
         _check_path_settings(overrides, repo=repo, layer="--set")
 
     if layered_props is not None:
         _check_path_settings(layered_props, repo=repo, layer="layered properties")
         merged = dict(layered_props)
-    elif repo is not None:
-        repo_layers = load_property_layers(repo, prefecture=prefecture)
-        for layer_label, layer_props in repo_layers:
-            _check_path_settings(layer_props, repo=repo, layer=layer_label)
-        merged = {}
-        for _, layer_props in repo_layers:
-            merged.update(layer_props)
-        if config_props is not None:
-            merged.update(config_props)
-        if overrides:
-            merged.update(overrides)
     else:
-        merged = {}
-        if config_props is not None:
-            merged.update(config_props)
+        layers: list[tuple[str, dict[str, str]]] = []
+        if repo is not None:
+            repo_layers = load_property_layers(repo, prefecture=prefecture)
+            for layer_label, layer_props in repo_layers:
+                _check_path_settings(layer_props, repo=repo, layer=layer_label)
+            layers.extend(repo_layers)
+        if config_layer is not None:
+            layers.append(config_layer)
         if overrides:
-            merged.update(overrides)
+            layers.append(("--set", overrides))
+        merged = _merge_layers(layers)
 
     merged["v33.run.dir"] = run_dir.resolve().as_posix()
     merged["population.seed"] = str(population_seed)

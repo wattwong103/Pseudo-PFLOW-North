@@ -1706,3 +1706,45 @@ def test_converted_release_with_a_link_prints_no_counts(tmp_path, capsys):
     assert chk.main([str(r), "--profile", "converted"]) == 1
     out = capsys.readouterr().out
     assert "FAIL (1 findings)" in out and "departures" not in out
+
+
+# ---- S2-fix: persons.anchor_gcode (North, 7 Dec 2026) ------------------------------------------------------
+
+def test_anchor_gcode_filled_without_anchor_type_is_check_1(tmp_path):
+    r = build_example(tmp_path)
+    mutate(r, "persons", CITY, only(A, anchor_gcode="13101"))
+    found = chk.check_release(r, "engine")
+    assert [(f.check, f.table, f.key) for f in found] == [("1", "persons", str(A))]
+    assert "anchor_gcode '13101'" in found[0].message and "anchor_type is empty" in found[0].message
+
+
+def test_anchor_gcode_empty_with_anchor_type_is_check_1(tmp_path):
+    r = build_example(tmp_path)
+    mutate(r, "persons", CITY, only(B, anchor_gcode=""))
+    found = chk.check_release(r, "engine")
+    assert [(f.check, f.table, f.key) for f in found] == [("1", "persons", str(B))]
+    assert "anchor_gcode is empty" in found[0].message and "'work'" in found[0].message
+
+
+@pytest.mark.parametrize("bad_gcode", ["1310", "131010", "1310a", " 13101"])
+def test_anchor_gcode_not_five_digits_is_check_1(tmp_path, bad_gcode):
+    r = build_example(tmp_path)
+    mutate(r, "persons", CITY, only(B, anchor_gcode=bad_gcode))
+    found = chk.check_release(r, "engine")
+    assert [(f.check, f.table, f.key) for f in found] == [("1", "persons", str(B))]
+    assert "5-digit municipality code" in found[0].message
+
+
+def test_anchor_gcode_in_another_municipality_passes(tmp_path):
+    r = build_example(tmp_path)
+    mutate(r, "persons", CITY, only(B, anchor_gcode="13102"))
+    assert chk.check_release(r, "engine") == []
+
+
+def test_converted_anchor_gcode_filled_without_anchor_type_is_check_1(tmp_path):
+    r = ex.write_converted_example(tmp_path)
+    mutate(r, "persons", CITY, lambda rows: [dict(x, anchor_gcode="13101") if x["person_id"] == "7" else x
+                                             for x in rows])
+    found = chk.check_release(r, "converted")
+    assert [(f.check, f.table, f.key) for f in found] == [("1", "persons", "7")]
+    assert "anchor_gcode '13101'" in found[0].message

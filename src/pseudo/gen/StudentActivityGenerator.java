@@ -9,7 +9,6 @@ import java.util.concurrent.Callable;
 
 import org.opengis.referencing.FactoryException;
 
-import jp.ac.ut.csis.pflow.geom2.MeshUtils;
 import jp.ac.ut.csis.pflow.routing4.res.Network;
 import jp.ac.ut.csis.pflow.routing4.res.Node;
 import pseudo.acs.CensusODAccessor;
@@ -21,13 +20,11 @@ import pseudo.acs.PersonsTableAccessor.HouseholdRow;
 import pseudo.acs.PersonsTableAccessor.PersonRow;
 import pseudo.acs.SchoolRefAccessor;
 import pseudo.core.FailureCounts;
-import pseudo.core.PointFormat;
 import pseudo.core.Stream;
 import pseudo.gen.ActivityGenerator.GeneratedActivity;
 import pseudo.gen.ActivityGenerator.PersonDayPlan;
 import pseudo.pre.AnchorChooser;
 import pseudo.res.Activity;
-import pseudo.res.CensusOD;
 import pseudo.res.City;
 import pseudo.res.EGender;
 import pseudo.res.ELabor;
@@ -35,7 +32,6 @@ import pseudo.res.EMarkov;
 import pseudo.res.EPurpose;
 import pseudo.res.ETransition;
 import pseudo.res.Facility;
-import pseudo.res.GMesh;
 import pseudo.res.HouseHold;
 import pseudo.res.Country;
 import pseudo.res.GLonLat;
@@ -48,8 +44,6 @@ public class StudentActivityGenerator extends AbstractActivityGenerator {
 	private CensusODAccessor odAcs;
 	private SchoolRefAccessor schRefAcs;
 	private final double SCHOOL_MAX_DISTANCE;
-	private final Map<ELabor, Map<String, List<String>>> schoolCitiesByLaborAndCoord;
-	private final Map<String, List<String>> meshCityIds;
 
 	public StudentActivityGenerator(Country japan,
 				   Map<EMarkov,Map<EGender,MkChainAccessor>> mrkAcsMap,
@@ -70,113 +64,6 @@ public class StudentActivityGenerator extends AbstractActivityGenerator {
 		this.schRefAcs = schRefAcs;
 		this.SCHOOL_MAX_DISTANCE = prop != null
 				? Double.parseDouble(prop.getProperty("school.max.distance", "5000")) : 5000;
-		this.schoolCitiesByLaborAndCoord = indexSchoolsByLaborAndCoord(japan);
-		this.meshCityIds = indexMeshCityIds(japan);
-	}
-
-	private static Map<ELabor, Map<String, List<String>>> indexSchoolsByLaborAndCoord(Country japan) {
-		if (japan == null) {
-			return Collections.emptyMap();
-		}
-		List<City> sortedCities = new ArrayList<>();
-		for (Node n : japan.getCities()) {
-			if (n instanceof City) {
-				sortedCities.add((City) n);
-			}
-		}
-		sortedCities.sort(Comparator.comparing(City::getId));
-		ELabor[] schoolLabors = {
-				ELabor.PRE_SCHOOL, ELabor.PRIMARY_SCHOOL, ELabor.SECONDARY_SCHOOL,
-				ELabor.HIGH_SCHOOL, ELabor.JUNIOR_COLLEGE, ELabor.COLLEGE
-		};
-		Map<ELabor, Map<String, List<String>>> byLabor = new EnumMap<>(ELabor.class);
-		for (ELabor labor : schoolLabors) {
-			Map<String, List<String>> byCoord = new HashMap<>();
-			for (City city : sortedCities) {
-				List<Facility> schools = city.getSchools(labor);
-				if (schools == null) {
-					continue;
-				}
-				for (Facility s : schools) {
-					String key = PointFormat.lonLat(s.getLon()) + "," + PointFormat.lonLat(s.getLat());
-					List<String> gcodes = byCoord.computeIfAbsent(key, k -> new ArrayList<>());
-					if (!gcodes.contains(city.getId())) {
-						gcodes.add(city.getId());
-					}
-				}
-			}
-			byLabor.put(labor, byCoord);
-		}
-		return byLabor;
-	}
-
-	private static Map<String, List<String>> indexMeshCityIds(Country japan) {
-		if (japan == null) {
-			return Collections.emptyMap();
-		}
-		List<City> sortedCities = new ArrayList<>();
-		for (Node n : japan.getCities()) {
-			if (n instanceof City) {
-				sortedCities.add((City) n);
-			}
-		}
-		sortedCities.sort(Comparator.comparing(City::getId));
-		Map<String, List<String>> index = new HashMap<>();
-		for (City city : sortedCities) {
-			for (GMesh mesh : city.getMeshes()) {
-				index.computeIfAbsent(mesh.getId(), k -> new ArrayList<>()).add(city.getId());
-			}
-		}
-		return index;
-	}
-
-	private String resolveSchoolAnchorGcode(PersonRow pr, ELabor labor, EGender gender) {
-		if ((labor == ELabor.PRIMARY_SCHOOL || labor == ELabor.SECONDARY_SCHOOL) && schRefAcs != null) {
-			GLonLat ref = schRefAcs.getId(labor, pr.householdId);
-			if (ref != null
-					&& sameFormattedPoint(pr.anchorLon, pr.anchorLat, ref.getLon(), ref.getLat())
-					&& japan != null
-					&& japan.getCity(ref.getGcode()) != null) {
-				return ref.getGcode();
-			}
-		}
-		String coordKey = PointFormat.lonLat(pr.anchorLon) + "," + PointFormat.lonLat(pr.anchorLat);
-		Map<String, List<String>> byCoord = schoolCitiesByLaborAndCoord.get(labor);
-		List<String> candidates = (byCoord != null) ? byCoord.get(coordKey) : null;
-		if (candidates != null && !candidates.isEmpty()) {
-			if (candidates.size() == 1) {
-				return candidates.get(0);
-			}
-			if (labor == ELabor.PRE_SCHOOL
-					|| labor == ELabor.PRIMARY_SCHOOL
-					|| labor == ELabor.SECONDARY_SCHOOL) {
-				if (candidates.contains(pr.gcode)) {
-					return pr.gcode;
-				}
-			} else if (odAcs != null && gender != null) {
-				CensusOD od = odAcs.get(CensusODAccessor.EType.STUDENT, pr.gcode);
-				if (od != null) {
-					Set<String> dests = od.getDestinationNames(gender);
-					if (dests != null) {
-						for (String g : candidates) {
-							if (dests.contains(g)) {
-								return g;
-							}
-						}
-					}
-				}
-			}
-			return candidates.get(0);
-		}
-		String mcode = MeshUtils.createMesh(3, pr.anchorLon, pr.anchorLat).getCode();
-		List<String> meshOwners = meshCityIds.get(mcode);
-		if (meshOwners != null && !meshOwners.isEmpty()) {
-			if (meshOwners.contains(pr.gcode)) {
-				return pr.gcode;
-			}
-			return meshOwners.get(0);
-		}
-		return pr.gcode;
 	}
 	
 	private static EMarkov typeMarkovFor(ELabor labor) {
@@ -241,14 +128,14 @@ public class StudentActivityGenerator extends AbstractActivityGenerator {
 				dest = new ChosenDestination(home, "home", 0);
 			} else if (transition == ETransition.SCHOOL) {
 				purpose = EPurpose.SCHOOL;
-				if ("school".equals(pr.anchorType) && pr.anchorLon != null && pr.anchorLat != null) {
+				if ("school".equals(pr.anchorType) && pr.anchorLon != null && pr.anchorLat != null
+						&& pr.anchorGcode != null) {
 					if (sameFormattedPoint(pr.anchorLon, pr.anchorLat, hh.homeLon, hh.homeLat)) {
 						dest = new ChosenDestination(
 								new GLonLat(pr.anchorLon, pr.anchorLat, gcode), "home", 0);
 					} else {
-						String anchorGcode = resolveSchoolAnchorGcode(pr, labor, gender);
 						dest = new ChosenDestination(
-								new GLonLat(pr.anchorLon, pr.anchorLat, anchorGcode), "school", 0);
+								new GLonLat(pr.anchorLon, pr.anchorLat, pr.anchorGcode), "school", 0);
 					}
 				} else {
 					dropped++;

@@ -121,12 +121,18 @@ public final class AnchorChooser {
 	public static final class Anchor {
 		public final String type;
 		public final GLonLat point;
+		public final String gcode;
 		public final String reason;
 		public final boolean beyondSearchLimit;
 
 		public Anchor(String type, GLonLat point, String reason, boolean beyondSearchLimit) {
-			if ((type == null) != (point == null)) {
-				throw new IllegalArgumentException("Anchor type and point must both be present or both null");
+			this(type, point, point != null ? point.getGcode() : null, reason, beyondSearchLimit);
+		}
+
+		public Anchor(String type, GLonLat point, String gcode, String reason, boolean beyondSearchLimit) {
+			if ((type == null) != (point == null) || (type == null) != (gcode == null)) {
+				throw new IllegalArgumentException(
+						"Anchor type, point, and gcode must all be present or all null");
 			}
 			if (type != null && !"work".equals(type) && !"school".equals(type)) {
 				throw new IllegalArgumentException("Invalid anchor type: " + type);
@@ -134,6 +140,9 @@ public final class AnchorChooser {
 			if (point != null) {
 				if (!Double.isFinite(point.getLon()) || !Double.isFinite(point.getLat())) {
 					throw new IllegalArgumentException("Non-finite anchor coordinates");
+				}
+				if (gcode.isEmpty()) {
+					throw new IllegalArgumentException("Anchor gcode must be non-empty when anchor is present");
 				}
 				if (reason != null) {
 					throw new IllegalArgumentException("Present anchor must have null reason");
@@ -146,31 +155,43 @@ public final class AnchorChooser {
 			}
 			this.type = type;
 			this.point = point;
+			this.gcode = gcode;
 			this.reason = reason;
 			this.beyondSearchLimit = beyondSearchLimit;
 		}
 
 		public static Anchor work(GLonLat point) {
-			return new Anchor("work", Objects.requireNonNull(point, "point"), null, false);
+			Objects.requireNonNull(point, "point");
+			return work(point, point.getGcode());
+		}
+
+		public static Anchor work(GLonLat point, String gcode) {
+			return new Anchor("work", Objects.requireNonNull(point, "point"), gcode, null, false);
 		}
 
 		public static Anchor school(GLonLat point, boolean beyondSearchLimit) {
-			return new Anchor("school", Objects.requireNonNull(point, "point"), null, beyondSearchLimit);
+			Objects.requireNonNull(point, "point");
+			return school(point, point.getGcode(), beyondSearchLimit);
+		}
+
+		public static Anchor school(GLonLat point, String gcode, boolean beyondSearchLimit) {
+			return new Anchor("school", Objects.requireNonNull(point, "point"), gcode, null, beyondSearchLimit);
 		}
 
 		public static Anchor empty(String reason) {
 			if (reason == null || reason.trim().isEmpty()) {
 				throw new IllegalArgumentException("reason must be non-empty for failed anchor");
 			}
-			return new Anchor(null, null, reason, false);
+			return new Anchor(null, null, null, reason, false);
 		}
 
 		public static Anchor none() {
-			return new Anchor(null, null, null, false);
+			return new Anchor(null, null, null, null, false);
 		}
 
 		public String type() { return type; }
 		public GLonLat point() { return point; }
+		public String gcode() { return gcode; }
 		public String reason() { return reason; }
 		public boolean beyondSearchLimit() { return beyondSearchLimit; }
 		public boolean hasAnchor() { return point != null; }
@@ -188,6 +209,7 @@ public final class AnchorChooser {
 			return beyondSearchLimit == that.beyondSearchLimit
 					&& Objects.equals(type, that.type)
 					&& samePoint
+					&& Objects.equals(gcode, that.gcode)
 					&& Objects.equals(reason, that.reason);
 		}
 
@@ -195,14 +217,15 @@ public final class AnchorChooser {
 		public int hashCode() {
 			Double lon = point != null ? point.getLon() : null;
 			Double lat = point != null ? point.getLat() : null;
-			String gcode = point != null ? point.getGcode() : null;
-			return Objects.hash(type, lon, lat, gcode, reason, beyondSearchLimit);
+			String pointGcode = point != null ? point.getGcode() : null;
+			return Objects.hash(type, lon, lat, pointGcode, gcode, reason, beyondSearchLimit);
 		}
 
 		@Override
 		public String toString() {
 			return "Anchor{type=" + type
 					+ ", point=" + (point == null ? "null" : "(" + point.getLon() + "," + point.getLat() + ")")
+					+ ", gcode=" + gcode
 					+ ", reason=" + reason
 					+ ", beyondSearchLimit=" + beyondSearchLimit + '}';
 		}
@@ -293,7 +316,7 @@ public final class AnchorChooser {
 			return Anchor.empty("zero_weights");
 		}
 		if (censusOD.isHome(choice)) {
-			return Anchor.work(new GLonLat(home.getLon(), home.getLat(), home.getGcode()));
+			return Anchor.work(new GLonLat(home.getLon(), home.getLat(), home.getGcode()), home.getGcode());
 		}
 		String cityName = censusOD.getDestination(gender, choice);
 		City dcity = japan.getCity(cityName);
@@ -314,7 +337,8 @@ public final class AnchorChooser {
 		if (office == null) {
 			return Anchor.empty("zero_weights");
 		}
-		return Anchor.work(office);
+		String workGcode = dcity.getId();
+		return Anchor.work(new GLonLat(office.getLon(), office.getLat(), workGcode), workGcode);
 	}
 
 	/**
@@ -339,7 +363,8 @@ public final class AnchorChooser {
 			}
 			int idx = drawBoundedIndex(rng.getAsDouble(), schools.size());
 			Facility chosen = schools.get(idx);
-			return SchoolDraw.found(new GLonLat(chosen.getLon(), chosen.getLat(), chosen.getGcode()));
+			String schoolGcode = nonEmptyOr(chosen.getGcode(), city.getId());
+			return SchoolDraw.found(new GLonLat(chosen.getLon(), chosen.getLat(), schoolGcode));
 		}
 		CensusOD censusOD = odAcs.get(EType.STUDENT, city.getId());
 		if (censusOD == null) {
@@ -370,7 +395,8 @@ public final class AnchorChooser {
 		}
 		int schoolIdx = drawBoundedIndex(rng.getAsDouble(), schools.size());
 		Facility chosen = schools.get(schoolIdx);
-		return SchoolDraw.found(new GLonLat(chosen.getLon(), chosen.getLat(), chosen.getGcode()));
+		String schoolGcode = nonEmptyOr(chosen.getGcode(), dcity.getId());
+		return SchoolDraw.found(new GLonLat(chosen.getLon(), chosen.getLat(), schoolGcode));
 	}
 
 	public static List<String> citiesWithSchools(Country japan, ELabor labor, Set<String> names) {
@@ -395,7 +421,7 @@ public final class AnchorChooser {
 		if (drawn.point() == null) {
 			return Anchor.empty(drawn.reason());
 		}
-		return Anchor.school(drawn.point(), false);
+		return Anchor.school(drawn.point(), drawn.point().getGcode(), false);
 	}
 
 	private static Anchor chooseHigherSchoolAnchor(
@@ -409,7 +435,7 @@ public final class AnchorChooser {
 		if (drawn.point() == null) {
 			return Anchor.empty(drawn.reason());
 		}
-		return Anchor.school(drawn.point(), false);
+		return Anchor.school(drawn.point(), drawn.point().getGcode(), false);
 	}
 
 	private static Anchor chooseCompulsorySchoolAnchor(
@@ -421,7 +447,8 @@ public final class AnchorChooser {
 			double schoolMaxDistance) {
 		GLonLat refSchool = schRefAcs != null ? schRefAcs.getId(labor, householdId) : null;
 		if (refSchool != null) {
-			return Anchor.school(new GLonLat(refSchool.getLon(), refSchool.getLat(), refSchool.getGcode()), false);
+			String schoolGcode = nonEmptyOr(refSchool.getGcode(), home.getGcode());
+			return Anchor.school(new GLonLat(refSchool.getLon(), refSchool.getLat(), schoolGcode), schoolGcode, false);
 		}
 		City city = japan.getCity(home.getGcode());
 		if (city == null) {
@@ -441,8 +468,13 @@ public final class AnchorChooser {
 				bestDist = d;
 			}
 		}
-		GLonLat point = new GLonLat(best.getLon(), best.getLat(), home.getGcode());
-		return Anchor.school(point, bestDist > schoolMaxDistance);
+		String schoolGcode = nonEmptyOr(best.getGcode(), home.getGcode());
+		GLonLat point = new GLonLat(best.getLon(), best.getLat(), schoolGcode);
+		return Anchor.school(point, schoolGcode, bestDist > schoolMaxDistance);
+	}
+
+	private static String nonEmptyOr(String value, String fallback) {
+		return (value != null && !value.isEmpty()) ? value : fallback;
 	}
 
 	static List<Facility> sortedSchools(City city, ELabor labor) {

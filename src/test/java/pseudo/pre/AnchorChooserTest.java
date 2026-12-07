@@ -104,6 +104,10 @@ public class AnchorChooserTest {
 			Anchor a = chooser.choose(worker, home, Streams.of(1L, Draw.FACT_ANCHOR, worker.personId));
 			assertEquals("work", a.type());
 			assertNotNull(a.point());
+			assertNotNull(a.gcode());
+			assertTrue("13101".equals(a.gcode()) || "13102".equals(a.gcode()),
+					"unexpected work anchor gcode: " + a.gcode());
+			assertEquals(a.gcode(), a.point().getGcode());
 			assertNull(a.reason());
 			assertFalse(a.beyondSearchLimit());
 			assertTrue(a.point().getLon() >= 139.70 && a.point().getLon() <= 139.80);
@@ -136,6 +140,7 @@ public class AnchorChooserTest {
 		}
 		assertNotNull(found, "expected a seed with first draw < 0.10");
 		assertEquals("work", found.type());
+		assertEquals("13101", found.gcode());
 		assertEquals(home.getLon(), found.point().getLon(), 0.0);
 		assertEquals(home.getLat(), found.point().getLat(), 0.0);
 		assertNull(found.reason());
@@ -150,6 +155,7 @@ public class AnchorChooserTest {
 				isolatedWorker, isolatedHome, Streams.of(1L, Draw.FACT_ANCHOR, isolatedWorker.personId));
 		assertNull(missing.type());
 		assertNull(missing.point());
+		assertNull(missing.gcode());
 		assertEquals("no_commuting_row", missing.reason());
 		assertFalse(missing.beyondSearchLimit());
 	}
@@ -220,6 +226,7 @@ public class AnchorChooserTest {
 				Streams.of(1L, Draw.FACT_ANCHOR, child13102.personId));
 		assertNull(a13102.type());
 		assertNull(a13102.point());
+		assertNull(a13102.gcode());
 		assertEquals("no_preschool_in_city", a13102.reason());
 		assertFalse(a13102.beyondSearchLimit());
 
@@ -230,6 +237,7 @@ public class AnchorChooserTest {
 				Streams.of(1L, Draw.FACT_ANCHOR, child13101.personId));
 		assertEquals("school", a13101.type());
 		assertNotNull(a13101.point());
+		assertEquals("13101", a13101.gcode());
 		assertNull(a13101.reason());
 
 		// High school student in a city with no STUDENT OD row gets "no_student_row".
@@ -256,6 +264,7 @@ public class AnchorChooserTest {
 				Streams.of(1L, Draw.FACT_ANCHOR, farPupil.personId));
 		assertEquals("school", farAnchor.type());
 		assertNotNull(farAnchor.point());
+		assertEquals("13102", farAnchor.gcode());
 		assertEquals(139.7950000, farAnchor.point().getLon(), 1e-9);
 		assertEquals(35.7150000, farAnchor.point().getLat(), 1e-9);
 		assertNull(farAnchor.reason());
@@ -268,6 +277,7 @@ public class AnchorChooserTest {
 				new GLonLat(nearPupil.homeLon, nearPupil.homeLat, nearPupil.gcode),
 				Streams.of(1L, Draw.FACT_ANCHOR, nearPupil.personId));
 		assertEquals("school", nearAnchor.type());
+		assertEquals("13101", nearAnchor.gcode());
 		assertEquals(139.7315000, nearAnchor.point().getLon(), 1e-9);
 		assertEquals(35.6872000, nearAnchor.point().getLat(), 1e-9);
 		assertNull(nearAnchor.reason());
@@ -325,6 +335,7 @@ public class AnchorChooserTest {
 					Streams.of(1L, Draw.FACT_ANCHOR, p.personId));
 			assertNull(a.type());
 			assertNull(a.point());
+			assertNull(a.gcode());
 			assertNull(a.reason());
 			assertFalse(a.beyondSearchLimit());
 		}
@@ -602,6 +613,7 @@ public class AnchorChooserTest {
 		Anchor sameCity = new AnchorChooser(country, odSame, new SchoolRefAccessor(), 5000.0)
 				.choose(makePerson("13901", 1, 1, 35, 1, 21, 139.750, 35.680), 1L);
 		assertEquals("work", sameCity.type());
+		assertEquals("13901", sameCity.gcode());
 		assertNull(sameCity.reason());
 		assertEquals(139.7510, sameCity.point().getLon(), 1e-9);
 		assertEquals(35.6810, sameCity.point().getLat(), 1e-9);
@@ -611,6 +623,7 @@ public class AnchorChooserTest {
 		Anchor interCity = new AnchorChooser(country, odInter, new SchoolRefAccessor(), 5000.0)
 				.choose(makePerson("13901", 1, 1, 35, 1, 21, 139.750, 35.680), 1L);
 		assertEquals("work", interCity.type());
+		assertEquals("13902", interCity.gcode());
 		assertNull(interCity.reason());
 		assertEquals(139.7610, interCity.point().getLon(), 1e-9);
 		assertEquals(35.6810, interCity.point().getLat(), 1e-9);
@@ -689,5 +702,77 @@ public class AnchorChooserTest {
 			}
 		}
 		assertTrue(sawDifference, "250 m floor must change chosen work anchor for at least one seed");
+	}
+
+	@Test
+	public void anchor_carries_chosen_municipality_for_commuter_work_at_home_pupil_and_empty(@TempDir Path tmp)
+			throws IOException {
+		Country country = new Country();
+		City homeCity = new City(country, "13901", EPTCity.BIG3, ECity.UPPER10, 10.0, 1000.0, 1000.0,
+				new LonLat(139.750, 35.680));
+		GMesh homeMesh = new GMesh(MeshUtils.createMesh(3, 139.750, 35.680));
+		homeMesh.setEconomics(constantEcon(100.0));
+		homeMesh.addFacility(new Facility(1, 139.751, 35.681, "13901", 200.0));
+		homeCity.addMesh(homeMesh);
+
+		City destCity = new City(country, "13902", EPTCity.BIG3, ECity.UPPER10, 10.0, 1000.0, 1000.0,
+				new LonLat(139.760, 35.680));
+		GMesh destMesh = new GMesh(MeshUtils.createMesh(3, 139.760, 35.680));
+		destMesh.setEconomics(constantEcon(100.0));
+		destMesh.addFacility(new Facility(2, 139.761, 35.681, "13902", 200.0));
+		destCity.addMesh(destMesh);
+		destCity.addSchools(ELabor.HIGH_SCHOOL, new Facility(20, 139.762, 35.682, "13902", 0));
+
+		Path primaryRefFile = tmp.resolve("primary_ref.csv");
+		Files.writeString(primaryRefFile,
+				"household_id,gcode,lon,lat\n13901_4,13902,139.763,35.683\n", StandardCharsets.UTF_8);
+		SchoolRefAccessor schRef = new SchoolRefAccessor();
+		schRef.load(primaryRefFile.toString(), ELabor.PRIMARY_SCHOOL);
+
+		CensusODAccessor odOut = loadSyntheticOd(tmp.resolve("od_out.csv"), country,
+				"13901,13902,true,true,false,100",
+				"13901,13902,false,true,false,100");
+		AnchorChooser chooserOut = new AnchorChooser(country, odOut, schRef, 5000.0);
+
+		// 1) Commuter whose OD draw picks destination city 13902.
+		Anchor commuter = chooserOut.choose(makePerson("13901", 1, 1, 35, 1, 21, 139.750, 35.680), 1L);
+		assertEquals("work", commuter.type());
+		assertEquals("13902", commuter.gcode());
+		assertEquals("13902", commuter.point().getGcode());
+
+		// 2) Work-at-home worker gets home gcode 13901.
+		CensusODAccessor odHome = loadSyntheticOd(tmp.resolve("od_home.csv"), country,
+				"13901,13901,true,true,true,100");
+		Anchor wfh = new AnchorChooser(country, odHome, schRef, 5000.0)
+				.choose(makePerson("13901", 2, 1, 35, 1, 21, 139.750, 35.680), 1L);
+		assertEquals("work", wfh.type());
+		assertEquals("13901", wfh.gcode());
+		assertEquals(139.750, wfh.point().getLon(), 0.0);
+		assertEquals(35.680, wfh.point().getLat(), 0.0);
+
+		// 3) High school pupil attending school in 13902.
+		Anchor hs = chooserOut.choose(makePerson("13901", 3, 5, 16, 1, 14, 139.750, 35.680), 1L);
+		assertEquals("school", hs.type());
+		assertEquals("13902", hs.gcode());
+		assertEquals("13902", hs.point().getGcode());
+
+		// 4) Primary pupil whose school_ref points to 13902.
+		Anchor primary = chooserOut.choose(makePerson("13901", 4, 5, 8, 1, 12, 139.750, 35.680), 1L);
+		assertEquals("school", primary.type());
+		assertEquals("13902", primary.gcode());
+		assertEquals("13902", primary.point().getGcode());
+
+		// 5) Person without an anchor (no-labor and empty failure) has null gcode.
+		Anchor noLabor = chooserOut.choose(makePerson("13901", 5, 1, 70, 2, 23, 139.750, 35.680), 1L);
+		assertNull(noLabor.type());
+		assertNull(noLabor.point());
+		assertNull(noLabor.gcode());
+		assertNull(noLabor.reason());
+
+		Anchor failed = chooserOut.choose(makePerson("13901", 6, 5, 4, 1, 11, 139.750, 35.680), 1L);
+		assertNull(failed.type());
+		assertNull(failed.point());
+		assertNull(failed.gcode());
+		assertEquals("no_preschool_in_city", failed.reason());
 	}
 }

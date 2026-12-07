@@ -15,10 +15,18 @@ def test_legs_carry_the_car_role_after_the_mode():
     assert cols == ["person_id", "trip_seq", "leg_seq", "mode", "car_role", "from_lon", "from_lat",
                     "to_lon", "to_lat", "dep_s", "arr_s"]
 
+def test_persons_carries_anchor_gcode_after_anchor_lat():
+    cols = ts.load_schema("engine")["tables"]["persons"]["columns"]
+    names = [c["name"] for c in cols]
+    idx = names.index("anchor_gcode")
+    assert names[idx - 1] == "anchor_lat" and names[idx + 1] == "weight"
+    assert cols[idx] == {"name": "anchor_gcode", "type": "str", "unit": "", "nullable": True}
+
 def test_engine_nullable_columns():
     schema = ts.load_schema("engine")
     nullable = {(t, c["name"]) for t, d in schema["tables"].items() for c in d["columns"] if c["nullable"]}
     assert nullable == {("persons", "anchor_type"), ("persons", "anchor_lon"), ("persons", "anchor_lat"),
+                        ("persons", "anchor_gcode"),
                         ("trips", "car_role"), ("trips", "route_m"), ("legs", "car_role"), ("offers", "car_role"),
                         ("offers", "fare"), ("offers", "n_stations")}
 

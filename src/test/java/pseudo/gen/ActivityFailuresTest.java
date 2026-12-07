@@ -139,7 +139,7 @@ public class ActivityFailuresTest {
 		long pid = PersonId.of("13101", 1, 1);
 		HouseholdRow hh = new HouseholdRow("13101_1", "13101", 139.7500000, 35.6800000, 16, 1, 0);
 		PersonRow person = new PersonRow(pid, "13101_1", "13101", 35, 1, 35, "head", 23, 0, 0,
-				null, null, null, 1.0);
+				null, null, null, null, 1.0);
 
 		FailureCounts counts = new FailureCounts();
 		List<PersonDayPlan> plans = gen.assignV33(
@@ -231,7 +231,7 @@ public class ActivityFailuresTest {
 		long pid = PersonId.of("13101", 7, 1);
 		HouseholdRow hh = new HouseholdRow("13101_7", "13101", 139.7500000, 35.6800000, 16, 1, 1);
 		PersonRow workerNoAnchor = new PersonRow(
-				pid, "13101_7", "13101", 40, 1, 40, "head", 21, 1, 0, null, null, null, 1.0);
+				pid, "13101_7", "13101", 40, 1, 40, "head", 21, 1, 0, null, null, null, null, 1.0);
 
 		FailureCounts counts = new FailureCounts();
 		List<PersonDayPlan> plans = gen.assignV33(
@@ -279,7 +279,7 @@ public class ActivityFailuresTest {
 		long pid = PersonId.of("13102", 1, 2);
 		HouseholdRow hh = new HouseholdRow("13102_1", "13102", 139.7450000, 35.6760000, 3, 2, 0);
 		PersonRow person = new PersonRow(
-				pid, "13102_1", "13102", 35, 2, 35, "spouse", 23, 0, 0, null, null, null, 1.0);
+				pid, "13102_1", "13102", 35, 2, 35, "spouse", 23, 0, 0, null, null, null, null, 1.0);
 
 		FailureCounts counts = new FailureCounts();
 		PersonDayPlan plan = gen.assignV33(
@@ -339,7 +339,7 @@ public class ActivityFailuresTest {
 		long pid = PersonId.of("13102", 1, 2);
 		HouseholdRow hh = new HouseholdRow("13102_1", "13102", 139.7068000, 35.6548000, 3, 2, 0);
 		PersonRow person = new PersonRow(
-				pid, "13102_1", "13102", 35, 2, 35, "spouse", 23, 0, 0, null, null, null, 1.0);
+				pid, "13102_1", "13102", 35, 2, 35, "spouse", 23, 0, 0, null, null, null, null, 1.0);
 
 		FailureCounts counts = new FailureCounts();
 		PersonDayPlan plan = gen.assignV33(
@@ -528,7 +528,7 @@ public class ActivityFailuresTest {
 		HouseholdRow hh = new HouseholdRow("13101_1", "13101", 139.7500000, 35.6800000, 16, 1, 1);
 		PersonRow wfhWorker = new PersonRow(
 				PersonId.of("13101", 1, 1), "13101_1", "13101", 35, 1, 35, "head", 21, 1, 0,
-				"work", 139.7500000, 35.6800000, 1.0);
+				"work", 139.7500000, 35.6800000, "13101", 1.0);
 		PersonDayPlan wfhPlan = commuter.assignV33(
 				List.of(new AbstractActivityGenerator.V33PersonInput(wfhWorker, hh, 21)),
 				new FailureCounts()).get(0);
@@ -548,7 +548,7 @@ public class ActivityFailuresTest {
 				new SchoolRefAccessor());
 		PersonRow homeStudent = new PersonRow(
 				PersonId.of("13101", 2, 5), "13101_1", "13101", 19, 1, 15, "child", 15, 0, 0,
-				"school", 139.7500000, 35.6800000, 1.0);
+				"school", 139.7500000, 35.6800000, "13101", 1.0);
 		PersonDayPlan sfhPlan = studentGen.assignV33(
 				List.of(new AbstractActivityGenerator.V33PersonInput(homeStudent, hh, 15)),
 				new FailureCounts()).get(0);
@@ -588,7 +588,7 @@ public class ActivityFailuresTest {
 		HouseholdRow hh = new HouseholdRow("13101_1", "13101", 139.7500000, 35.6800000, 16, 1, 0);
 		PersonRow worker = new PersonRow(
 				PersonId.of("13101", 1, 1), "13101_1", "13101", 35, 1, 35, "head", 21, 0, 0,
-				"work", 139.7520000, 35.6810000, 1.0);
+				"work", 139.7520000, 35.6810000, "13101", 1.0);
 		PersonDayPlan workerPlan = commuter.assignV33(
 				List.of(new AbstractActivityGenerator.V33PersonInput(worker, hh, 21)),
 				new FailureCounts()).get(0);
@@ -605,7 +605,7 @@ public class ActivityFailuresTest {
 				new SchoolRefAccessor());
 		PersonRow student = new PersonRow(
 				PersonId.of("13101", 2, 5), "13101_1", "13101", 19, 1, 15, "child", 15, 0, 0,
-				"school", 139.7520000, 35.6810000, 1.0);
+				"school", 139.7520000, 35.6810000, "13101", 1.0);
 		PersonDayPlan studentPlan = studentGen.assignV33(
 				List.of(new AbstractActivityGenerator.V33PersonInput(student, hh, 15)),
 				new FailureCounts()).get(0);
@@ -635,5 +635,97 @@ public class ActivityFailuresTest {
 				}
 			}
 		}
+	}
+
+	@Test
+	public void out_of_home_anchor_stays_in_anchor_gcode_municipality(@TempDir Path tmp) throws IOException {
+		for (java.lang.reflect.Method m : CommuterActivityGenerator.class.getDeclaredMethods()) {
+			assertFalse("resolveWorkAnchorGcode".equals(m.getName()),
+					"CommuterActivityGenerator.resolveWorkAnchorGcode heuristic must be removed");
+		}
+		for (java.lang.reflect.Method m : StudentActivityGenerator.class.getDeclaredMethods()) {
+			assertFalse("resolveSchoolAnchorGcode".equals(m.getName()),
+					"StudentActivityGenerator.resolveSchoolAnchorGcode heuristic must be removed");
+		}
+
+		// Two municipalities ~55 km apart; max.destination.search.distance = 1000 m keeps free searches
+		// strictly inside the current stay's municipality. The anchor point lies inside city 13901's mesh
+		// (with a decoy building and decoy college there), while persons.anchor_gcode names 13902.
+		Country country = new Country();
+		City cityHome = new City(country, "13901", EPTCity.BIG3, ECity.UPPER10,
+				10.0, 1000.0, 1000.0, new LonLat(139.7000000, 35.6000000));
+		City cityAnchor = new City(country, "13902", EPTCity.BIG3, ECity.UPPER10,
+				10.0, 1000.0, 1000.0, new LonLat(139.7000000, 36.1000000));
+
+		List<Double> econ = new ArrayList<>(16);
+		for (int i = 0; i < 16; i++) {
+			econ.add(100.0);
+		}
+
+		double anchorLon = 139.7020000;
+		double anchorLat = 35.6020000;
+		GMesh homeMesh = new GMesh(MeshUtils.createMesh(3, anchorLon, anchorLat));
+		homeMesh.setEconomics(econ);
+		homeMesh.addFacility(new Facility(1, anchorLon, anchorLat, "13901", 200.0));
+		homeMesh.addRetail(new Facility(2, 139.7010000, 35.6010000, "13901", 100.0));
+		cityHome.addMesh(homeMesh);
+		cityHome.addSchools(ELabor.COLLEGE, new Facility(3, anchorLon, anchorLat, "13901", 0));
+
+		double anchorCityShopLon = 139.7010000;
+		double anchorCityShopLat = 36.1010000;
+		GMesh anchorMesh = new GMesh(MeshUtils.createMesh(3, anchorCityShopLon, anchorCityShopLat));
+		anchorMesh.setEconomics(econ);
+		anchorMesh.addRetail(new Facility(4, anchorCityShopLon, anchorCityShopLat, "13902", 100.0));
+		cityAnchor.addMesh(anchorMesh);
+
+		Properties prop = new Properties();
+		prop.setProperty("run.number", "1");
+		prop.setProperty("numThreads", "1");
+		prop.setProperty("max.destination.search.distance", "1000");
+
+		HouseholdRow hh = new HouseholdRow("13901_1", "13901", 139.7000000, 35.6000000, 16, 2, 0);
+
+		// Worker: OFFICE -> SHOPPING -> HOME; SHOPPING must search inside anchor_gcode (13902).
+		Path workerMk = writeDeterministicMarkov(tmp.resolve("mk_anchor_work.csv"), Map.of(32, 2, 52, 100, 68, 1));
+		CommuterActivityGenerator commuter = new CommuterActivityGenerator(
+				country,
+				Map.of(EMarkov.LABOR, Map.of(EGender.MALE, new MkChainAccessor(workerMk.toString()))),
+				loadFixtureMnl(),
+				null,
+				prop);
+		PersonRow worker = new PersonRow(
+				PersonId.of("13901", 1, 1), "13901_1", "13901", 35, 1, 35, "head", 21, 0, 0,
+				"work", anchorLon, anchorLat, "13902", 1.0);
+		PersonDayPlan workerPlan = commuter.assignV33(
+				List.of(new AbstractActivityGenerator.V33PersonInput(worker, hh, 21)),
+				new FailureCounts()).get(0);
+		assertEquals(4, workerPlan.activities().size());
+		assertEquals("work", workerPlan.activities().get(1).placeKind());
+		assertEquals(100, workerPlan.activities().get(2).purpose());
+		assertEquals(anchorCityShopLon, workerPlan.activities().get(2).lon(), 1e-9);
+		assertEquals(anchorCityShopLat, workerPlan.activities().get(2).lat(), 1e-9,
+				"shopping after OFFICE must stay in persons.anchor_gcode (13902)");
+
+		// Student: SCHOOL -> SHOPPING -> HOME; SHOPPING must search inside anchor_gcode (13902).
+		Path studentMk = writeDeterministicMarkov(tmp.resolve("mk_anchor_school.csv"), Map.of(32, 3, 52, 100, 68, 1));
+		StudentActivityGenerator studentGen = new StudentActivityGenerator(
+				country,
+				Map.of(EMarkov.STUDENT2, Map.of(EGender.MALE, new MkChainAccessor(studentMk.toString()))),
+				loadFixtureMnl(),
+				null,
+				new SchoolRefAccessor(),
+				prop);
+		PersonRow student = new PersonRow(
+				PersonId.of("13901", 1, 2), "13901_1", "13901", 19, 1, 15, "child", 15, 0, 0,
+				"school", anchorLon, anchorLat, "13902", 1.0);
+		PersonDayPlan studentPlan = studentGen.assignV33(
+				List.of(new AbstractActivityGenerator.V33PersonInput(student, hh, 15)),
+				new FailureCounts()).get(0);
+		assertEquals(4, studentPlan.activities().size());
+		assertEquals("school", studentPlan.activities().get(1).placeKind());
+		assertEquals(100, studentPlan.activities().get(2).purpose());
+		assertEquals(anchorCityShopLon, studentPlan.activities().get(2).lon(), 1e-9);
+		assertEquals(anchorCityShopLat, studentPlan.activities().get(2).lat(), 1e-9,
+				"shopping after SCHOOL must stay in persons.anchor_gcode (13902)");
 	}
 }

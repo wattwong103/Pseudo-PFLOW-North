@@ -268,6 +268,7 @@ public final class PersonFactsGenerator {
 						anchor.type(),
 						aLon,
 						aLat,
+						anchor.gcode(),
 						w));
 			}
 

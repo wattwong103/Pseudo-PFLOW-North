@@ -285,6 +285,7 @@ public class PersonFactsGeneratorTest {
 				assertEquals(h.anchorType, q.anchorType);
 				assertEquals(h.anchorLon, q.anchorLon);
 				assertEquals(h.anchorLat, q.anchorLat);
+				assertEquals(h.anchorGcode, q.anchorGcode);
 			}
 		}
 	}
@@ -301,15 +302,20 @@ public class PersonFactsGeneratorTest {
 			List<String> lines = Files.readAllLines(rf.personsFile(gcode), StandardCharsets.UTF_8);
 			for (int i = 1; i < lines.size(); i++) {
 				String[] c = lines.get(i).split(",", -1);
-				assertEquals(14, c.length);
+				assertEquals(15, c.length);
 				boolean tEmpty = c[10].isEmpty();
 				boolean lonEmpty = c[11].isEmpty();
 				boolean latEmpty = c[12].isEmpty();
+				boolean gcodeEmpty = c[13].isEmpty();
 				assertEquals(tEmpty, lonEmpty, "anchor_type and anchor_lon emptiness mismatch on row " + lines.get(i));
 				assertEquals(tEmpty, latEmpty, "anchor_type and anchor_lat emptiness mismatch on row " + lines.get(i));
+				assertEquals(tEmpty, gcodeEmpty,
+						"anchor_type and anchor_gcode emptiness mismatch on row " + lines.get(i));
 				if (tEmpty) {
 					sawEmpty = true;
 				} else {
+					assertTrue(c[13].matches("[0-9]{5}"),
+							"anchor_gcode must be a 5-digit municipality code on row " + lines.get(i));
 					sawFilled = true;
 				}
 			}
@@ -417,6 +423,8 @@ public class PersonFactsGeneratorTest {
 		assertEquals("work", pRows.get(0).anchorType);
 		assertNotNull(pRows.get(0).anchorLon);
 		assertNotNull(pRows.get(0).anchorLat);
+		assertNotNull(pRows.get(0).anchorGcode);
+		assertTrue(pRows.get(0).anchorGcode.matches("[0-9]{5}"));
 
 		RunFolder rfMismatch = initAndRunPopulation(tmp, "run_seed_mismatch", FIXTURE_CENSUS.resolve("kajiwara"), 1L);
 		assertThrows(IllegalStateException.class,
@@ -439,5 +447,82 @@ public class PersonFactsGeneratorTest {
 		PersonFactsGenerator.ReferenceData ref = PersonFactsGenerator.loadReferenceData(procNoMnl);
 		assertNotNull(ref.country().getCity("13101"));
 		assertNotNull(ref.odAccessor());
+	}
+
+	@Test
+	public void anchor_gcode_written_for_worker_work_at_home_pupil_and_person_without_anchor(@TempDir Path tmp)
+			throws IOException, FactoryException {
+		RunFolder rf = initAndRunPopulation(tmp, "run_anchor_gcode", FIXTURE_CENSUS.resolve("kajiwara"), 1L);
+		PersonFactsGenerator.ReferenceData ref = PersonFactsGenerator.loadReferenceData(FIXTURE_PROC);
+		PersonFactsGenerator.generate(rf, baseFixtureProps(rf.dir()), 1L, 1.0, ref);
+
+		boolean sawOutOfHomeWorker = false;
+		boolean sawWorkAtHomeWorker = false;
+		boolean sawPupil = false;
+		boolean sawNoAnchor = false;
+
+		for (String gcode : new String[]{"13101", "13102"}) {
+			Map<String, HouseholdRow> households = PersonsTableAccessor.readHouseholds(rf.householdsFile(gcode));
+			List<PersonRow> persons = PersonsTableAccessor.readPersons(rf.personsFile(gcode));
+			List<String> lines = Files.readAllLines(rf.personsFile(gcode), StandardCharsets.UTF_8);
+			assertEquals(persons.size() + 1, lines.size());
+			String[] header = lines.get(0).split(",", -1);
+			assertEquals("anchor_lat", header[12]);
+			assertEquals("anchor_gcode", header[13]);
+			assertEquals("weight", header[14]);
+
+			for (int i = 0; i < persons.size(); i++) {
+				PersonRow p = persons.get(i);
+				String[] c = lines.get(i + 1).split(",", -1);
+				assertEquals(15, c.length);
+				if (p.anchorType == null) {
+					assertNull(p.anchorLon);
+					assertNull(p.anchorLat);
+					assertNull(p.anchorGcode);
+					assertEquals("", c[10]);
+					assertEquals("", c[11]);
+					assertEquals("", c[12]);
+					assertEquals("", c[13]);
+					sawNoAnchor = true;
+				} else {
+					assertNotNull(p.anchorGcode);
+					assertTrue("13101".equals(p.anchorGcode) || "13102".equals(p.anchorGcode),
+							"unexpected anchor_gcode: " + p.anchorGcode);
+					assertEquals(p.anchorGcode, c[13]);
+					if ("work".equals(p.anchorType)) {
+						HouseholdRow hh = households.get(p.householdId);
+						boolean atHome = PointFormat.lonLat(p.anchorLon).equals(PointFormat.lonLat(hh.homeLon))
+								&& PointFormat.lonLat(p.anchorLat).equals(PointFormat.lonLat(hh.homeLat));
+						if (atHome) {
+							assertEquals(p.gcode, p.anchorGcode,
+									"work-at-home worker must record home gcode in anchor_gcode");
+							sawWorkAtHomeWorker = true;
+						} else {
+							sawOutOfHomeWorker = true;
+						}
+					} else if ("school".equals(p.anchorType)) {
+						sawPupil = true;
+					}
+				}
+			}
+		}
+
+		assertTrue(sawOutOfHomeWorker, "expected an out-of-home worker with anchor_gcode");
+		assertTrue(sawWorkAtHomeWorker, "expected a work-at-home worker with home gcode in anchor_gcode");
+		assertTrue(sawPupil, "expected a pupil with school municipality in anchor_gcode");
+		assertTrue(sawNoAnchor, "expected a person without an anchor with empty anchor_gcode");
+
+		// PersonRow rejects mismatched nullness and non-5-digit anchor_gcode values.
+		assertThrows(IllegalArgumentException.class, () -> new PersonRow(
+				13101000000101L, "13101_1", "13101", 35, 1, 35, "head", 21, 0, 0,
+				"work", 139.75, 35.68, null, 1.0));
+		assertThrows(IllegalArgumentException.class, () -> new PersonRow(
+				13101000000101L, "13101_1", "13101", 35, 1, 35, "head", 23, 0, 0,
+				null, null, null, "13101", 1.0));
+		for (String bad : new String[]{"1310", "131010", "1310a"}) {
+			assertThrows(IllegalArgumentException.class, () -> new PersonRow(
+					13101000000101L, "13101_1", "13101", 35, 1, 35, "head", 21, 0, 0,
+					"work", 139.75, 35.68, bad, 1.0));
+		}
 	}
 }

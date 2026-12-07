@@ -28,7 +28,7 @@ public final class PersonsTableAccessor {
 	public static final String HOUSEHOLDS_HEADER =
 			"household_id,gcode,home_lon,home_lat,family_type,members,car_members";
 	public static final String PERSONS_HEADER =
-			"person_id,household_id,gcode,age,gender,age_class,role,labor,car_access,bicycle,anchor_type,anchor_lon,anchor_lat,weight";
+			"person_id,household_id,gcode,age,gender,age_class,role,labor,car_access,bicycle,anchor_type,anchor_lon,anchor_lat,anchor_gcode,weight";
 
 	private PersonsTableAccessor() {
 	}
@@ -114,6 +114,7 @@ public final class PersonsTableAccessor {
 		public final String anchorType;
 		public final Double anchorLon;
 		public final Double anchorLat;
+		public final String anchorGcode;
 		public final double weight;
 
 		public PersonRow(
@@ -130,6 +131,26 @@ public final class PersonsTableAccessor {
 				String anchorType,
 				Double anchorLon,
 				Double anchorLat,
+				double weight) {
+			this(personId, householdId, gcode, age, gender, ageClass, role, labor, carAccess, bicycle,
+					anchorType, anchorLon, anchorLat, null, weight);
+		}
+
+		public PersonRow(
+				long personId,
+				String householdId,
+				String gcode,
+				int age,
+				int gender,
+				int ageClass,
+				String role,
+				int labor,
+				int carAccess,
+				int bicycle,
+				String anchorType,
+				Double anchorLon,
+				Double anchorLat,
+				String anchorGcode,
 				double weight) {
 			if (personId <= 0L) {
 				throw new IllegalArgumentException("personId must be positive: " + personId);
@@ -152,9 +173,10 @@ public final class PersonsTableAccessor {
 			boolean hasType = anchorType != null;
 			boolean hasLon = anchorLon != null;
 			boolean hasLat = anchorLat != null;
-			if (hasType != hasLon || hasType != hasLat) {
+			boolean hasGcode = anchorGcode != null;
+			if (hasType != hasLon || hasType != hasLat || hasType != hasGcode) {
 				throw new IllegalArgumentException(
-						"anchor_type, anchor_lon and anchor_lat must all be filled or all be null");
+						"anchor_type, anchor_lon, anchor_lat and anchor_gcode must all be filled or all be null");
 			}
 			if (hasType) {
 				if (!"work".equals(anchorType) && !"school".equals(anchorType)) {
@@ -162,6 +184,10 @@ public final class PersonsTableAccessor {
 				}
 				if (!Double.isFinite(anchorLon) || !Double.isFinite(anchorLat)) {
 					throw new IllegalArgumentException("Non-finite anchor coordinates");
+				}
+				if (!isFiveDigitCode(anchorGcode)) {
+					throw new IllegalArgumentException(
+							"anchor_gcode must be a 5-digit municipality code: " + anchorGcode);
 				}
 			}
 			if (!Double.isFinite(weight) || weight <= 0.0) {
@@ -180,6 +206,7 @@ public final class PersonsTableAccessor {
 			this.anchorType = anchorType;
 			this.anchorLon = anchorLon;
 			this.anchorLat = anchorLat;
+			this.anchorGcode = anchorGcode;
 			this.weight = weight;
 		}
 
@@ -198,6 +225,7 @@ public final class PersonsTableAccessor {
 		public String anchorType() { return anchorType; }
 		public Double anchorLon() { return anchorLon; }
 		public Double anchorLat() { return anchorLat; }
+		public String anchorGcode() { return anchorGcode; }
 		public boolean hasAnchor() { return anchorType != null; }
 		public double weight() { return weight; }
 
@@ -219,14 +247,28 @@ public final class PersonsTableAccessor {
 					&& role.equals(that.role)
 					&& Objects.equals(anchorType, that.anchorType)
 					&& Objects.equals(anchorLon, that.anchorLon)
-					&& Objects.equals(anchorLat, that.anchorLat);
+					&& Objects.equals(anchorLat, that.anchorLat)
+					&& Objects.equals(anchorGcode, that.anchorGcode);
 		}
 
 		@Override
 		public int hashCode() {
 			return Objects.hash(personId, householdId, gcode, age, gender, ageClass, role,
-					labor, carAccess, bicycle, anchorType, anchorLon, anchorLat, weight);
+					labor, carAccess, bicycle, anchorType, anchorLon, anchorLat, anchorGcode, weight);
 		}
+	}
+
+	private static boolean isFiveDigitCode(String s) {
+		if (s == null || s.length() != 5) {
+			return false;
+		}
+		for (int i = 0; i < 5; i++) {
+			char ch = s.charAt(i);
+			if (ch < '0' || ch > '9') {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	public static int compareCodePoints(String a, String b) {
@@ -322,6 +364,7 @@ public final class PersonsTableAccessor {
 							.append(r.anchorType != null ? r.anchorType : "").append(',')
 							.append(r.anchorLon != null ? PointFormat.lonLat(r.anchorLon) : "").append(',')
 							.append(r.anchorLat != null ? PointFormat.lonLat(r.anchorLat) : "").append(',')
+							.append(r.anchorGcode != null ? r.anchorGcode : "").append(',')
 							.append(PointFormat.weight(r.weight)).append('\n');
 					bw.write(sb.toString());
 				}
@@ -388,12 +431,13 @@ public final class PersonsTableAccessor {
 			while ((line = br.readLine()) != null) {
 				lineNo++;
 				String[] c = line.split(",", -1);
-				if (c.length != 14) {
-					throw new IllegalArgumentException("Expected 14 columns, got " + c.length);
+				if (c.length != 15) {
+					throw new IllegalArgumentException("Expected 15 columns, got " + c.length);
 				}
 				String anchorType = c[10].isEmpty() ? null : c[10];
 				Double anchorLon = c[11].isEmpty() ? null : Double.parseDouble(c[11]);
 				Double anchorLat = c[12].isEmpty() ? null : Double.parseDouble(c[12]);
+				String anchorGcode = c[13].isEmpty() ? null : c[13];
 				PersonRow row = new PersonRow(
 						Long.parseLong(c[0]),
 						c[1],
@@ -408,7 +452,8 @@ public final class PersonsTableAccessor {
 						anchorType,
 						anchorLon,
 						anchorLat,
-						Double.parseDouble(c[13]));
+						anchorGcode,
+						Double.parseDouble(c[14]));
 				if (prevId != 0L && row.personId <= prevId) {
 					throw new IllegalArgumentException(
 							"Unsorted or duplicate person_id: " + row.personId + " after " + prevId);

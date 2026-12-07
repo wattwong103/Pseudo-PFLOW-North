@@ -48,12 +48,14 @@ import pseudo.core.LegRow;
 import pseudo.core.ModeMenu;
 import pseudo.core.ModeOption;
 import pseudo.core.PersonDay;
+import pseudo.core.PointFormat;
 import pseudo.core.RunFolder;
 import pseudo.core.Stay;
 import pseudo.core.Stream;
 import pseudo.core.Streams;
 import pseudo.core.TablesWriter;
 import pseudo.core.TripRow;
+import pseudo.core.VehicleRule;
 import pseudo.res.Activity;
 import pseudo.res.City;
 import pseudo.res.EGender;
@@ -453,6 +455,11 @@ public class TripGenerator {
 		return res.shares();
 	}
 
+	private static boolean sameFormattedPoint(double lon1, double lat1, double lon2, double lat2) {
+		return PointFormat.lonLat(lon1).equals(PointFormat.lonLat(lon2))
+				&& PointFormat.lonLat(lat1).equals(PointFormat.lonLat(lat2));
+	}
+
 	private ModeOption pickMenuOrEmptyWalk(
 			List<Double> rawShares,
 			PersonRow person,
@@ -512,7 +519,8 @@ public class TripGenerator {
 		if (n <= 1) {
 			stayEnd[0] = 86400L;
 		} else {
-			ModeOption primaryOption = null;
+			VehicleRule vehicleRule = new VehicleRule();
+			boolean inRound = false;
 			for (int i = 1; i < n; i++) {
 				ActivityRow pre = acts.get(i - 1);
 				ActivityRow next = acts.get(i);
@@ -525,118 +533,214 @@ public class TripGenerator {
 
 				double distance = DistanceUtils.distance(oll, dll);
 				if (distance > 0.0) {
-					Node station1 = nearestStation(station, oll.getLon(), oll.getLat(), MAX_SEARCH_STATAION_DISTANCE);
-					Node station2 = nearestStation(station, dll.getLon(), dll.getLat(), MAX_SEARCH_STATAION_DISTANCE);
-					ModeOption nextOption;
-					List<Double> outboundRawShares = null;
-					Set<ModeOption> outboundClosed = null;
-
-					if (purpose != EPurpose.HOME) {
-						outboundRawShares = lookupModeShares(
-								cityType, gender, purpose, age, distance, gcode, failureCounts);
-						outboundClosed = EnumSet.noneOf(ModeOption.class);
-						if (station1 == null || station2 == null || station1.getNodeID().equals(station2.getNodeID())) {
-							outboundClosed.add(ModeOption.RAIL);
-						}
-						nextOption = pickMenuOrEmptyWalk(
-								outboundRawShares, person, household, outboundClosed, stream, gcode, failureCounts);
-					} else {
-						nextOption = primaryOption;
-						if (nextOption == ModeOption.RAIL && !(station1 != null && station2 != null)) {
-							nextOption = ModeOption.CAR_DRIVER;
-						} else if (nextOption == ModeOption.WALK && distance > MAX_WALK_DISTANCE) {
-							nextOption = ModeOption.CAR_DRIVER;
-						}
+					boolean leavesHome = "home".equals(pre.placeKind());
+					boolean reachesHome = "home".equals(next.placeKind());
+					boolean startsRound = !inRound || leavesHome;
+					if (startsRound) {
+						vehicleRule.leaveHome();
+						inRound = true;
 					}
+					EPurpose tPurpose = purpose != EPurpose.HOME ? purpose : convertHomeModeStatic(laborToday);
 
-					List<Double> accAllowed = null;
-					List<Double> egrAllowed = null;
-					double accDist = 0.0;
-					double egrDist = 0.0;
-					if (nextOption == ModeOption.RAIL) {
-						EPurpose tPurpose = purpose != EPurpose.HOME ? purpose : convertHomeModeStatic(laborToday);
-						Set<ModeOption> legClosed = EnumSet.of(ModeOption.RAIL);
-
-						accDist = DistanceUtils.distance(oll, station1);
-						List<Double> accRaw = lookupModeShares(
-								cityType, gender, tPurpose, age, accDist, gcode, failureCounts);
-						egrDist = DistanceUtils.distance(station2, dll);
-						List<Double> egrRaw = lookupModeShares(
-								cityType, gender, tPurpose, age, egrDist, gcode, failureCounts);
-
-						if (purpose != EPurpose.HOME) {
-							try {
-								accAllowed = ModeMenu.allowed(accRaw, person, household, legClosed, drivingAge);
-								egrAllowed = ModeMenu.allowed(egrRaw, person, household, legClosed, drivingAge);
-							} catch (Roulette.NoWeight noStationAccess) {
-								outboundClosed.add(ModeOption.RAIL);
-								nextOption = pickMenuOrEmptyWalk(
-										outboundRawShares, person, household, outboundClosed, stream, gcode, failureCounts);
-							}
-						} else {
-							try {
-								accAllowed = ModeMenu.allowed(accRaw, person, household, legClosed, drivingAge);
-							} catch (Roulette.NoWeight emptyAcc) {
-								accAllowed = null;
-							}
-							try {
-								egrAllowed = ModeMenu.allowed(egrRaw, person, household, legClosed, drivingAge);
-							} catch (Roulette.NoWeight emptyEgr) {
-								egrAllowed = null;
-							}
-						}
-					}
-
-					primaryOption = nextOption;
-
-					if (nextOption != ModeOption.RAIL) {
-						long travelTime = (long) (distance / Speed.get(nextOption.transport(), prop));
+					if (vehicleRule.fixed() != null) {
+						ModeOption fixedOpt = vehicleRule.fixed();
+						long travelTime = (long) (distance / Speed.get(fixedOpt.transport(), prop));
 						long depTime = next.transitionS() - travelTime;
 						long arrTime = depTime + travelTime;
 						LegRow leg = new LegRow(
-								nextOption.mainMode(), nextOption.carRole(), oll, dll, depTime, arrTime);
+								fixedOpt.mainMode(), fixedOpt.carRole(), oll, dll, depTime, arrTime);
 						trips.add(new TripRow(
 								i, i + 1, depTime, arrTime,
-								nextOption.mainMode(), nextOption.carRole(),
+								fixedOpt.mainMode(), fixedOpt.carRole(),
 								distance, null, 0, List.of(leg)));
 						stayEnd[i - 1] = depTime;
 						stayStart[i] = arrTime;
+					} else if (reachesHome && vehicleRule.parkedAtStation() != null) {
+						ModeOption parkedOpt = vehicleRule.parkedAtStation();
+						Node homeStation = vehicleRule.parkedStation();
+						Node station1 = nearestStation(station, oll.getLon(), oll.getLat(), MAX_SEARCH_STATAION_DISTANCE);
+						boolean sameStation = station1 != null && station1.getNodeID().equals(homeStation.getNodeID());
+
+						boolean accOnStation = false;
+						double accDist = 0.0;
+						List<Double> accAllowed = null;
+						boolean railAvailable = station1 != null && !sameStation;
+						if (railAvailable) {
+							accOnStation = sameFormattedPoint(
+									oll.getLon(), oll.getLat(), station1.getLon(), station1.getLat());
+							if (!accOnStation) {
+								accDist = DistanceUtils.distance(oll, station1);
+								List<Double> accRaw = lookupModeShares(
+										cityType, gender, tPurpose, age, accDist, gcode, failureCounts);
+								Set<ModeOption> farClosed = VehicleRule.closedForEnd(
+										VehicleRule.FAR_END_OPTIONS, Collections.emptySet());
+								try {
+									accAllowed = ModeMenu.allowed(accRaw, person, household, farClosed, drivingAge);
+								} catch (Roulette.NoWeight noFarAccess) {
+									railAvailable = false;
+								}
+							}
+						}
+
+						if (railAvailable) {
+							ModeOption accOpt = accOnStation
+									? ModeOption.WALK
+									: modeAcs.getOption(Roulette.choice(accAllowed, stream.nextDouble()));
+							long time1 = accOnStation ? 0L : (long) (accDist / Speed.get(accOpt.transport(), prop));
+
+							double railDist = DistanceUtils.distance(station1, homeStation);
+							long time2 = time1 + (long) (railDist / Speed.get(ModeOption.RAIL.transport(), prop));
+
+							boolean egrOnStation = sameFormattedPoint(
+									homeStation.getLon(), homeStation.getLat(), dll.getLon(), dll.getLat());
+							double egrDist = egrOnStation ? 0.0 : DistanceUtils.distance(homeStation, dll);
+							long travelTime = time2 + (egrOnStation
+									? 0L
+									: (long) (egrDist / Speed.get(parkedOpt.transport(), prop)));
+
+							long depTime = next.transitionS() - travelTime;
+							long arrTime = depTime + travelTime;
+							GLonLat st1 = new GLonLat(station1.getLon(), station1.getLat(), gcode);
+							GLonLat st2 = new GLonLat(homeStation.getLon(), homeStation.getLat(), gcode);
+							LegRow l1 = new LegRow(
+									accOpt.mainMode(), accOpt.carRole(), oll, st1, depTime, depTime + time1);
+							LegRow l2 = new LegRow(
+									ETransport.TRAIN.getId(), null, st1, st2, depTime + time1, depTime + time2);
+							LegRow l3 = new LegRow(
+									parkedOpt.mainMode(), parkedOpt.carRole(), st2, dll, depTime + time2, arrTime);
+							trips.add(new TripRow(
+									i, i + 1, depTime, arrTime, ETransport.TRAIN.getId(), null, distance, null, 0,
+									List.of(l1, l2, l3)));
+							stayEnd[i - 1] = depTime;
+							stayStart[i] = arrTime;
+						} else {
+							failureCounts.note(gcode, "parked_vehicle_no_rail", 1L);
+							if (sameStation) {
+								failureCounts.note(gcode, "parked_vehicle_no_rail_same_station", 1L);
+							}
+							long travelTime = (long) (distance / Speed.get(ModeOption.RAIL.transport(), prop));
+							long depTime = next.transitionS() - travelTime;
+							long arrTime = depTime + travelTime;
+							LegRow leg = new LegRow(ETransport.TRAIN.getId(), null, oll, dll, depTime, arrTime);
+							trips.add(new TripRow(
+									i, i + 1, depTime, arrTime, ETransport.TRAIN.getId(), null, distance, null, 1,
+									List.of(leg)));
+							stayEnd[i - 1] = depTime;
+							stayStart[i] = arrTime;
+						}
 					} else {
-						final ModeOption accOpt;
-						if (accAllowed != null) {
-							accOpt = modeAcs.getOption(Roulette.choice(accAllowed, stream.nextDouble()));
-						} else {
-							failureCounts.note(gcode, "menu_empty_walk", 1L);
-							accOpt = ModeOption.WALK;
+						Node station1 = nearestStation(station, oll.getLon(), oll.getLat(), MAX_SEARCH_STATAION_DISTANCE);
+						Node station2 = nearestStation(station, dll.getLon(), dll.getLat(), MAX_SEARCH_STATAION_DISTANCE);
+						List<Double> mainRawShares = lookupModeShares(
+								cityType, gender, tPurpose, age, distance, gcode, failureCounts);
+						Set<ModeOption> mainClosed = EnumSet.noneOf(ModeOption.class);
+						mainClosed.addAll(vehicleRule.closed());
+						if (station1 == null || station2 == null || station1.getNodeID().equals(station2.getNodeID())) {
+							mainClosed.add(ModeOption.RAIL);
 						}
-						long travelTime = (long) (accDist / Speed.get(accOpt.transport(), prop));
-						long time1 = travelTime;
+						ModeOption nextOption = pickMenuOrEmptyWalk(
+								mainRawShares, person, household, mainClosed, stream, gcode, failureCounts);
 
-						double railDist = DistanceUtils.distance(station1, station2);
-						travelTime += (long) (railDist / Speed.get(ModeOption.RAIL.transport(), prop));
-						long time2 = travelTime;
+						boolean accOnStation = false;
+						boolean egrOnStation = false;
+						List<Double> accAllowed = null;
+						List<Double> egrAllowed = null;
+						double accDist = 0.0;
+						double egrDist = 0.0;
+						if (nextOption == ModeOption.RAIL) {
+							Set<ModeOption> accEndOptions = leavesHome
+									? VehicleRule.HOME_END_OPTIONS
+									: VehicleRule.FAR_END_OPTIONS;
+							Set<ModeOption> egrEndOptions = reachesHome
+									? VehicleRule.HOME_END_OPTIONS
+									: VehicleRule.FAR_END_OPTIONS;
+							Set<ModeOption> accClosed = VehicleRule.closedForEnd(accEndOptions, vehicleRule.closed());
+							Set<ModeOption> egrClosed = VehicleRule.closedForEnd(egrEndOptions, vehicleRule.closed());
 
-						final ModeOption egrOpt;
-						if (egrAllowed != null) {
-							egrOpt = modeAcs.getOption(Roulette.choice(egrAllowed, stream.nextDouble()));
-						} else {
-							failureCounts.note(gcode, "menu_empty_walk", 1L);
-							egrOpt = ModeOption.WALK;
+							accOnStation = sameFormattedPoint(
+									oll.getLon(), oll.getLat(), station1.getLon(), station1.getLat());
+							egrOnStation = sameFormattedPoint(
+									station2.getLon(), station2.getLat(), dll.getLon(), dll.getLat());
+							if (!accOnStation) {
+								accDist = DistanceUtils.distance(oll, station1);
+							}
+							if (!egrOnStation) {
+								egrDist = DistanceUtils.distance(station2, dll);
+							}
+							List<Double> accRaw = accOnStation
+									? null
+									: lookupModeShares(cityType, gender, tPurpose, age, accDist, gcode, failureCounts);
+							List<Double> egrRaw = egrOnStation
+									? null
+									: lookupModeShares(cityType, gender, tPurpose, age, egrDist, gcode, failureCounts);
+							try {
+								if (!accOnStation) {
+									accAllowed = ModeMenu.allowed(accRaw, person, household, accClosed, drivingAge);
+								}
+								if (!egrOnStation) {
+									egrAllowed = ModeMenu.allowed(egrRaw, person, household, egrClosed, drivingAge);
+								}
+							} catch (Roulette.NoWeight noStationLeg) {
+								mainClosed.add(ModeOption.RAIL);
+								nextOption = pickMenuOrEmptyWalk(
+										mainRawShares, person, household, mainClosed, stream, gcode, failureCounts);
+							}
 						}
-						travelTime += (long) (egrDist / Speed.get(egrOpt.transport(), prop));
 
-						long depTime = next.transitionS() - travelTime;
-						long arrTime = depTime + travelTime;
-						GLonLat st1 = new GLonLat(station1.getLon(), station1.getLat(), gcode);
-						GLonLat st2 = new GLonLat(station2.getLon(), station2.getLat(), gcode);
-						LegRow l1 = new LegRow(accOpt.mainMode(), accOpt.carRole(), oll, st1, depTime, depTime + time1);
-						LegRow l2 = new LegRow(ETransport.TRAIN.getId(), null, st1, st2, depTime + time1, depTime + time2);
-						LegRow l3 = new LegRow(egrOpt.mainMode(), egrOpt.carRole(), st2, dll, depTime + time2, arrTime);
-						trips.add(new TripRow(
-								i, i + 1, depTime, arrTime, ETransport.TRAIN.getId(), null, distance, null, 0,
-								List.of(l1, l2, l3)));
-						stayEnd[i - 1] = depTime;
-						stayStart[i] = arrTime;
+						if (nextOption != ModeOption.RAIL) {
+							if (startsRound) {
+								vehicleRule.took(nextOption);
+							}
+							long travelTime = (long) (distance / Speed.get(nextOption.transport(), prop));
+							long depTime = next.transitionS() - travelTime;
+							long arrTime = depTime + travelTime;
+							LegRow leg = new LegRow(
+									nextOption.mainMode(), nextOption.carRole(), oll, dll, depTime, arrTime);
+							trips.add(new TripRow(
+									i, i + 1, depTime, arrTime,
+									nextOption.mainMode(), nextOption.carRole(),
+									distance, null, 0, List.of(leg)));
+							stayEnd[i - 1] = depTime;
+							stayStart[i] = arrTime;
+						} else {
+							ModeOption accOpt = accOnStation
+									? ModeOption.WALK
+									: modeAcs.getOption(Roulette.choice(accAllowed, stream.nextDouble()));
+							if (startsRound) {
+								if (leavesHome) {
+									vehicleRule.tookRailFromHome(accOpt, station1);
+								} else {
+									vehicleRule.took(ModeOption.RAIL);
+								}
+							}
+							long time1 = accOnStation ? 0L : (long) (accDist / Speed.get(accOpt.transport(), prop));
+
+							double railDist = DistanceUtils.distance(station1, station2);
+							long time2 = time1 + (long) (railDist / Speed.get(ModeOption.RAIL.transport(), prop));
+
+							ModeOption egrOpt = egrOnStation
+									? ModeOption.WALK
+									: modeAcs.getOption(Roulette.choice(egrAllowed, stream.nextDouble()));
+							long travelTime = time2 + (egrOnStation
+									? 0L
+									: (long) (egrDist / Speed.get(egrOpt.transport(), prop)));
+
+							long depTime = next.transitionS() - travelTime;
+							long arrTime = depTime + travelTime;
+							GLonLat st1 = new GLonLat(station1.getLon(), station1.getLat(), gcode);
+							GLonLat st2 = new GLonLat(station2.getLon(), station2.getLat(), gcode);
+							LegRow l1 = new LegRow(
+									accOpt.mainMode(), accOpt.carRole(), oll, st1, depTime, depTime + time1);
+							LegRow l2 = new LegRow(
+									ETransport.TRAIN.getId(), null, st1, st2, depTime + time1, depTime + time2);
+							LegRow l3 = new LegRow(
+									egrOpt.mainMode(), egrOpt.carRole(), st2, dll, depTime + time2, arrTime);
+							trips.add(new TripRow(
+									i, i + 1, depTime, arrTime, ETransport.TRAIN.getId(), null, distance, null, 0,
+									List.of(l1, l2, l3)));
+							stayEnd[i - 1] = depTime;
+							stayStart[i] = arrTime;
+						}
 					}
 				} else {
 					stayEnd[i - 1] = next.transitionS();

@@ -160,6 +160,7 @@ public class ModeMenuTest {
 		StringBuilder sb1 = new StringBuilder(header);
 		for (int dist = 2; dist <= 13; dist++) {
 			sb1.append("1,1,1,2,").append(dist).append(",5,0,0,0,0,0,0,0.0,1.0,0.0,1.0,0.0,0.0,0.0,0.0\n");
+			sb1.append("1,1,1,2,").append(dist).append(",1,0,0,0,0,0,0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,1.0\n");
 		}
 		Files.writeString(driverOnlyCsv, sb1.toString(), StandardCharsets.UTF_8);
 

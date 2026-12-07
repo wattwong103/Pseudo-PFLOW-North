@@ -223,7 +223,7 @@ public class CarSplitTest {
 							.append(",0,0,0,0,0,0,0.0,1.0,0.0,0.0,1.0,0.0,0.0,0.0\n");
 				} else if (dist == 3) {
 					sb.append("1,1,1,2,").append(dist).append(",").append(purp)
-							.append(",0,0,0,0,0,0,0.0,1.0,0.0,0.0,0.0,1.0,0.0,0.0\n");
+							.append(",0,0,0,0,0,0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,1.0\n");
 				} else {
 					sb.append("1,1,1,2,").append(dist).append(",").append(purp)
 							.append(",0,0,0,0,0,0,1.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0\n");
@@ -234,8 +234,8 @@ public class CarSplitTest {
 		ModeAccessor modes = new ModeAccessor(csv.toString());
 
 		Network stations = new Network(true, false);
-		// Home at 139.7400, 35.6800 -> ST_1 at 139.7410 (~90m, distCode 2 -> passenger)
-		// Dest at 139.7800, 35.6800 -> ST_2 at 139.7765 (~317m, distCode 3 -> motorbike)
+		// Home at 139.7400, 35.6800 -> ST_1 at 139.7410 (~90m, distCode 2 -> passenger on home side)
+		// Dest at 139.7800, 35.6800 -> ST_2 at 139.7765 (~317m, distCode 3 -> walk on far side)
 		stations.addNode(new Node("ST_1", 139.7410000, 35.6800000));
 		stations.addNode(new Node("ST_2", 139.7765000, 35.6800000));
 
@@ -246,12 +246,27 @@ public class CarSplitTest {
 		String[] outAcc = legs.get(1).split(",", -1);
 		String[] outRail = legs.get(2).split(",", -1);
 		String[] outEgr = legs.get(3).split(",", -1);
+		String[] retEgr = legs.get(6).split(",", -1);
 		assertEquals("3", outAcc[3]);
 		assertEquals("passenger", outAcc[4]);
 		assertEquals("4", outRail[3]);
 		assertEquals("", outRail[4]);
-		assertEquals("3", outEgr[3]);
-		assertEquals("motorbike", outEgr[4]);
+		assertEquals("1", outEgr[3]);
+		assertEquals("", outEgr[4]);
+		assertEquals("3", retEgr[3]);
+		assertEquals("passenger", retEgr[4]);
+
+		// Also verify motorbike role on the home-side station leg (paired on return)
+		Path motoCsv = tmp.resolve("station_moto_roles.csv");
+		String motoContent = sb.toString().replace(",0.0,1.0,0.0,0.0,1.0,0.0,0.0,0.0\n", ",0.0,1.0,0.0,0.0,0.0,1.0,0.0,0.0\n");
+		Files.writeString(motoCsv, motoContent, StandardCharsets.UTF_8);
+		RunFolder rfMoto = runSinglePersonTwoTrips(
+				tmp, "run_st_moto", new ModeAccessor(motoCsv.toString()), 35, 21, 0, 0, stations, 139.7800000);
+		List<String> motoLegs = Files.readAllLines(rfMoto.plainTablesDir(1L).resolve("legs/13/legs_13101.csv"));
+		assertEquals("3", motoLegs.get(1).split(",", -1)[3]);
+		assertEquals("motorbike", motoLegs.get(1).split(",", -1)[4]);
+		assertEquals("3", motoLegs.get(6).split(",", -1)[3]);
+		assertEquals("motorbike", motoLegs.get(6).split(",", -1)[4]);
 	}
 
 	@Test

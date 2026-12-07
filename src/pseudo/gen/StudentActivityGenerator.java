@@ -134,8 +134,9 @@ public class StudentActivityGenerator extends AbstractActivityGenerator {
 						dest = new ChosenDestination(
 								new GLonLat(pr.anchorLon, pr.anchorLat, gcode), "home", 0);
 					} else {
+						String stayGcode = japan.getCity(pr.anchorGcode) != null ? pr.anchorGcode : gcode;
 						dest = new ChosenDestination(
-								new GLonLat(pr.anchorLon, pr.anchorLat, pr.anchorGcode), "school", 0);
+								new GLonLat(pr.anchorLon, pr.anchorLat, stayGcode), "school", 0);
 					}
 				} else {
 					dropped++;

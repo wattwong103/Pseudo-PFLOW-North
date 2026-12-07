@@ -3,6 +3,7 @@ package pseudo.gen;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -55,6 +56,7 @@ import pseudo.res.GLonLat;
 import pseudo.res.GMesh;
 import pseudo.res.HouseHold;
 import pseudo.res.Person;
+import utils.Roulette;
 
 public class ActivityFailuresTest {
 
@@ -832,5 +834,228 @@ public class ActivityFailuresTest {
 		assertEquals(1, fallbackZeroPrimary.placeFallback());
 		assertEquals(139.7682, fallbackZeroPrimary.point().getLon(), 1e-9);
 		assertEquals(35.6802, fallbackZeroPrimary.point().getLat(), 1e-9);
+	}
+
+	@Test
+	public void unloaded_anchor_gcode_searches_free_moves_from_home_city(@TempDir Path tmp) throws IOException {
+		Country country = new Country();
+		City cityHome = new City(country, "13901", EPTCity.BIG3, ECity.UPPER10,
+				10.0, 1000.0, 1000.0, new LonLat(139.7000000, 35.6000000));
+		assertTrue(country.getCity("13999") == null, "anchor municipality 13999 must not be loaded");
+
+		List<Double> econ = new ArrayList<>(16);
+		for (int i = 0; i < 16; i++) {
+			econ.add(100.0);
+		}
+		double homeShopLon = 139.7010000;
+		double homeShopLat = 35.6010000;
+		GMesh homeMesh = new GMesh(MeshUtils.createMesh(3, homeShopLon, homeShopLat));
+		homeMesh.setEconomics(econ);
+		homeMesh.addRetail(new Facility(1, homeShopLon, homeShopLat, "13901", 100.0));
+		cityHome.addMesh(homeMesh);
+
+		Properties prop = new Properties();
+		prop.setProperty("run.number", "1");
+		prop.setProperty("numThreads", "1");
+		HouseholdRow hh = new HouseholdRow("13901_1", "13901", 139.7000000, 35.6000000, 16, 2, 0);
+
+		// Pupil with a school anchor in an unloaded 5-digit municipality ("13999"):
+		// SCHOOL stay keeps anchorLon/anchorLat and place_kind "school", while after-school SHOPPING
+		// searches from the home city ("13901") instead of dropping as no_destination.
+		double schoolLon = 139.7300000;
+		double schoolLat = 35.6300000;
+		Path studentMk = writeDeterministicMarkov(
+				tmp.resolve("mk_unloaded_school.csv"), Map.of(32, 3, 52, 100, 68, 1));
+		StudentActivityGenerator studentGen = new StudentActivityGenerator(
+				country,
+				Map.of(EMarkov.STUDENT1, Map.of(EGender.MALE, new MkChainAccessor(studentMk.toString()))),
+				loadFixtureMnl(),
+				null,
+				new SchoolRefAccessor(),
+				prop);
+		PersonRow pupil = new PersonRow(
+				PersonId.of("13901", 1, 2), "13901_1", "13901", 9, 1, 5, "child", 12, 0, 0,
+				"school", schoolLon, schoolLat, "13999", 1.0);
+		FailureCounts studentCounts = new FailureCounts();
+		PersonDayPlan studentPlan = studentGen.assignV33(
+				List.of(new AbstractActivityGenerator.V33PersonInput(pupil, hh, 12)),
+				studentCounts).get(0);
+		assertEquals(0, studentPlan.droppedActivities(),
+				"after-school free move must search from home city when anchor_gcode is unloaded");
+		assertEquals(0L, studentCounts.failureCount("13901", "no_destination"));
+		assertEquals(4, studentPlan.activities().size());
+		GeneratedActivity schoolAct = studentPlan.activities().get(1);
+		assertEquals(3, schoolAct.purpose());
+		assertEquals("school", schoolAct.placeKind());
+		assertEquals(0, schoolAct.placeFallback());
+		assertEquals(schoolLon, schoolAct.lon(), 1e-9);
+		assertEquals(schoolLat, schoolAct.lat(), 1e-9);
+		GeneratedActivity afterSchoolShop = studentPlan.activities().get(2);
+		assertEquals(100, afterSchoolShop.purpose());
+		assertEquals("shop", afterSchoolShop.placeKind());
+		assertEquals(0, afterSchoolShop.placeFallback());
+		assertEquals(homeShopLon, afterSchoolShop.lon(), 1e-9);
+		assertEquals(homeShopLat, afterSchoolShop.lat(), 1e-9);
+
+		// Worker with a work anchor in an unloaded 5-digit municipality ("13999"):
+		// OFFICE stay keeps anchorLon/anchorLat and place_kind "work", while after-work SHOPPING
+		// searches from the home city ("13901") instead of dropping as no_destination.
+		double workLon = 139.7400000;
+		double workLat = 35.6400000;
+		Path workerMk = writeDeterministicMarkov(
+				tmp.resolve("mk_unloaded_work.csv"), Map.of(32, 2, 52, 100, 68, 1));
+		CommuterActivityGenerator commuter = new CommuterActivityGenerator(
+				country,
+				Map.of(EMarkov.LABOR, Map.of(EGender.MALE, new MkChainAccessor(workerMk.toString()))),
+				loadFixtureMnl(),
+				null,
+				prop);
+		PersonRow worker = new PersonRow(
+				PersonId.of("13901", 1, 1), "13901_1", "13901", 35, 1, 35, "head", 21, 0, 0,
+				"work", workLon, workLat, "13999", 1.0);
+		FailureCounts workerCounts = new FailureCounts();
+		PersonDayPlan workerPlan = commuter.assignV33(
+				List.of(new AbstractActivityGenerator.V33PersonInput(worker, hh, 21)),
+				workerCounts).get(0);
+		assertEquals(0, workerPlan.droppedActivities(),
+				"after-work free move must search from home city when anchor_gcode is unloaded");
+		assertEquals(0L, workerCounts.failureCount("13901", "no_destination"));
+		assertEquals(4, workerPlan.activities().size());
+		GeneratedActivity workAct = workerPlan.activities().get(1);
+		assertEquals(2, workAct.purpose());
+		assertEquals("work", workAct.placeKind());
+		assertEquals(0, workAct.placeFallback());
+		assertEquals(workLon, workAct.lon(), 1e-9);
+		assertEquals(workLat, workAct.lat(), 1e-9);
+		GeneratedActivity afterWorkShop = workerPlan.activities().get(2);
+		assertEquals(100, afterWorkShop.purpose());
+		assertEquals("shop", afterWorkShop.placeKind());
+		assertEquals(0, afterWorkShop.placeFallback());
+		assertEquals(homeShopLon, afterWorkShop.lon(), 1e-9);
+		assertEquals(homeShopLat, afterWorkShop.lat(), 1e-9);
+	}
+
+	@Test
+	public void primary_loop_skips_mesh_with_only_zero_capacity_shops_and_throws_zero_weights_when_no_building(
+			@TempDir Path tmp) throws IOException {
+		Country country = new Country();
+		City city = new City(country, "13901", EPTCity.BIG3, ECity.UPPER10,
+				10.0, 1000.0, 1000.0, new LonLat(139.755, 35.680));
+
+		Mesh meshHeavy = MeshUtils.createMesh(3, 139.755, 35.680);
+		Mesh meshOther = MeshUtils.createMesh(3, 139.768, 35.680);
+		assertFalse(meshHeavy.getCode().equals(meshOther.getCode()),
+				"expected two distinct meshes, got " + meshHeavy.getCode());
+
+		List<Double> bigEcon = new ArrayList<>(16);
+		List<Double> smallEcon = new ArrayList<>(16);
+		for (int i = 0; i < 16; i++) {
+			bigEcon.add(10000.0);
+			smallEcon.add(10.0);
+		}
+
+		// Mesh with largest primary weight has retail shops all of capacity 0 (plus a building to prove
+		// primary-loop skip keeps searching other meshes for a real shop before falling back).
+		GMesh gHeavy = new GMesh(meshHeavy);
+		gHeavy.setEconomics(bigEcon);
+		gHeavy.addRetail(new Facility(1, 139.7551, 35.6801, "13901", 0.0));
+		gHeavy.addRetail(new Facility(2, 139.7552, 35.6802, "13901", 0.0));
+		gHeavy.addFacility(new Facility(3, 139.7553, 35.6803, "13901", 500.0));
+		city.addMesh(gHeavy);
+
+		// Another mesh has a shop with positive capacity.
+		double validShopLon = 139.7681;
+		double validShopLat = 35.6801;
+		GMesh gOther = new GMesh(meshOther);
+		gOther.setEconomics(smallEcon);
+		gOther.addRetail(new Facility(4, validShopLon, validShopLat, "13901", 100.0));
+		city.addMesh(gOther);
+
+		GLonLat origin = new GLonLat(139.755, 35.680, "13901");
+		AbstractActivityGenerator.ChosenDestination inter =
+				AbstractActivityGenerator.chooseDestinationDetailed(
+						city, ETransition.SHOPPING, EGender.MALE, () -> 0.0);
+		assertNotNull(inter);
+		assertEquals("shop", inter.placeKind());
+		assertEquals(0, inter.placeFallback());
+		assertEquals(validShopLon, inter.point().getLon(), 1e-9);
+		assertEquals(validShopLat, inter.point().getLat(), 1e-9);
+
+		AbstractActivityGenerator.ChosenDestination same =
+				AbstractActivityGenerator.chooseDestination2Detailed(
+						origin, city, ETransition.SHOPPING, EGender.MALE, 250.0, () -> 0.0);
+		assertNotNull(same);
+		assertEquals("shop", same.placeKind());
+		assertEquals(0, same.placeFallback());
+		assertEquals(validShopLon, same.point().getLon(), 1e-9);
+		assertEquals(validShopLat, same.point().getLat(), 1e-9);
+
+		Path mkFile = writeDeterministicMarkov(tmp.resolve("mk_zero_shop_skip.csv"), Map.of(36, 100, 68, 1));
+		Map<EMarkov, Map<EGender, MkChainAccessor>> mrkMap = Map.of(
+				EMarkov.NOLABOR_JUNIOR, Map.of(EGender.MALE, new MkChainAccessor(mkFile.toString())));
+		Properties prop = new Properties();
+		prop.setProperty("run.number", "1");
+		prop.setProperty("numThreads", "1");
+		NonCommuterActivityGenerator gen = new NonCommuterActivityGenerator(
+				country, mrkMap, loadFixtureMnl(), prop);
+
+		GLonLat fiveArg = gen.choiceFreeDestination(origin, ETransition.SHOPPING, EGender.MALE, 5000, () -> 0.0);
+		assertNotNull(fiveArg);
+		assertEquals("13901", fiveArg.getGcode());
+		assertEquals(validShopLon, fiveArg.getLon(), 1e-9);
+		assertEquals(validShopLat, fiveArg.getLat(), 1e-9);
+
+		HouseholdRow hh = new HouseholdRow("13901_1", "13901", 139.755, 35.680, 16, 1, 0);
+		PersonRow person = new PersonRow(
+				PersonId.of("13901", 1, 1), "13901_1", "13901", 35, 1, 35, "head", 23, 0, 0,
+				null, null, null, null, 1.0);
+		FailureCounts counts = new FailureCounts();
+		PersonDayPlan plan = gen.assignV33(
+				List.of(new AbstractActivityGenerator.V33PersonInput(person, hh, 23)), counts).get(0);
+		assertEquals(0, plan.droppedActivities(), "SHOPPING must skip zero-capacity mesh and pick other mesh's shop");
+		assertEquals(0L, counts.failureCount("13901", "zero_weights"));
+		assertEquals(0L, counts.noteCount("13901", "place_fallback"));
+		assertEquals(3, plan.activities().size());
+		GeneratedActivity shop = plan.activities().get(1);
+		assertEquals(100, shop.purpose());
+		assertEquals("shop", shop.placeKind());
+		assertEquals(0, shop.placeFallback());
+		assertEquals(validShopLon, shop.lon(), 1e-9);
+		assertEquals(validShopLat, shop.lat(), 1e-9);
+
+		// A city whose only shops have capacity 0 and that has no building drops SHOPPING as zero_weights.
+		Country countryZero = new Country();
+		City cityZero = new City(countryZero, "13902", EPTCity.BIG3, ECity.UPPER10,
+				10.0, 1000.0, 1000.0, new LonLat(139.755, 35.680));
+		GMesh gOnlyZeroShop = new GMesh(meshHeavy);
+		gOnlyZeroShop.setEconomics(bigEcon);
+		gOnlyZeroShop.addRetail(new Facility(10, 139.7551, 35.6801, "13902", 0.0));
+		cityZero.addMesh(gOnlyZeroShop);
+
+		GLonLat originZero = new GLonLat(139.755, 35.680, "13902");
+		assertThrows(Roulette.NoWeight.class,
+				() -> AbstractActivityGenerator.chooseDestinationDetailed(
+						cityZero, ETransition.SHOPPING, EGender.MALE, () -> 0.0));
+		assertThrows(Roulette.NoWeight.class,
+				() -> AbstractActivityGenerator.chooseDestination2Detailed(
+						originZero, cityZero, ETransition.SHOPPING, EGender.MALE, 250.0, () -> 0.0));
+
+		NonCommuterActivityGenerator genZero = new NonCommuterActivityGenerator(
+				countryZero, mrkMap, loadFixtureMnl(), prop);
+		assertThrows(Roulette.NoWeight.class,
+				() -> genZero.choiceFreeDestination(originZero, ETransition.SHOPPING, EGender.MALE, 5000, () -> 0.0));
+
+		HouseholdRow hhZero = new HouseholdRow("13902_1", "13902", 139.755, 35.680, 16, 1, 0);
+		PersonRow personZero = new PersonRow(
+				PersonId.of("13902", 1, 1), "13902_1", "13902", 35, 1, 35, "head", 23, 0, 0,
+				null, null, null, null, 1.0);
+		FailureCounts countsZero = new FailureCounts();
+		PersonDayPlan planZero = genZero.assignV33(
+				List.of(new AbstractActivityGenerator.V33PersonInput(personZero, hhZero, 23)), countsZero).get(0);
+		assertEquals(1, planZero.droppedActivities());
+		assertEquals(2, planZero.activities().size(), "SHOPPING dropped; initial and final HOME stays remain");
+		assertEquals(1L, countsZero.failureCount("13902", "zero_weights"));
+		assertEquals(0L, countsZero.failureCount("13902", "no_destination"));
+		assertEquals(1L, countsZero.noteCount("13902", "dropped_activities"));
 	}
 }

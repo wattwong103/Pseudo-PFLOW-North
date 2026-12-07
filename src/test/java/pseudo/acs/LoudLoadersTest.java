@@ -1,5 +1,6 @@
 package pseudo.acs;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -87,6 +88,42 @@ public class LoudLoadersTest {
 		RuntimeException ex = assertThrows(RuntimeException.class,
 				() -> acs.load(broken.toString(), ELabor.PRIMARY_SCHOOL));
 		assertNamesFile(ex, broken);
+	}
+
+	@Test
+	public void school_ref_loader_refuses_non_five_digit_gcodes(@TempDir Path tmp) throws IOException {
+		Path shortGcode = tmp.resolve("short_gcode_primary_01.csv");
+		Files.writeString(shortGcode,
+				"household_id,gcode,lon,lat\n"
+						+ "13101_1,13101,139.7315000,35.6872000\n"
+						+ "01101_1,1101,141.3545000,43.0618000\n",
+				StandardCharsets.UTF_8);
+		SchoolRefAccessor acs = new SchoolRefAccessor();
+		IllegalArgumentException exShort = assertThrows(IllegalArgumentException.class,
+				() -> acs.load(shortGcode.toString(), ELabor.PRIMARY_SCHOOL));
+		assertNamesFile(exShort, shortGcode);
+		assertTrue(exShort.getMessage().contains("line 3"),
+				"expected exception message to name line 3, got: " + exShort.getMessage());
+
+		Path floatGcode = tmp.resolve("float_gcode_secondary_13.csv");
+		Files.writeString(floatGcode,
+				"household_id,gcode,lon,lat\n"
+						+ "13101_1,13101.0,139.7315000,35.6872000\n",
+				StandardCharsets.UTF_8);
+		IllegalArgumentException exFloat = assertThrows(IllegalArgumentException.class,
+				() -> acs.load(floatGcode.toString(), ELabor.SECONDARY_SCHOOL));
+		assertNamesFile(exFloat, floatGcode);
+		assertTrue(exFloat.getMessage().contains("line 2"),
+				"expected exception message to name line 2, got: " + exFloat.getMessage());
+
+		Path leadingZero = tmp.resolve("leading_zero_primary_01.csv");
+		Files.writeString(leadingZero,
+				"household_id,gcode,lon,lat\n"
+						+ "01101_1,01101,141.3545000,43.0618000\n",
+				StandardCharsets.UTF_8);
+		acs.load(leadingZero.toString(), ELabor.PRIMARY_SCHOOL);
+		assertNotNull(acs.getId(ELabor.PRIMARY_SCHOOL, "01101_1"));
+		assertEquals("01101", acs.getId(ELabor.PRIMARY_SCHOOL, "01101_1").getGcode());
 	}
 
 	@Test

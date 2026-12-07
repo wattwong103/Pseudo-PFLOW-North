@@ -69,6 +69,30 @@ public class ModeMenuTest {
 	}
 
 	@Test
+	public void passenger_needs_another_member_with_a_car() {
+		// Order: WALK, BICYCLE, CAR_DRIVER, CAR_PASSENGER, MOTORBIKE, BUS, RAIL
+		List<Double> raw = Arrays.asList(0.20, 0.10, 0.30, 0.25, 0.05, 0.05, 0.05);
+
+		// Household of 1 car member who IS the person (carMembers - carAccess = 1 - 1 = 0) -> passenger share 0
+		List<Double> soleCarOwner = ModeMenu.allowed(raw, person(40, 1, 0), household(2, 1), Collections.emptySet());
+		assertEquals(0.0, soleCarOwner.get(ModeOption.CAR_PASSENGER.ordinal()), 1e-12);
+		assertTrue(soleCarOwner.get(ModeOption.CAR_DRIVER.ordinal()) > 0.0);
+
+		// Household with 0 car members and non-owner (0 - 0 = 0) -> passenger share 0
+		List<Double> zeroCarHousehold = ModeMenu.allowed(raw, person(12, 0, 0), household(3, 0), Collections.emptySet());
+		assertEquals(0.0, zeroCarHousehold.get(ModeOption.CAR_PASSENGER.ordinal()), 1e-12);
+
+		// Non-owner in household with 1 car member (1 - 0 = 1) -> passenger share kept
+		List<Double> nonOwnerWithCarMember = ModeMenu.allowed(raw, person(12, 0, 0), household(3, 1), Collections.emptySet());
+		assertEquals(0.25 / 0.70, nonOwnerWithCarMember.get(ModeOption.CAR_PASSENGER.ordinal()), 1e-12);
+
+		// Car owner in household with 2 car members (2 - 1 = 1) -> both driver and passenger kept
+		List<Double> twoCarHousehold = ModeMenu.allowed(raw, person(40, 1, 0), household(3, 2), Collections.emptySet());
+		assertEquals(0.30, twoCarHousehold.get(ModeOption.CAR_DRIVER.ordinal()), 1e-12);
+		assertEquals(0.25, twoCarHousehold.get(ModeOption.CAR_PASSENGER.ordinal()), 1e-12);
+	}
+
+	@Test
 	public void the_rest_is_renormalised_to_one() {
 		List<Double> raw = Arrays.asList(0.20, 0.10, 0.50, 0.05, 0.05, 0.04, 0.06);
 		List<Double> allowed = ModeMenu.allowed(raw, person(40, 0, 0), household(2, 1), Collections.emptySet());

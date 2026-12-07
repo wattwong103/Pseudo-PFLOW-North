@@ -427,6 +427,7 @@ public class PlainStepWiringTest {
 			PersonDay buildPlainPersonDay(
 					PersonDayInput dayIn,
 					PersonRow person,
+					HouseholdRow household,
 					String gcode,
 					EPTCity cityType,
 					long runNumber,
@@ -434,7 +435,7 @@ public class PlainStepWiringTest {
 				if (person.personId == failingPersonId) {
 					throw new IllegalStateException("injected person day failure for " + failingPersonId);
 				}
-				return super.buildPlainPersonDay(dayIn, person, gcode, cityType, runNumber, failureCounts);
+				return super.buildPlainPersonDay(dayIn, person, household, gcode, cityType, runNumber, failureCounts);
 			}
 		};
 

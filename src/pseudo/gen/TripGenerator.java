@@ -816,9 +816,16 @@ public class TripGenerator {
 
 				List<PersonDayInput> handoffDays = ActivityHandoffAccessor.read(
 						actFile, run.daysInFile(runNumber, gcode));
+				Map<String, HouseholdRow> householdsById =
+						PersonsTableAccessor.readHouseholds(run.householdsFile(gcode));
 				List<PersonRow> personRows = PersonsTableAccessor.readPersons(run.personsFile(gcode));
 				Map<Long, PersonRow> personsById = new LinkedHashMap<>(personRows.size() * 2);
 				for (PersonRow pr : personRows) {
+					if (!householdsById.containsKey(pr.householdId)) {
+						throw new IllegalStateException(
+								"Household " + pr.householdId + " of person " + pr.personId
+										+ " missing from households_" + gcode + ".csv");
+					}
 					personsById.put(pr.personId, pr);
 				}
 				if (personsById.size() != handoffDays.size()) {
@@ -850,8 +857,9 @@ public class TripGenerator {
 							List<PersonDay> built = new ArrayList<>(slice.size());
 							for (PersonDayInput d : slice) {
 								PersonRow pr = personsById.get(d.personId());
+								HouseholdRow hh = householdsById.get(pr.householdId);
 								PersonDay pd = generator.buildPlainPersonDay(
-										d, pr, gcode, cityType, runNumber, failureCounts);
+										d, pr, hh, gcode, cityType, runNumber, failureCounts);
 								writer.add(pd);
 								built.add(pd);
 							}

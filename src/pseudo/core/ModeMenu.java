@@ -55,6 +55,7 @@ public final class ModeMenu {
 			int drivingAge) {
 		Objects.requireNonNull(shares, "shares");
 		Objects.requireNonNull(p, "person");
+		Objects.requireNonNull(h, "household");
 		ModeOption[] options = ModeOption.values();
 		if (shares.size() != options.length) {
 			throw new IllegalArgumentException(
@@ -73,6 +74,11 @@ public final class ModeMenu {
 		// C2: only a person with car_access == 1 aged >= driving.age may choose CAR_DRIVER
 		if (p.carAccess != 1 || p.age < drivingAge) {
 			weights[ModeOption.CAR_DRIVER.ordinal()] = 0.0;
+		}
+
+		// C3: only a person with another household member holding car_access == 1 may choose CAR_PASSENGER
+		if (h.carMembers - p.carAccess < 1) {
+			weights[ModeOption.CAR_PASSENGER.ordinal()] = 0.0;
 		}
 
 		if (closed != null && !closed.isEmpty()) {

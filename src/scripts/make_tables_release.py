@@ -259,6 +259,7 @@ def _build_settings(layered_props: dict[str, str]) -> tuple[dict, dict[str, int]
         "inputDir",
         "outputDir",
         "busStopDir",
+        "networkDir",
     }
 
     resolved: dict[str, str] = {}

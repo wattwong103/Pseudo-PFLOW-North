@@ -1,0 +1,192 @@
+package pseudo.core;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Properties;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import jp.ac.ut.csis.pflow.geom2.LonLat;
+import jp.ac.ut.csis.pflow.routing4.res.Network;
+import pseudo.acs.ActivityHandoffAccessor;
+import pseudo.acs.ActivityHandoffAccessor.ActivityRow;
+import pseudo.acs.ActivityHandoffAccessor.PersonDayInput;
+import pseudo.acs.PersonsTableAccessor;
+import pseudo.acs.PersonsTableAccessor.HouseholdRow;
+import pseudo.acs.PersonsTableAccessor.PersonRow;
+import pseudo.gen.TripGenerator;
+import pseudo.res.GLonLat;
+
+public class BusStopsTest {
+
+	private static Path writeBusStopZip(Path zipFile, String entryName, List<double[]> latLonPairs)
+			throws IOException {
+		Files.createDirectories(zipFile.getParent());
+		StringBuilder xml = new StringBuilder();
+		xml.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+		xml.append("<ksj:Dataset xmlns:ksj=\"http://nlftp.mlit.go.jp/ksj/schemas/ksj-app\" ")
+				.append("xmlns:gml=\"http://www.opengis.net/gml/3.2\">\n");
+		int idx = 1;
+		for (double[] pair : latLonPairs) {
+			xml.append(String.format("  <gml:Point gml:id=\"n%d\"><gml:pos>%.7f %.7f</gml:pos></gml:Point>\n",
+					idx++, pair[0], pair[1]));
+		}
+		xml.append("</ksj:Dataset>\n");
+
+		try (OutputStream os = Files.newOutputStream(zipFile);
+				ZipOutputStream zos = new ZipOutputStream(os, StandardCharsets.UTF_8)) {
+			ZipEntry meta = new ZipEntry("KS-META-P11-22_13.xml");
+			zos.putNextEntry(meta);
+			zos.write("<meta/>".getBytes(StandardCharsets.UTF_8));
+			zos.closeEntry();
+
+			ZipEntry mainXml = new ZipEntry(entryName);
+			zos.putNextEntry(mainXml);
+			zos.write(xml.toString().getBytes(StandardCharsets.UTF_8));
+			zos.closeEntry();
+		}
+		return zipFile;
+	}
+
+	@Test
+	public void nearest_stop_within_reach(@TempDir Path tmp) throws IOException {
+		Path busDir = tmp.resolve("bus_stop");
+		// Three stops:
+		//   S1 at (139.7400, 35.6800)
+		//   S2 at (139.7420, 35.6800) (~181 m east of S1)
+		//   duplicate of S1 (should be deduplicated)
+		//   S3 symmetrical to S1 across lon=139.7390: at (139.7380, 35.6800) for tie-break test
+		writeBusStopZip(busDir.resolve("P11-22_13_GML.zip"), "P11-22_13_GML/P11-22_13.xml", List.of(
+				new double[]{35.6800000, 139.7400000},
+				new double[]{35.6800000, 139.7420000},
+				new double[]{35.6800000, 139.7400000},
+				new double[]{35.6800000, 139.7380000}));
+
+		BusStops stops = BusStops.load(busDir, List.of("13"));
+		assertEquals(3, stops.size());
+
+		// Query ~90 m from S2 -> picks S2 within 500 m
+		GLonLat nearS2 = stops.nearest(new GLonLat(139.7415000, 35.6800000, "13101"), 500.0);
+		assertNotNull(nearS2);
+		assertEquals(139.7420000, nearS2.getLon(), 1e-7);
+		assertEquals(35.6800000, nearS2.getLat(), 1e-7);
+
+		// Query > 500 m away (~900 m north) -> null
+		GLonLat tooFar = stops.nearest(new GLonLat(139.7400000, 35.6885000, "13101"), 500.0);
+		assertNull(tooFar);
+
+		// Exact equal-distance midpoint between S1 (loaded first, lon 139.7400) and S3 (loaded third, lon 139.7380)
+		GLonLat tie = stops.nearest(new GLonLat(139.7390000, 35.6800000, "13101"), 500.0);
+		assertNotNull(tie);
+		assertEquals(139.7400000, tie.getLon(), 1e-7);
+
+		// Setting validation for max.busstop.search.distance
+		Properties valid = new Properties();
+		valid.setProperty("max.busstop.search.distance", "500.0");
+		assertEquals(500.0, BusStops.resolveMaxSearchDistanceM(valid), 1e-9);
+
+		assertThrows(IllegalArgumentException.class, () -> BusStops.resolveMaxSearchDistanceM(new Properties()));
+		for (String bad : new String[]{"", "0", "-10", "NaN", "abc"}) {
+			Properties p = new Properties();
+			p.setProperty("max.busstop.search.distance", bad);
+			assertThrows(IllegalArgumentException.class, () -> BusStops.resolveMaxSearchDistanceM(p));
+		}
+	}
+
+	@Test
+	public void missing_bus_stop_file_stops_the_run(@TempDir Path tmp) throws IOException {
+		Path emptyBusDir = tmp.resolve("missing_bus_dir");
+		Files.createDirectories(emptyBusDir);
+
+		IllegalStateException directEx = assertThrows(
+				IllegalStateException.class,
+				() -> BusStops.load(emptyBusDir, List.of("13")));
+		assertTrue(directEx.getMessage().contains("P11-22_13_GML.zip"),
+				"Expected missing file name in message, got: " + directEx.getMessage());
+
+		// Also verify full TripGenerator.generatePlain(rf, prop, 1L) stops loudly when bus-stop file is absent (R9).
+		Path procDir = tmp.resolve("proc");
+		Files.createDirectories(procDir.resolve("bus_stop"));
+		Files.createDirectories(procDir.resolve("network"));
+		Files.writeString(procDir.resolve("city_boundary.csv"),
+				"gcode,daitoshi,pop,area,pop_ratio,office_ratio,lon,lat\n"
+						+ "13101,t,100000,10.0,10000.0,10000.0,139.7400000,35.6800000\n",
+				StandardCharsets.UTF_8);
+		Files.writeString(procDir.resolve("base_station.csv"),
+				"station_id,lon,lat\nST1,139.7400000,35.6800000\n",
+				StandardCharsets.UTF_8);
+		Files.writeString(procDir.resolve("network/railnetwork.tsv"),
+				"1\t101\t102\t1200.0\t139.7400000\t35.6800000\t139.7500000\t35.6800000\t"
+						+ "LINESTRING (139.7400000 35.6800000, 139.7500000 35.6800000)\n",
+				StandardCharsets.UTF_8);
+
+		StringBuilder modeCsv = new StringBuilder(
+				"h0,city,gender,age,dist,purpose,c6,c7,c8,c9,c10,c11,rail,car_total,bus,driver,passenger,motorbike,bicycle,walk\n");
+		for (int c : new int[]{1, 2}) {
+			for (int g : new int[]{1, 2}) {
+				for (int a = 1; a <= 4; a++) {
+					for (int d = 2; d <= 13; d++) {
+						for (int p : new int[]{1, 2, 5}) {
+							modeCsv.append(String.format(
+									"1,%d,%d,%d,%d,%d,0,0,0,0,0,0,0,0,0,0,0,0,0,1.0\n", c, g, a, d, p));
+						}
+					}
+				}
+			}
+		}
+		Files.writeString(procDir.resolve("act_transport.csv"), modeCsv.toString(), StandardCharsets.UTF_8);
+
+		Path runDir = tmp.resolve("run_missing_bus");
+		Files.createDirectories(runDir);
+		Files.writeString(runDir.resolve("run_facts.start.json"), "{\"clean\":true}\n", StandardCharsets.UTF_8);
+
+		Properties prop = new Properties();
+		prop.setProperty("v33.run.dir", runDir.toAbsolutePath().toString());
+		prop.setProperty("inputDir", procDir.toAbsolutePath().toString());
+		prop.setProperty("busStopDir", emptyBusDir.toAbsolutePath().toString());
+		prop.setProperty("run.number", "1");
+		prop.setProperty("numThreads", "1");
+		prop.setProperty("max.walk.distance", "3000");
+		prop.setProperty("max.station.search.distance", "5000");
+		prop.setProperty("max.busstop.search.distance", "500.0");
+		prop.setProperty("motorbike.age", "16");
+		prop.setProperty("cycling.age", "6");
+		prop.setProperty("train.service.start", "18000");
+		prop.setProperty("speed.bus", "11.0");
+		prop.setProperty("max.time", "108000");
+
+		RunFolder rf = RunFolder.open(prop);
+		long pid = 13101000000101L;
+		PersonsTableAccessor.writeHouseholds(rf.householdsFile("13101"), List.of(
+				new HouseholdRow("13101_1", "13101", 139.7400000, 35.6800000, 16, 1, 0)));
+		PersonsTableAccessor.writePersons(rf.personsFile("13101"), List.of(
+				new PersonRow(pid, "13101_1", "13101", 35, 1, 35, "head", 21, 0, 0,
+						"work", 139.7500000, 35.6800000, "13101", 1.0)));
+		ActivityHandoffAccessor.write(
+				rf.activitiesFile(1L, "13101"),
+				rf.daysInFile(1L, "13101"),
+				List.of(new PersonDayInput(pid, 21, 0, List.of(
+						new ActivityRow(pid, 1, 0L, 1, 139.7400000, 35.6800000, "home", 0),
+						new ActivityRow(pid, 2, 32400L, 2, 139.7500000, 35.6800000, "work", 0),
+						new ActivityRow(pid, 3, 64800L, 1, 139.7400000, 35.6800000, "home", 0)))));
+
+		IllegalStateException runEx = assertThrows(
+				IllegalStateException.class,
+				() -> TripGenerator.generatePlain(rf, prop, 1L));
+		assertTrue(runEx.getMessage().contains("P11-22_13_GML.zip"),
+				"Expected missing P11-22_13_GML.zip in error, got: " + runEx.getMessage());
+	}
+}

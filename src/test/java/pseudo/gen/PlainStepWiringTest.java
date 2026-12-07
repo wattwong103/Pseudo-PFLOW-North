@@ -70,6 +70,7 @@ public class PlainStepWiringTest {
 		prop.setProperty("numThreads", Integer.toString(numThreads));
 		prop.setProperty("max.walk.distance", "3000");
 		prop.setProperty("max.station.search.distance", "5000");
+		prop.setProperty("max.busstop.search.distance", "500.0");
 		prop.setProperty("motorbike.age", "16");
 		prop.setProperty("cycling.age", "6");
 		prop.setProperty("train.service.start", "18000");

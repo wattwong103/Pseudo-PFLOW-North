@@ -94,6 +94,7 @@ public class DayClockTest {
 		p.setProperty("speed.bus", "11.0");
 		p.setProperty("max.walk.distance", "3000.0");
 		p.setProperty("max.station.search.distance", "5000.0");
+		p.setProperty("max.busstop.search.distance", "500.0");
 		p.setProperty("driving.age", "18");
 		p.setProperty("motorbike.age", "16");
 		p.setProperty("cycling.age", "6");

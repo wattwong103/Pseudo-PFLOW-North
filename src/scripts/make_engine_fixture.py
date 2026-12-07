@@ -26,8 +26,13 @@ from __future__ import annotations
 
 import argparse
 import csv
+import io
+import math
 from pathlib import Path
 import sys
+import zipfile
+
+import tables_distance
 
 PURPOSES = (1, 2, 3, 4, 100, 200, 300, 400, 500)
 TRANSITIONS = (0, 1, 2, 3, 100, 200, 300, 400, 500)
@@ -573,6 +578,153 @@ def write_fixture(dest: Path) -> None:
     ]
     for filename, variant in markov_specs:
         _write_csv(proc / "markov" / filename, None, _build_markov_rows(variant))
+
+    # 9. Bus stops (KSJ P11-22 GML zip) & rail/road networks (S3 Tasks 9-11)
+    _write_bus_stop_zip(proc / "bus_stop" / "P11-22_13_GML.zip")
+    _write_rail_network(proc / "network" / "railnetwork.tsv")
+    _write_road_networks(proc / "network")
+
+
+def _write_bus_stop_zip(zip_path: Path) -> None:
+    """Write a deterministic synthetic P11-22_13_GML.zip covering fixture clusters A-D
+    while leaving distant NE corner (139.7950, 35.7150) > 500 m from any stop."""
+    zip_path.parent.mkdir(parents=True, exist_ok=True)
+    stops: list[tuple[float, float]] = []
+    # Cluster A (13101 NW)
+    for lon in (139.7255, 139.7295, 139.7335, 139.7375):
+        for lat in (35.6845, 35.6875, 35.6905):
+            stops.append((lon, lat))
+    # Cluster B (13101 Central)
+    for lon in (139.7495, 139.7535, 139.7575, 139.7615):
+        for lat in (35.6765, 35.6795, 35.6825):
+            stops.append((lon, lat))
+    # Cluster C (13101/13102 NE)
+    for lon in (139.7740, 139.7780, 139.7820, 139.7860):
+        for lat in (35.6930, 35.6960, 35.6990):
+            stops.append((lon, lat))
+    # Cluster D (13102 SW)
+    for lon in (139.7035, 139.7070, 139.7105):
+        for lat in (35.6525, 35.6550, 35.6575):
+            stops.append((lon, lat))
+    # Household 16..30 spread points
+    for lon in (139.7265, 139.7385, 139.7505, 139.7625, 139.7745):
+        for lat in (35.6775, 35.6860, 35.6945):
+            stops.append((lon, lat))
+
+    lines = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<ksj:Dataset xmlns:ksj="http://nlftp.mlit.go.jp/ksj/schemas/ksj-app" '
+        'xmlns:gml="http://www.opengis.net/gml/3.2">',
+    ]
+    for idx, (lon, lat) in enumerate(stops, start=1):
+        lines.append(f'  <gml:Point gml:id="n{idx}"><gml:pos>{lat:.7f} {lon:.7f}</gml:pos></gml:Point>')
+    lines.append("</ksj:Dataset>")
+    xml_bytes = ("\n".join(lines) + "\n").encode("utf-8")
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zinfo = zipfile.ZipInfo("P11-22_13.xml", date_time=(2020, 1, 1, 0, 0, 0))
+        zinfo.compress_type = zipfile.ZIP_DEFLATED
+        zinfo.external_attr = 0o644 << 16
+        zf.writestr(zinfo, xml_bytes)
+    zip_path.write_bytes(buf.getvalue())
+
+
+def _write_rail_network(rail_path: Path) -> None:
+    """Write a 9-column WKT railnetwork.tsv connecting the 4 fixture stations along curved lines."""
+    rail_path.parent.mkdir(parents=True, exist_ok=True)
+    nodes = {
+        101: (139.7285000, 35.6862000),  # ST13101A
+        102: (139.7565000, 35.6795000),  # ST13101B
+        103: (139.7815000, 35.6962000),  # ST13102A
+        104: (139.7080000, 35.6558000),  # ST13102B
+        105: (139.7420000, 35.6835000),  # mid-line bend node
+    }
+    segments = [
+        (1, 104, 101, (139.7160000, 35.6730000)),
+        (2, 101, 105, (139.7350000, 35.6870000)),
+        (3, 105, 102, (139.7495000, 35.6785000)),
+        (4, 102, 103, (139.7695000, 35.6850000)),
+    ]
+    out_lines: list[str] = []
+    for gid, u, v, (mx, my) in segments:
+        x0, y0 = nodes[u]
+        x1, y1 = nodes[v]
+        poly_len = (
+            tables_distance.straight_m(x0, y0, mx, my)
+            + tables_distance.straight_m(mx, my, x1, y1)
+        )
+        length = round(poly_len * 1.05, 1)
+        wkt = f"LINESTRING ({x0:.7f} {y0:.7f}, {mx:.7f} {my:.7f}, {x1:.7f} {y1:.7f})"
+        out_lines.append(
+            f"{gid}\t{u}\t{v}\t{length:.1f}\t{x0:.7f}\t{y0:.7f}\t{x1:.7f}\t{y1:.7f}\t{wkt}"
+        )
+    rail_path.write_text("\n".join(out_lines) + "\n", encoding="utf-8", newline="\n")
+
+
+def _write_road_networks(net_dir: Path) -> None:
+    """Write connected 13-column DRM TSV files drm_{11,12,13,14}.tsv meeting at shared border nodes."""
+    net_dir.mkdir(parents=True, exist_ok=True)
+    nx, ny = 9, 7
+    coords: dict[int, tuple[float, float]] = {}
+    for iy in range(ny):
+        for ix in range(nx):
+            nid = 13000 + iy * 10 + ix
+            lon = round(139.7040000 + ix * 0.0115000, 7)
+            lat = round(35.6520000 + iy * 0.0110000, 7)
+            coords[nid] = (lon, lat)
+
+    by_pref: dict[str, list[str]] = {"11": [], "12": [], "13": [], "14": []}
+    gid = 50000
+
+    def add_edge(pref: str, u: int, v: int, edge_gid: int) -> str:
+        x0, y0 = coords[u]
+        x1, y1 = coords[v]
+        chord = tables_distance.straight_m(x0, y0, x1, y1)
+        length = int(math.ceil(chord * 1.12)) + 2
+        wkt = f"LINESTRING ({x0:.7f} {y0:.7f}, {x1:.7f} {y1:.7f})"
+        row = f"{edge_gid}\t{u}\t{v}\t{length}\t2\t2\t1\t4\t0\t0\t0\t0\t{wkt}"
+        by_pref[pref].append(row)
+        return row
+
+    shared_border_row: str | None = None
+    for iy in range(ny):
+        for ix in range(nx):
+            u = 13000 + iy * 10 + ix
+            if ix + 1 < nx:
+                v = 13000 + iy * 10 + (ix + 1)
+                gid += 1
+                if iy == ny - 1:
+                    pref = "11"
+                elif ix + 1 == nx - 1 and iy > 0:
+                    pref = "12"
+                elif iy == 0:
+                    pref = "14"
+                else:
+                    pref = "13"
+                row = add_edge(pref, u, v, gid)
+                if iy == ny - 2 and ix == 3 and shared_border_row is None:
+                    shared_border_row = row
+            if iy + 1 < ny:
+                v = 13000 + (iy + 1) * 10 + ix
+                gid += 1
+                if iy + 1 == ny - 1:
+                    pref = "11"
+                elif ix == nx - 1:
+                    pref = "12"
+                elif iy == 0:
+                    pref = "14"
+                else:
+                    pref = "13"
+                add_edge(pref, u, v, gid)
+
+    if shared_border_row is not None:
+        by_pref["11"].append(shared_border_row)
+
+    for pref, rows in sorted(by_pref.items()):
+        (net_dir / f"drm_{pref}.tsv").write_text(
+            "\n".join(rows) + "\n", encoding="utf-8", newline="\n"
+        )
 
 
 def main(argv: list[str] | None = None) -> int:

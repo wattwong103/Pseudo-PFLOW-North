@@ -17,9 +17,8 @@ import pseudo.acs.MNLParamAccessor;
 import pseudo.acs.MkChainAccessor;
 import pseudo.acs.PersonAccessor;
 import pseudo.acs.SchoolRefAccessor;
-import pseudo.acs.CensusODAccessor.EType;
+import pseudo.pre.AnchorChooser;
 import pseudo.res.Activity;
-import pseudo.res.CensusOD;
 import pseudo.res.City;
 import pseudo.res.EGender;
 import pseudo.res.ELabor;
@@ -92,17 +91,7 @@ public class StudentActivityGenerator extends AbstractActivityGenerator {
 		}
 		
 		private List<String> choiceCityWithSchools(ELabor labor, Set<String> names){
-			List<String> res = new ArrayList<>();
-			for (String e : names) {
-				City city = japan.getCity(e);
-				if (city != null) {
-					List<Facility> schools = city.getSchools(labor);
-					if (schools != null && schools.size() > 0) {
-						res.add(e);
-					}
-				}
-			}
-			return res;
+			return AnchorChooser.citiesWithSchools(japan, labor, names);
 		}
 		
 		private ETransition freeTransitionFilter(ETransition transition) {
@@ -118,48 +107,16 @@ public class StudentActivityGenerator extends AbstractActivityGenerator {
 		}
 		
 		private GLonLat choiceSchool(GLonLat gloc, Person person) {
-			City city = japan.getCity(gloc.getGcode());	
 			ELabor labor = person.getLabor();
-			if (city != null) {
-				if (labor == ELabor.PRE_SCHOOL) {
-					List<Facility> schools = city.getSchools(labor);
-					if (schools != null && schools.size() > 0) {
-						int choice = (int)(getRandom()*schools.size());
-						return schools.get(choice);
-					}
-				
-				}else if (labor == ELabor.PRIMARY_SCHOOL) {
-					HouseHold household = person.getParent();
-					return (household.getPrimarySchool());
-				
-				}else if (labor == ELabor.SECONDARY_SCHOOL) {
-					HouseHold household = person.getParent();
-					return (household.getSecondarySchool());
-					
-				}else {
-					CensusOD censusOD = odAcs.get(EType.STUDENT, city.getId());
-					if (censusOD != null) {
-						EGender gender = person.getGender();
-						Set<String> names = censusOD.getDestinationNames(gender);
-						List<String> selectedNames = choiceCityWithSchools(labor, names);
-						List<Double> capacities = censusOD.getCapacities(gender, selectedNames);
-						if (capacities.size() > 0) {
-							City dcity = null;
-							{
-								int choice = Roulette.choice(capacities, getRandom());
-								String cityName = selectedNames.get(choice);
-								dcity = japan.getCity(cityName);
-							}
-							if (dcity != null) {							
-								List<Facility> schools = dcity.getSchools(labor);
-								int choice = (int) (getRandom() * schools.size());
-								return schools.get(choice);
-							}
-						}
-					}
-				}
+			if (labor == ELabor.PRIMARY_SCHOOL) {
+				HouseHold household = person.getParent();
+				return household.getPrimarySchool();
+			} else if (labor == ELabor.SECONDARY_SCHOOL) {
+				HouseHold household = person.getParent();
+				return household.getSecondarySchool();
 			}
-			return null;
+			return AnchorChooser.choiceStudentDrawnSchool(
+					japan, odAcs, gloc, person.getGender(), labor, StudentActivityGenerator.this::getRandom);
 		}
 			
 		private int createActivity(HouseHold household, Person person) {

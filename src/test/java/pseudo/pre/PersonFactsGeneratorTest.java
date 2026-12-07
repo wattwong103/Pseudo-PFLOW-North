@@ -1,0 +1,381 @@
+package pseudo.pre;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Properties;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.opengis.referencing.FactoryException;
+
+import pseudo.acs.EducationAccessor;
+import pseudo.acs.LaborAccessor;
+import pseudo.acs.PersonsTableAccessor;
+import pseudo.acs.PersonsTableAccessor.HouseholdRow;
+import pseudo.acs.PersonsTableAccessor.PersonRow;
+import pseudo.acs.PopulationAccessor;
+import pseudo.acs.PopulationAccessor.PopulationRow;
+import pseudo.core.PointFormat;
+import pseudo.core.RunFolder;
+import pseudo.pre.Sampler.Group;
+
+public class PersonFactsGeneratorTest {
+
+	private static final Path FIXTURE_ROOT = Paths.get("src", "test", "resources", "fixture_v33");
+	private static final Path FIXTURE_CENSUS = FIXTURE_ROOT.resolve("census");
+	private static final Path FIXTURE_PROC = FIXTURE_ROOT.resolve("processing");
+	private static final Path EXPECTED_DIR = Paths.get("src", "test", "resources", "fixture_v33_expected");
+	private static final Path SCHEMA_ENGINE = Paths.get(
+			"src", "scripts", "ppflow_tables_v1", "schema.engine.json");
+
+	private static Properties baseFixtureProps(Path runDir) {
+		Properties prop = new Properties();
+		prop.setProperty("v33.run.dir", runDir.toString());
+		prop.setProperty("inputDir", FIXTURE_PROC.toString() + "/");
+		prop.setProperty("population.seed", "1");
+		prop.setProperty("sampling.fraction", "0.5");
+		prop.setProperty("car.13", "0.220");
+		prop.setProperty("bike.13", "0.194");
+		prop.setProperty("school.max.distance", "5000");
+		return prop;
+	}
+
+	private static RunFolder initAndRunPopulation(Path tmp, String name, Path hhDir, long seed) throws IOException {
+		Path runDir = tmp.resolve(name);
+		Files.createDirectories(runDir);
+		Files.writeString(runDir.resolve("run_facts.start.json"), "{\"clean\":true}\n", StandardCharsets.UTF_8);
+		Properties prop = baseFixtureProps(runDir);
+		RunFolder rf = RunFolder.open(prop);
+		LaborAccessor labor = new LaborAccessor(FIXTURE_CENSUS.resolve("pre_labor_rate.csv").toString());
+		EducationAccessor edu = new EducationAccessor(FIXTURE_CENSUS.resolve("pre_enrollment_rate.csv").toString());
+		PopulationGenerator.generate(hhDir, rf, seed, labor, edu);
+		return rf;
+	}
+
+	private static List<String> schemaColumnNames(String tableName) throws IOException {
+		String json = Files.readString(SCHEMA_ENGINE, StandardCharsets.UTF_8);
+		int tableIdx = json.indexOf("\"" + tableName + "\"");
+		assertTrue(tableIdx >= 0, "table not found in schema.engine.json: " + tableName);
+		int colsIdx = json.indexOf("\"columns\"", tableIdx);
+		int openArr = json.indexOf('[', colsIdx);
+		int closeArr = json.indexOf(']', openArr);
+		String block = json.substring(openArr, closeArr);
+		Matcher m = Pattern.compile("\"name\"\\s*:\\s*\"([^\"]+)\"").matcher(block);
+		List<String> cols = new ArrayList<>();
+		while (m.find()) {
+			cols.add(m.group(1));
+		}
+		return cols;
+	}
+
+	@Test
+	public void point_format_rejects_non_finite_and_normalizes_negative_zero() {
+		Locale prev = Locale.getDefault();
+		try {
+			Locale.setDefault(Locale.FRANCE);
+			assertEquals("139.7415420", PointFormat.lonLat(139.741542));
+			assertEquals("0.0000000", PointFormat.lonLat(-0.0));
+			assertEquals("0.0000000", PointFormat.lonLat(-1e-12));
+			assertEquals("0.0", PointFormat.metres(-0.0));
+			assertEquals("0.0", PointFormat.metres(-1e-9));
+			assertEquals("123.4", PointFormat.metres(123.44));
+			assertEquals("0.000000", PointFormat.weight(-0.0));
+			assertEquals("2.000000", PointFormat.weight(2.0));
+		} finally {
+			Locale.setDefault(prev);
+		}
+
+		assertThrows(IllegalArgumentException.class, () -> PointFormat.lonLat(Double.NaN));
+		assertThrows(IllegalArgumentException.class, () -> PointFormat.lonLat(Double.POSITIVE_INFINITY));
+		assertThrows(IllegalArgumentException.class, () -> PointFormat.metres(Double.NaN));
+		assertThrows(IllegalArgumentException.class, () -> PointFormat.weight(Double.NEGATIVE_INFINITY));
+	}
+
+	@Test
+	public void tables_have_the_schema_columns_in_order(@TempDir Path tmp) throws IOException, FactoryException {
+		RunFolder rf = initAndRunPopulation(tmp, "run_schema", FIXTURE_CENSUS.resolve("kajiwara"), 1L);
+		Properties prop = baseFixtureProps(rf.dir());
+		PersonFactsGenerator.ReferenceData ref = PersonFactsGenerator.loadReferenceData(FIXTURE_PROC);
+		PersonFactsGenerator.generate(rf, prop, 1L, 0.5, ref);
+
+		String expectedHhHeader = String.join(",", schemaColumnNames("households"));
+		String expectedPersonsHeader = String.join(",", schemaColumnNames("persons"));
+
+		for (String gcode : new String[]{"13101", "13102"}) {
+			byte[] hhBytes = Files.readAllBytes(rf.householdsFile(gcode));
+			byte[] pBytes = Files.readAllBytes(rf.personsFile(gcode));
+			assertFalse(new String(hhBytes, StandardCharsets.UTF_8).contains("\r"));
+			assertFalse(new String(pBytes, StandardCharsets.UTF_8).contains("\r"));
+			assertFalse(hhBytes.length >= 3 && hhBytes[0] == (byte) 0xEF);
+			assertFalse(pBytes.length >= 3 && pBytes[0] == (byte) 0xEF);
+
+			String hhHeader = Files.readAllLines(rf.householdsFile(gcode), StandardCharsets.UTF_8).get(0);
+			String pHeader = Files.readAllLines(rf.personsFile(gcode), StandardCharsets.UTF_8).get(0);
+			assertEquals(expectedHhHeader, hhHeader);
+			assertEquals(expectedPersonsHeader, pHeader);
+
+			// Verify households key sort order is code-point order ("13101_1", "13101_10", ..., "13101_2").
+			List<String> hhKeys = new ArrayList<>(PersonsTableAccessor.readHouseholds(rf.householdsFile(gcode)).keySet());
+			for (int i = 1; i < hhKeys.size(); i++) {
+				assertTrue(hhKeys.get(i - 1).compareTo(hhKeys.get(i)) < 0,
+						"households must be sorted by household_id code point: " + hhKeys.get(i - 1) + " vs " + hhKeys.get(i));
+			}
+
+			// Verify persons key sort order is numeric person_id ascending.
+			List<PersonRow> pRows = PersonsTableAccessor.readPersons(rf.personsFile(gcode));
+			for (int i = 1; i < pRows.size(); i++) {
+				assertTrue(pRows.get(i - 1).personId < pRows.get(i).personId);
+			}
+		}
+	}
+
+	@Test
+	public void persons_holds_only_kept_persons_of_simulated_groups(@TempDir Path tmp)
+			throws IOException, FactoryException {
+		RunFolder rf = initAndRunPopulation(tmp, "run_sim_only", FIXTURE_CENSUS.resolve("kajiwara"), 1L);
+		Properties prop = baseFixtureProps(rf.dir());
+		PersonFactsGenerator.ReferenceData ref = PersonFactsGenerator.loadReferenceData(FIXTURE_PROC);
+		PersonFactsGenerator.generate(rf, prop, 1L, 0.5, ref);
+
+		for (String gcode : new String[]{"13101", "13102"}) {
+			Set<Long> fullPopIds = PopulationAccessor.read(rf.populationFile(gcode)).stream()
+					.map(r -> r.personId)
+					.collect(Collectors.toSet());
+			List<PersonRow> persons = PersonsTableAccessor.readPersons(rf.personsFile(gcode));
+			assertFalse(persons.isEmpty());
+			for (PersonRow p : persons) {
+				assertTrue(fullPopIds.contains(p.personId));
+				assertTrue(Sampler.DEFAULT_SIMULATED_LABORS.contains(p.labor),
+						"unsimulated labor leaked into persons: " + p.labor);
+			}
+		}
+	}
+
+	@Test
+	public void every_household_listed_has_a_kept_person(@TempDir Path tmp) throws IOException, FactoryException {
+		RunFolder rf = initAndRunPopulation(tmp, "run_hh_join", FIXTURE_CENSUS.resolve("kajiwara"), 1L);
+		Properties prop = baseFixtureProps(rf.dir());
+		PersonFactsGenerator.ReferenceData ref = PersonFactsGenerator.loadReferenceData(FIXTURE_PROC);
+		PersonFactsGenerator.generate(rf, prop, 1L, 0.25, ref);
+
+		for (String gcode : new String[]{"13101", "13102"}) {
+			List<PopulationRow> pop = PopulationAccessor.read(rf.populationFile(gcode));
+			Map<String, Long> fullMembersByHh = pop.stream()
+					.collect(Collectors.groupingBy(r -> r.householdId, Collectors.counting()));
+
+			Map<String, HouseholdRow> households = PersonsTableAccessor.readHouseholds(rf.householdsFile(gcode));
+			List<PersonRow> persons = PersonsTableAccessor.readPersons(rf.personsFile(gcode));
+			Set<String> personHhs = persons.stream().map(p -> p.householdId).collect(Collectors.toSet());
+
+			assertEquals(personHhs, households.keySet());
+			for (HouseholdRow hh : households.values()) {
+				assertEquals(fullMembersByHh.get(hh.householdId).intValue(), hh.members,
+						"households.members must count the full population household");
+				long keptCarHolders = persons.stream()
+						.filter(p -> p.householdId.equals(hh.householdId) && p.carAccess == 1)
+						.count();
+				assertTrue(keptCarHolders <= hh.carMembers && hh.carMembers <= hh.members);
+			}
+		}
+	}
+
+	@Test
+	public void two_runs_give_byte_identical_tables(@TempDir Path tmp) throws IOException, FactoryException {
+		RunFolder rf1 = initAndRunPopulation(tmp, "run_ident_1", FIXTURE_CENSUS.resolve("kajiwara"), 1L);
+		RunFolder rf2 = initAndRunPopulation(tmp, "run_ident_2", FIXTURE_CENSUS.resolve("kajiwara"), 1L);
+
+		PersonFactsGenerator.generate(
+				rf1, baseFixtureProps(rf1.dir()), 1L, 0.5, PersonFactsGenerator.loadReferenceData(FIXTURE_PROC));
+		PersonFactsGenerator.generate(
+				rf2, baseFixtureProps(rf2.dir()), 1L, 0.5, PersonFactsGenerator.loadReferenceData(FIXTURE_PROC));
+
+		for (String gcode : new String[]{"13101", "13102"}) {
+			assertArrayEquals(
+					Files.readAllBytes(rf1.householdsFile(gcode)),
+					Files.readAllBytes(rf2.householdsFile(gcode)));
+			assertArrayEquals(
+					Files.readAllBytes(rf1.personsFile(gcode)),
+					Files.readAllBytes(rf2.personsFile(gcode)));
+		}
+		assertArrayEquals(
+				Files.readAllBytes(rf1.personFactsFile()),
+				Files.readAllBytes(rf2.personFactsFile()));
+	}
+
+	@Test
+	public void one_city_alone_equals_the_same_city_in_a_two_city_run(@TempDir Path tmp)
+			throws IOException, FactoryException {
+		Path singleHhDir = tmp.resolve("single_13101_hh");
+		Files.createDirectories(singleHhDir);
+		Files.copy(
+				FIXTURE_CENSUS.resolve("kajiwara/13101_households.csv"),
+				singleHhDir.resolve("13101_households.csv"));
+
+		RunFolder rfAlone = initAndRunPopulation(tmp, "run_city_alone", singleHhDir, 1L);
+		RunFolder rfBoth = initAndRunPopulation(tmp, "run_city_both", FIXTURE_CENSUS.resolve("kajiwara"), 1L);
+
+		PersonFactsGenerator.ReferenceData ref = PersonFactsGenerator.loadReferenceData(FIXTURE_PROC);
+		PersonFactsGenerator.generate(rfAlone, baseFixtureProps(rfAlone.dir()), 1L, 0.5, ref);
+		PersonFactsGenerator.generate(rfBoth, baseFixtureProps(rfBoth.dir()), 1L, 0.5, ref);
+
+		assertArrayEquals(
+				Files.readAllBytes(rfAlone.householdsFile("13101")),
+				Files.readAllBytes(rfBoth.householdsFile("13101")));
+		assertArrayEquals(
+				Files.readAllBytes(rfAlone.personsFile("13101")),
+				Files.readAllBytes(rfBoth.personsFile("13101")));
+	}
+
+	@Test
+	public void kept_at_a_quarter_is_a_subset_of_kept_at_a_half(@TempDir Path tmp)
+			throws IOException, FactoryException {
+		RunFolder rfQuarter = initAndRunPopulation(tmp, "run_q25", FIXTURE_CENSUS.resolve("kajiwara"), 1L);
+		RunFolder rfHalf = initAndRunPopulation(tmp, "run_q50", FIXTURE_CENSUS.resolve("kajiwara"), 1L);
+
+		PersonFactsGenerator.ReferenceData ref = PersonFactsGenerator.loadReferenceData(FIXTURE_PROC);
+		PersonFactsGenerator.generate(rfQuarter, baseFixtureProps(rfQuarter.dir()), 1L, 0.25, ref);
+		PersonFactsGenerator.generate(rfHalf, baseFixtureProps(rfHalf.dir()), 1L, 0.5, ref);
+
+		for (String gcode : new String[]{"13101", "13102"}) {
+			Map<Long, PersonRow> halfById = PersonsTableAccessor.readPersons(rfHalf.personsFile(gcode)).stream()
+					.collect(Collectors.toMap(p -> p.personId, p -> p));
+			List<PersonRow> quarterRows = PersonsTableAccessor.readPersons(rfQuarter.personsFile(gcode));
+			assertFalse(quarterRows.isEmpty());
+			for (PersonRow q : quarterRows) {
+				PersonRow h = halfById.get(q.personId);
+				assertNotNull(h, "person kept at 0.25 must be kept at 0.50: " + q.personId);
+				assertEquals(h.carAccess, q.carAccess);
+				assertEquals(h.bicycle, q.bicycle);
+				assertEquals(h.anchorType, q.anchorType);
+				assertEquals(h.anchorLon, q.anchorLon);
+				assertEquals(h.anchorLat, q.anchorLat);
+			}
+		}
+	}
+
+	@Test
+	public void anchor_columns_are_empty_together(@TempDir Path tmp) throws IOException, FactoryException {
+		RunFolder rf = initAndRunPopulation(tmp, "run_anchors", FIXTURE_CENSUS.resolve("kajiwara"), 1L);
+		PersonFactsGenerator.ReferenceData ref = PersonFactsGenerator.loadReferenceData(FIXTURE_PROC);
+		PersonFactsGenerator.generate(rf, baseFixtureProps(rf.dir()), 1L, 1.0, ref);
+
+		boolean sawFilled = false;
+		boolean sawEmpty = false;
+		for (String gcode : new String[]{"13101", "13102"}) {
+			List<String> lines = Files.readAllLines(rf.personsFile(gcode), StandardCharsets.UTF_8);
+			for (int i = 1; i < lines.size(); i++) {
+				String[] c = lines.get(i).split(",", -1);
+				assertEquals(14, c.length);
+				boolean tEmpty = c[10].isEmpty();
+				boolean lonEmpty = c[11].isEmpty();
+				boolean latEmpty = c[12].isEmpty();
+				assertEquals(tEmpty, lonEmpty, "anchor_type and anchor_lon emptiness mismatch on row " + lines.get(i));
+				assertEquals(tEmpty, latEmpty, "anchor_type and anchor_lat emptiness mismatch on row " + lines.get(i));
+				if (tEmpty) {
+					sawEmpty = true;
+				} else {
+					sawFilled = true;
+				}
+			}
+		}
+		assertTrue(sawFilled && sawEmpty, "expected both filled and empty anchors across fixture population");
+	}
+
+	@Test
+	public void facts_file_counts_add_up_and_second_start_is_refused(@TempDir Path tmp)
+			throws IOException, FactoryException {
+		RunFolder rf = initAndRunPopulation(tmp, "run_facts_check", FIXTURE_CENSUS.resolve("kajiwara"), 1L);
+		PersonFactsGenerator.ReferenceData ref = PersonFactsGenerator.loadReferenceData(FIXTURE_PROC);
+		PersonFactsGenerator.Result res = PersonFactsGenerator.generate(
+				rf, baseFixtureProps(rf.dir()), 1L, 0.5, ref);
+
+		int keptFromGroups = res.population().stream().mapToInt(Group::kept).sum();
+		int totalPersonRows = PersonsTableAccessor.readPersons(rf.personsFile("13101")).size()
+				+ PersonsTableAccessor.readPersons(rf.personsFile("13102")).size();
+		assertEquals(keptFromGroups, totalPersonRows);
+
+		String factsJson = Files.readString(rf.personFactsFile(), StandardCharsets.UTF_8);
+		assertFalse(factsJson.contains("\r"));
+		assertTrue(factsJson.contains("\"population_seed\": 1"));
+		assertTrue(factsJson.contains("\"sampling_fraction\": 0.5"));
+		assertTrue(factsJson.contains("\"no_preschool_in_city\""));
+		assertTrue(res.schoolsBeyondSearchLimit().get("13102") >= 1);
+		assertEquals(0, res.rowsWithoutHomePoint().get("13101"));
+		assertEquals(0, res.rowsWithoutHomePoint().get("13102"));
+
+		// Review Focus #5: second run into same run folder is refused via claim("person_facts").
+		assertThrows(IllegalStateException.class,
+				() -> PersonFactsGenerator.generate(rf, baseFixtureProps(rf.dir()), 1L, 0.5, ref));
+
+		// CREATE_NEW also refuses overwriting an existing persons or households file directly.
+		List<PersonRow> existingPersons = PersonsTableAccessor.readPersons(rf.personsFile("13101"));
+		assertThrows(UncheckedIOException.class,
+				() -> PersonsTableAccessor.writePersons(rf.personsFile("13101"), existingPersons));
+		Map<String, HouseholdRow> existingHhs = PersonsTableAccessor.readHouseholds(rf.householdsFile("13101"));
+		assertThrows(UncheckedIOException.class,
+				() -> PersonsTableAccessor.writeHouseholds(rf.householdsFile("13101"), existingHhs.values()));
+
+		// Also verify committed fixture_v33_expected matches this exact seed=1, fraction=0.5 run byte-for-byte.
+		for (String gcode : new String[]{"13101", "13102"}) {
+			assertArrayEquals(
+					Files.readAllBytes(EXPECTED_DIR.resolve("tables/households/13/households_" + gcode + ".csv")),
+					Files.readAllBytes(rf.householdsFile(gcode)));
+			assertArrayEquals(
+					Files.readAllBytes(EXPECTED_DIR.resolve("tables/persons/13/persons_" + gcode + ".csv")),
+					Files.readAllBytes(rf.personsFile(gcode)));
+		}
+		assertArrayEquals(
+				Files.readAllBytes(EXPECTED_DIR.resolve("person_facts.json")),
+				Files.readAllBytes(rf.personFactsFile()));
+	}
+
+	@Test
+	public void defaults_rows_without_home_point_to_zero_and_checks_seed_mismatch(@TempDir Path tmp)
+			throws IOException, FactoryException {
+		Path runDir = tmp.resolve("run_direct_pop");
+		Files.createDirectories(runDir);
+		Files.writeString(runDir.resolve("run_facts.start.json"), "{\"clean\":true}\n", StandardCharsets.UTF_8);
+		Properties prop = baseFixtureProps(runDir);
+		prop.remove("bike.13");
+		RunFolder rf = RunFolder.open(prop);
+
+		List<PopulationRow> directRows = List.of(
+				new PopulationRow(13101000000101L, "13101_1", "13101", 1, "head", 35, 36, 1, 21,
+						139.7280000, 35.6852000, 16));
+		PopulationAccessor.write(rf.populationFile("13101"), directRows);
+		assertFalse(Files.exists(rf.populationFactsFile()));
+
+		PersonFactsGenerator.ReferenceData ref = PersonFactsGenerator.loadReferenceData(FIXTURE_PROC);
+		PersonFactsGenerator.Result res = PersonFactsGenerator.generate(rf, prop, 1L, 0.5, ref);
+		assertEquals(Map.of("13101", 0), res.rowsWithoutHomePoint());
+		assertEquals(List.of(13), res.bicycleRateMissing());
+		List<PersonRow> pRows = PersonsTableAccessor.readPersons(rf.personsFile("13101"));
+		assertEquals(1, pRows.size());
+		assertEquals(0, pRows.get(0).bicycle);
+		assertNull(pRows.get(0).anchorType == null ? pRows.get(0).anchorLon : null);
+
+		RunFolder rfMismatch = initAndRunPopulation(tmp, "run_seed_mismatch", FIXTURE_CENSUS.resolve("kajiwara"), 1L);
+		assertThrows(IllegalStateException.class,
+				() -> PersonFactsGenerator.generate(rfMismatch, baseFixtureProps(rfMismatch.dir()), 2L, 0.5, ref));
+	}
+}

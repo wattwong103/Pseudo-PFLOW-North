@@ -141,4 +141,31 @@ public class RunFolderTest {
 				dir.toAbsolutePath().normalize().resolve("population/01/population_01101.csv"),
 				rf.populationFile("01101"));
 	}
+
+	@Test
+	public void table_and_person_facts_paths_and_sorted_population_listing(@TempDir Path tmp) throws IOException {
+		Path dir = initValidRunDir(tmp, "run_tables_paths");
+		Properties prop = new Properties();
+		prop.setProperty("v33.run.dir", dir.toString());
+
+		RunFolder rf = RunFolder.open(prop);
+		Path base = dir.toAbsolutePath().normalize();
+		assertEquals(base.resolve("tables/households/13/households_13101.csv"), rf.householdsFile("13101"));
+		assertEquals(base.resolve("tables/persons/01/persons_01101.csv"), rf.personsFile("01101"));
+		assertEquals(base.resolve("facts/person_facts.json"), rf.personFactsFile());
+		assertTrue(rf.listPopulationFiles().isEmpty());
+
+		Path p13102 = rf.populationFile("13102");
+		Path p01101 = rf.populationFile("01101");
+		Path p13101 = rf.populationFile("13101");
+		Files.createDirectories(p13102.getParent());
+		Files.createDirectories(p01101.getParent());
+		Files.writeString(p13102, "h\n", StandardCharsets.UTF_8);
+		Files.writeString(p01101, "h\n", StandardCharsets.UTF_8);
+		Files.writeString(p13101, "h\n", StandardCharsets.UTF_8);
+
+		assertEquals(
+				java.util.Arrays.asList(p01101, p13101, p13102),
+				rf.listPopulationFiles());
+	}
 }

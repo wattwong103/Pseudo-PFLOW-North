@@ -44,6 +44,7 @@ public final class AnchorChooser {
 	private final MNLParamAccessor mnlAcs;
 	private final SchoolRefAccessor schRefAcs;
 	private final double schoolMaxDistance;
+	private final double minDistance;
 
 	public AnchorChooser(Country japan, CensusODAccessor odAcs, SchoolRefAccessor schRefAcs) {
 		this(japan, odAcs, null, schRefAcs, DEFAULT_SCHOOL_MAX_DISTANCE);
@@ -71,7 +72,8 @@ public final class AnchorChooser {
 			MNLParamAccessor mnlAcs,
 			SchoolRefAccessor schRefAcs,
 			Properties prop) {
-		this(japan, odAcs, mnlAcs, schRefAcs, parseSchoolMaxDistance(prop));
+		this(japan, odAcs, mnlAcs, schRefAcs,
+				parseSchoolMaxDistance(prop), AbstractActivityGenerator.parseMinDistance(prop));
 	}
 
 	public AnchorChooser(
@@ -80,6 +82,17 @@ public final class AnchorChooser {
 			MNLParamAccessor mnlAcs,
 			SchoolRefAccessor schRefAcs,
 			double schoolMaxDistance) {
+		this(japan, odAcs, mnlAcs, schRefAcs,
+				schoolMaxDistance, AbstractActivityGenerator.DEFAULT_MIN_DISTANCE);
+	}
+
+	public AnchorChooser(
+			Country japan,
+			CensusODAccessor odAcs,
+			MNLParamAccessor mnlAcs,
+			SchoolRefAccessor schRefAcs,
+			double schoolMaxDistance,
+			double minDistance) {
 		this.japan = Objects.requireNonNull(japan, "japan");
 		this.odAcs = Objects.requireNonNull(odAcs, "odAcs");
 		this.mnlAcs = mnlAcs;
@@ -88,7 +101,12 @@ public final class AnchorChooser {
 			throw new IllegalArgumentException(
 					SCHOOL_MAX_DISTANCE_KEY + " must be finite and >= 0, got " + schoolMaxDistance);
 		}
+		if (!Double.isFinite(minDistance) || minDistance <= 0.0) {
+			throw new IllegalArgumentException(
+					AbstractActivityGenerator.MIN_DISTANCE_KEY + " must be finite and > 0, got " + minDistance);
+		}
 		this.schoolMaxDistance = schoolMaxDistance;
+		this.minDistance = minDistance;
 	}
 
 	public MNLParamAccessor mnlAccessor() {
@@ -212,7 +230,7 @@ public final class AnchorChooser {
 
 		switch (labor) {
 		case WORKER:
-			return chooseWorkAnchor(japan, odAcs, home, gender, s::nextDouble);
+			return chooseWorkAnchor(japan, odAcs, home, gender, minDistance, s::nextDouble);
 		case PRE_SCHOOL:
 			return choosePreSchoolAnchor(japan, home, s::nextDouble);
 		case PRIMARY_SCHOOL:
@@ -270,6 +288,16 @@ public final class AnchorChooser {
 			GLonLat home,
 			EGender gender,
 			DoubleSupplier rng) {
+		return chooseWorkAnchor(japan, odAcs, home, gender, AbstractActivityGenerator.DEFAULT_MIN_DISTANCE, rng);
+	}
+
+	static Anchor chooseWorkAnchor(
+			Country japan,
+			CensusODAccessor odAcs,
+			GLonLat home,
+			EGender gender,
+			double minDistance,
+			DoubleSupplier rng) {
 		City city = japan.getCity(home.getGcode());
 		if (city == null) {
 			return Anchor.empty("no_commuting_row");
@@ -301,7 +329,8 @@ public final class AnchorChooser {
 			if (!city.getId().equals(dcity.getId())) {
 				office = AbstractActivityGenerator.choiceDestination(dcity, ETransition.OFFICE, gender, rng);
 			} else {
-				office = AbstractActivityGenerator.choiceDestination2(home, dcity, ETransition.OFFICE, gender, rng);
+				office = AbstractActivityGenerator.choiceDestination2(
+						home, dcity, ETransition.OFFICE, gender, minDistance, rng);
 			}
 		} catch (Roulette.NoWeight e) {
 			return Anchor.empty("no_work_destination");

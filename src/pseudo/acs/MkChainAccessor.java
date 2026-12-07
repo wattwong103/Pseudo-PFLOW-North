@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 
 import pseudo.res.EPurpose;
 import pseudo.res.ETransition;
@@ -13,10 +14,48 @@ import pseudo.res.ETransition;
 public class MkChainAccessor {
 
 	private List<Map<EPurpose,Map<ETransition, Double>>> data;
-	private static final int TIME_INTERVAL = 15 * 60;
+	public static final int REQUIRED_TIME_INTERVAL = 15 * 60;
+	public static final String TIME_INTERVAL_KEY = "activity.time.interval";
+	private static final int TIME_INTERVAL = REQUIRED_TIME_INTERVAL;
 	
 	public MkChainAccessor(String filename) {
+		this(filename, REQUIRED_TIME_INTERVAL);
+	}
+
+	public MkChainAccessor(String filename, Properties prop) {
+		this(filename, parseTimeInterval(prop));
+	}
+
+	public MkChainAccessor(String filename, int timeInterval) {
+		validateTimeInterval(timeInterval);
 		load(filename);
+	}
+
+	public static int parseTimeInterval(Properties prop) {
+		if (prop == null) {
+			return REQUIRED_TIME_INTERVAL;
+		}
+		String raw = prop.getProperty(TIME_INTERVAL_KEY);
+		if (raw == null || raw.trim().isEmpty()) {
+			return REQUIRED_TIME_INTERVAL;
+		}
+		int parsed;
+		try {
+			parsed = Integer.parseInt(raw.trim());
+		} catch (NumberFormatException e) {
+			throw new IllegalArgumentException(
+					"Invalid " + TIME_INTERVAL_KEY + ": " + raw, e);
+		}
+		validateTimeInterval(parsed);
+		return parsed;
+	}
+
+	public static void validateTimeInterval(int timeInterval) {
+		if (timeInterval != REQUIRED_TIME_INTERVAL) {
+			throw new IllegalArgumentException(
+					TIME_INTERVAL_KEY + " must be " + REQUIRED_TIME_INTERVAL
+							+ " seconds (Markov tables are binned at 15 minutes), got " + timeInterval);
+		}
 	}
 	
 	public ETransition getTransition(int index) {

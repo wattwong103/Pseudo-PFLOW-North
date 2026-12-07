@@ -6,20 +6,33 @@ import java.io.*;
 import java.util.*;
 import java.util.concurrent.Callable;
 
+import jp.ac.ut.csis.pflow.geom2.MeshUtils;
 import jp.ac.ut.csis.pflow.routing4.res.Network;
+import jp.ac.ut.csis.pflow.routing4.res.Node;
 import org.opengis.referencing.FactoryException;
 import pseudo.acs.CensusODAccessor;
 import pseudo.acs.DataAccessor;
 import pseudo.acs.MNLParamAccessor;
 import pseudo.acs.MkChainAccessor;
 import pseudo.acs.PersonAccessor;
+import pseudo.acs.PersonsTableAccessor.HouseholdRow;
+import pseudo.acs.PersonsTableAccessor.PersonRow;
+import pseudo.core.FailureCounts;
+import pseudo.core.PointFormat;
+import pseudo.core.Stream;
+import pseudo.gen.ActivityGenerator.GeneratedActivity;
+import pseudo.gen.ActivityGenerator.PersonDayPlan;
 import pseudo.pre.AnchorChooser;
 import pseudo.res.Activity;
+import pseudo.res.CensusOD;
+import pseudo.res.City;
 import pseudo.res.EGender;
 import pseudo.res.ELabor;
 import pseudo.res.EMarkov;
 import pseudo.res.EPurpose;
 import pseudo.res.ETransition;
+import pseudo.res.Facility;
+import pseudo.res.GMesh;
 import pseudo.res.HouseHold;
 import pseudo.res.Country;
 import pseudo.res.GLonLat;
@@ -30,6 +43,7 @@ import utils.Roulette;
 public class CommuterActivityGenerator extends AbstractActivityGenerator {
 
 	private final CensusODAccessor odAcs;
+	private final Map<String, List<City>> citiesByMesh;
 	
 	public CommuterActivityGenerator(Country japan,
 					Map<EMarkov,Map<EGender,MkChainAccessor>> mrkAcsMap,
@@ -45,8 +59,175 @@ public class CommuterActivityGenerator extends AbstractActivityGenerator {
 					Properties prop) {
 		super(japan, mnlAcs, mrkAcsMap, prop);
 		this.odAcs = odAcs;
+		this.citiesByMesh = indexCitiesByMesh(japan);
+	}
+
+	private static Map<String, List<City>> indexCitiesByMesh(Country japan) {
+		if (japan == null) {
+			return Collections.emptyMap();
+		}
+		List<City> sortedCities = new ArrayList<>();
+		for (Node n : japan.getCities()) {
+			if (n instanceof City) {
+				sortedCities.add((City) n);
+			}
+		}
+		sortedCities.sort(Comparator.comparing(City::getId));
+		Map<String, List<City>> index = new HashMap<>();
+		for (City city : sortedCities) {
+			for (GMesh mesh : city.getMeshes()) {
+				index.computeIfAbsent(mesh.getId(), k -> new ArrayList<>()).add(city);
+			}
+		}
+		return index;
+	}
+
+	private String resolveWorkAnchorGcode(PersonRow pr, EGender gender) {
+		String mcode = MeshUtils.createMesh(3, pr.anchorLon, pr.anchorLat).getCode();
+		List<City> meshCities = citiesByMesh.get(mcode);
+		if (meshCities == null || meshCities.isEmpty()) {
+			return pr.gcode;
+		}
+		Set<String> preferred = new HashSet<>();
+		preferred.add(pr.gcode);
+		if (odAcs != null && gender != null) {
+			CensusOD od = odAcs.get(CensusODAccessor.EType.COMMUTER, pr.gcode);
+			if (od != null) {
+				Set<String> dests = od.getDestinationNames(gender);
+				if (dests != null) {
+					preferred.addAll(dests);
+				}
+			}
+		}
+		List<City> ordered = new ArrayList<>(meshCities.size());
+		for (City c : meshCities) {
+			if (preferred.contains(c.getId())) {
+				ordered.add(c);
+			}
+		}
+		for (City c : meshCities) {
+			if (!preferred.contains(c.getId())) {
+				ordered.add(c);
+			}
+		}
+		String fmtLon = PointFormat.lonLat(pr.anchorLon);
+		String fmtLat = PointFormat.lonLat(pr.anchorLat);
+		for (City c : ordered) {
+			GMesh gm = c.getMesh(mcode);
+			if (gm != null) {
+				for (Facility f : gm.getFacilities()) {
+					if (PointFormat.lonLat(f.getLon()).equals(fmtLon)
+							&& PointFormat.lonLat(f.getLat()).equals(fmtLat)) {
+						return c.getId();
+					}
+				}
+			}
+		}
+		return ordered.get(0).getId();
 	}
 	
+	private static ETransition filterFreeTransition(ETransition transition) {
+		if (transition != ETransition.STAY
+				&& transition != ETransition.HOME
+				&& transition != ETransition.SHOPPING
+				&& transition != ETransition.EATING
+				&& transition != ETransition.HOSPITAL
+				&& transition != ETransition.FREE
+				&& transition != ETransition.BUSINESS) {
+			return ETransition.FREE;
+		}
+		return transition;
+	}
+
+	@Override
+	protected PersonDayPlan generateV33PersonDay(
+			V33PersonInput in, Stream s, FailureCounts counts) {
+		PersonRow pr = in.person();
+		HouseholdRow hh = in.household();
+		String gcode = pr.gcode;
+		boolean carAccess = pr.carAccessBool();
+		GLonLat home = new GLonLat(hh.homeLon, hh.homeLat, gcode);
+		EGender gender = EGender.getType(pr.gender);
+		MkChainAccessor mkAcs = mrkAcsMap.get(EMarkov.LABOR).get(gender);
+		boolean senior = pr.age >= 65;
+
+		List<GeneratedActivity> acts = new ArrayList<>();
+		acts.add(new GeneratedActivity(
+				1, 0L, EPurpose.HOME.getId(), home.getLon(), home.getLat(), "home", 0));
+
+		EPurpose prePurpose = EPurpose.HOME;
+		GLonLat curloc = home;
+		int dropped = 0;
+
+		for (int i = 3 * 3600; i < 24 * 3600; i += timeInterval) {
+			List<Double> probs = mkAcs.getProbs(i, prePurpose);
+			int choice = Roulette.choiceOrFirst(probs, s.nextDouble());
+			ETransition transition = mkAcs.getTransition(choice);
+			if (transition == ETransition.STAY) {
+				continue;
+			}
+
+			ChosenDestination dest;
+			EPurpose purpose;
+			if (transition == ETransition.HOME) {
+				purpose = EPurpose.HOME;
+				dest = new ChosenDestination(home, "home", 0);
+			} else if (transition == ETransition.OFFICE) {
+				purpose = EPurpose.OFFICE;
+				if ("work".equals(pr.anchorType) && pr.anchorLon != null && pr.anchorLat != null) {
+					if (sameFormattedPoint(pr.anchorLon, pr.anchorLat, hh.homeLon, hh.homeLat)) {
+						dest = new ChosenDestination(
+								new GLonLat(pr.anchorLon, pr.anchorLat, gcode), "home", 0);
+					} else {
+						String anchorGcode = resolveWorkAnchorGcode(pr, gender);
+						dest = new ChosenDestination(
+								new GLonLat(pr.anchorLon, pr.anchorLat, anchorGcode), "work", 0);
+					}
+				} else {
+					dropped++;
+					counts.add(gcode, "no_anchor", pr.personId, carAccess);
+					counts.note(gcode, "dropped_activities", 1L);
+					continue;
+				}
+			} else {
+				transition = filterFreeTransition(transition);
+				purpose = transition.getPurpose();
+				try {
+					dest = chooseFreeDestinationDetailed(
+							curloc, transition, senior, gender, ELabor.WORKER, s::nextDouble);
+				} catch (Roulette.NoWeight e) {
+					dropped++;
+					counts.add(gcode, "zero_weights", pr.personId, carAccess);
+					counts.note(gcode, "dropped_activities", 1L);
+					continue;
+				}
+				if (dest == null) {
+					dropped++;
+					counts.add(gcode, "no_destination", pr.personId, carAccess);
+					counts.note(gcode, "dropped_activities", 1L);
+					continue;
+				}
+			}
+
+			if (dest.placeFallback() == 1) {
+				counts.note(gcode, "place_fallback", 1L);
+			}
+			int transitionS = i + s.nextInt(timeInterval);
+			curloc = dest.point();
+			acts.add(new GeneratedActivity(
+					acts.size() + 1,
+					transitionS,
+					purpose.getId(),
+					curloc.getLon(),
+					curloc.getLat(),
+					dest.placeKind(),
+					dest.placeFallback()));
+			prePurpose = purpose;
+		}
+
+		return new PersonDayPlan(pr.personId, in.laborToday(), dropped, acts);
+	}
+
 	private class ActivityTask implements Callable<Integer> {
 		private final int id;
 		private final List<HouseHold> households;
@@ -62,24 +243,15 @@ public class CommuterActivityGenerator extends AbstractActivityGenerator {
 			this.total = error = 0;
 		}	
 		
-		private GLonLat choiceOffice(GLonLat home, EGender gender) {
-			return AnchorChooser.choiceOffice(japan, odAcs, home, gender, CommuterActivityGenerator.this::getRandom);
+		private GLonLat choiceOffice(GLonLat home, EGender gender, Stream s) {
+			return AnchorChooser.choiceOffice(japan, odAcs, home, gender, s::nextDouble);
 		}
 
 		private ETransition freeTransitionFilter(ETransition transition) {
-			if (	transition != ETransition.STAY && 
-					transition != ETransition.HOME && 
-					transition != ETransition.SHOPPING &&  
-					transition != ETransition.EATING &&  
-					transition != ETransition.HOSPITAL &&  
-					transition != ETransition.FREE && 
-					transition != ETransition.BUSINESS) {
-				transition = ETransition.FREE;
-			}
-			return transition;
+			return filterFreeTransition(transition);
 		}
 		
-		private int createActivities(HouseHold household, Person person) {
+		private int createActivities(HouseHold household, Person person, Stream s) {
 			GLonLat home = new GLonLat(household.getHome(), household.getGcode());
 			EGender gender = person.getGender();
 		
@@ -96,48 +268,52 @@ public class CommuterActivityGenerator extends AbstractActivityGenerator {
 			GLonLat curloc = home;
 			Activity preAct = homeAct;
 			for (int i = 3*3600; i < 3600*24; i += timeInterval) {
-				ETransition transition = null;
 				List<Double> probs = mkAcs.getProbs(i, prePurpose);
 
-				double randomValue = getRandom();
+				double randomValue = s.nextDouble();
 				int choice = Roulette.choiceOrFirst(probs, randomValue);
-				transition = mkAcs.getTransition(choice);
-				
-				EPurpose purpose = transition.getPurpose();
+				ETransition transition = mkAcs.getTransition(choice);
 				
 				if (transition != ETransition.STAY) {
-					// choice destination
-					if (transition == ETransition.HOME) {
-						curloc = home;
-					}else if (transition == ETransition.OFFICE) {
-						curloc = person.hasOffice() ? person.getOffice() : choiceOffice(home, gender); 
-						person.setOffice(curloc);
-					}else {
-						transition = freeTransitionFilter(transition);
-						curloc = choiceFreeDestination(curloc, transition, senior, gender, person.getLabor());
+					EPurpose purpose;
+					GLonLat nextLoc;
+					try {
+						if (transition == ETransition.HOME) {
+							purpose = EPurpose.HOME;
+							nextLoc = home;
+						}else if (transition == ETransition.OFFICE) {
+							purpose = EPurpose.OFFICE;
+							nextLoc = person.hasOffice() ? person.getOffice() : choiceOffice(home, gender, s); 
+							person.setOffice(nextLoc);
+						}else {
+							transition = freeTransitionFilter(transition);
+							purpose = transition.getPurpose();
+							nextLoc = choiceFreeDestination(curloc, transition, senior, gender, person.getLabor(), s::nextDouble);
+						}
+					} catch (Roulette.NoWeight e) {
+						nextLoc = null;
+						purpose = null;
 					}
-					if (curloc == null) {
-						person.getActivities().clear();
-						person.addAcitivity(homeAct);
-						return 3;
+					if (nextLoc == null) {
+						continue;
 					}
 					
-					// Create an activity
-					preAct = CommuterActivityGenerator.createActivity(preAct, curloc, i, 3600*24, purpose);
+					int transitionS = i + s.nextInt(timeInterval);
+					curloc = nextLoc;
+					preAct = CommuterActivityGenerator.createActivity(preAct, curloc, transitionS, 3600*24, purpose);
 					person.getActivities().add(preAct);
 					
 					prePurpose = purpose;
 				}
 			}
-//			if(person.getActivities().size()==1){
-//				System.out.println("===================================================");
-//			}
+			finalizeActivityDurations(person.getActivities(), 24 * 3600);
 			return 0;
 		}
 		
 		private void process(HouseHold household) {
 			for (Person person : household.getListPersons()) {
-				int res = createActivities(household, person);
+				Stream s = activityStream(person.getId());
+				int res = createActivities(household, person, s);
 				if (res == 0) {
 					int motif = setMotif(person);
 					synchronized(mapMotif) {
@@ -258,6 +434,7 @@ public class CommuterActivityGenerator extends AbstractActivityGenerator {
                 System.err.println("Household directory not found: " + householdDir.getAbsolutePath());
                 continue;
             }
+            Arrays.sort(houseFiles, Comparator.comparing(File::getName));
             for (File file : houseFiles) {
                 if (file.getName().contains(".csv")) {
                     List<HouseHold> households = PersonAccessor.load(file.getAbsolutePath(), new ELabor[]{ELabor.WORKER}, mfactor);

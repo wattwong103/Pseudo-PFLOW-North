@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import csv
 import json
 from pathlib import Path
+import re
 import shutil
 
 import check_tables_release as chk
@@ -82,3 +84,56 @@ def test_person_facts_tables_pass_checks_1_2_7(tmp_path: Path) -> None:
     assert check_1_findings == []
     assert check_7_findings == []
     assert check_2_hh_person_findings == []
+
+
+def test_person_facts_persons_anchor_gcode_column() -> None:
+    tables_src = EXPECTED_DIR / "tables"
+    person_facts = json.loads((EXPECTED_DIR / "person_facts.json").read_text(encoding="utf-8"))
+    cities = sorted({entry["gcode"] for entry in person_facts["population"]})
+    assert cities == ["13101", "13102"]
+
+    disclosures = json.loads(DISCLOSURES_FILE.read_text(encoding="utf-8"))
+    assert any(d.get("pr") == "S2-fix" and "anchor_gcode" in d.get("what", "") for d in disclosures)
+
+    saw_out_of_home_work = False
+    saw_work_at_home = False
+    saw_school = False
+    saw_empty = False
+
+    for city in cities:
+        hh_path = tables_src / "households" / city[:2] / f"households_{city}.csv"
+        with open(hh_path, newline="", encoding="utf-8") as hf:
+            homes = {row["household_id"]: (row["home_lon"], row["home_lat"]) for row in csv.DictReader(hf)}
+
+        persons_path = tables_src / "persons" / city[:2] / f"persons_{city}.csv"
+        with open(persons_path, newline="", encoding="utf-8") as pf:
+            reader = csv.DictReader(pf)
+            header = reader.fieldnames
+            assert header is not None
+            idx = header.index("anchor_gcode")
+            assert header[idx - 1] == "anchor_lat"
+            assert header[idx + 1] == "weight"
+
+            for row in reader:
+                anchor_type = row["anchor_type"]
+                anchor_gcode = row["anchor_gcode"]
+                if anchor_type == "":
+                    assert anchor_gcode == ""
+                    assert row["anchor_lon"] == "" and row["anchor_lat"] == ""
+                    saw_empty = True
+                else:
+                    assert re.fullmatch(r"[0-9]{5}", anchor_gcode)
+                    assert anchor_gcode in set(cities)
+                    if anchor_type == "work":
+                        if (row["anchor_lon"], row["anchor_lat"]) == homes[row["household_id"]]:
+                            assert anchor_gcode == row["gcode"]
+                            saw_work_at_home = True
+                        else:
+                            saw_out_of_home_work = True
+                    elif anchor_type == "school":
+                        saw_school = True
+
+    assert saw_out_of_home_work
+    assert saw_work_at_home
+    assert saw_school
+    assert saw_empty

@@ -10,11 +10,13 @@ import java.nio.file.NoSuchFileException;
 import java.nio.file.Paths;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 import pseudo.res.ELabor;
 import pseudo.res.GLonLat;
 
 public class SchoolRefAccessor {
+	private static final Pattern GCODE_PATTERN = Pattern.compile("^[0-9]{5}$");
 	private Map<ELabor, Map<String, GLonLat>> data;
 
 	public SchoolRefAccessor() {
@@ -52,6 +54,9 @@ public class SchoolRefAccessor {
 				String gcode = items[1].trim();
 				if (household.isEmpty() || gcode.isEmpty()) {
 					throw new IllegalArgumentException("Empty household or gcode");
+				}
+				if (!GCODE_PATTERN.matcher(gcode).matches()) {
+					throw new IllegalArgumentException("Invalid gcode (expected 5 digits): " + gcode);
 				}
 				double lon = Double.parseDouble(items[2].trim());
 				double lat = Double.parseDouble(items[3].trim());

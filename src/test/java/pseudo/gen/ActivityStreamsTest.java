@@ -7,8 +7,10 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.io.PrintStream;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -291,20 +293,80 @@ public class ActivityStreamsTest {
 	}
 
 	private static void runActivityGeneratorFork(Path configFile) throws IOException, InterruptedException {
+		runActivityGeneratorFork(configFile, "13");
+	}
+
+	private static String runActivityGeneratorFork(Path configFile, String... mainArgs)
+			throws IOException, InterruptedException {
 		String javaBin = Paths.get(System.getProperty("java.home"), "bin", "java").toString();
 		String cp = System.getProperty("java.class.path");
-		ProcessBuilder pb = new ProcessBuilder(
-				javaBin,
-				"-Dconfig.file=" + configFile.toAbsolutePath(),
-				"-cp",
-				cp,
-				"pseudo.gen.ActivityGenerator",
-				"13");
-		pb.redirectErrorStream(true);
+		List<String> cmd = new ArrayList<>();
+		cmd.add(javaBin);
+		cmd.add("-Dconfig.file=" + configFile.toAbsolutePath());
+		cmd.add("-cp");
+		cmd.add(cp);
+		cmd.add("pseudo.gen.ActivityGenerator");
+		cmd.addAll(Arrays.asList(mainArgs));
+		ProcessBuilder pb = new ProcessBuilder(cmd);
 		Process proc = pb.start();
-		String output = new String(proc.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+		ByteArrayOutputStream stderrBuf = new ByteArrayOutputStream();
+		Thread errReader = new Thread(() -> {
+			try {
+				proc.getErrorStream().transferTo(stderrBuf);
+			} catch (IOException ignored) {
+				// Process closed stderr; handled after waitFor().
+			}
+		});
+		errReader.start();
+		byte[] stdoutBytes = proc.getInputStream().readAllBytes();
 		int code = proc.waitFor();
-		assertEquals(0, code, "ActivityGenerator fork failed (exit " + code + "):\n" + output);
+		errReader.join();
+		String stdout = new String(stdoutBytes, StandardCharsets.UTF_8);
+		String stderr = stderrBuf.toString(StandardCharsets.UTF_8);
+		assertEquals(0, code, "ActivityGenerator fork failed (exit " + code + "):\nSTDOUT:\n"
+				+ stdout + "\nSTDERR:\n" + stderr);
+		return stderr;
+	}
+
+	@Test
+	public void main_warns_once_on_stderr_when_ignoring_extra_args(@TempDir Path tmp) throws Exception {
+		// Unit check on warnExtraArgsIfAny.
+		ByteArrayOutputStream noExtraOut = new ByteArrayOutputStream();
+		ActivityGenerator.warnExtraArgsIfAny(new String[]{"13"}, new PrintStream(noExtraOut, true, StandardCharsets.UTF_8));
+		assertEquals("", noExtraOut.toString(StandardCharsets.UTF_8));
+
+		ByteArrayOutputStream extraOut = new ByteArrayOutputStream();
+		ActivityGenerator.warnExtraArgsIfAny(new String[]{"13", "200"}, new PrintStream(extraOut, true, StandardCharsets.UTF_8));
+		String unitWarn = extraOut.toString(StandardCharsets.UTF_8);
+		assertTrue(unitWarn.contains("ignoring extra command-line argument(s) [200]"), unitWarn);
+		assertTrue(unitWarn.contains("v3.2-last-12col"), unitWarn);
+		assertTrue(unitWarn.contains("da4116d"), unitWarn);
+
+		// End-to-end fork check with extra mfactor argument "200".
+		RunFolder rfOneArg = prepareRunThroughPersonFacts(tmp, "cli_one_arg");
+		RunFolder rfTwoArgs = prepareRunThroughPersonFacts(tmp, "cli_two_args");
+		Path cfgOne = writePropsFile(tmp.resolve("cli_one.properties"), fixtureProps(rfOneArg.dir(), 1L, 2));
+		Path cfgTwo = writePropsFile(tmp.resolve("cli_two.properties"), fixtureProps(rfTwoArgs.dir(), 1L, 2));
+
+		String errOne = runActivityGeneratorFork(cfgOne, "13");
+		assertFalse(errOne.contains("ignoring extra command-line argument(s)"),
+				"1-arg invocation must not warn about extra args: " + errOne);
+
+		String errTwo = runActivityGeneratorFork(cfgTwo, "13", "200");
+		String marker = "ignoring extra command-line argument(s)";
+		int firstIdx = errTwo.indexOf(marker);
+		assertTrue(firstIdx >= 0, "2-arg invocation must warn on stderr: " + errTwo);
+		assertEquals(firstIdx, errTwo.lastIndexOf(marker), "warning must be printed once: " + errTwo);
+		assertTrue(errTwo.contains("[200]"), errTwo);
+		assertTrue(errTwo.contains("v3.2-last-12col"), errTwo);
+		assertTrue(errTwo.contains("da4116d"), errTwo);
+
+		// Extra ignored argument must not change output files.
+		for (String gcode : new String[]{"13101", "13102"}) {
+			assertArrayEquals(
+					Files.readAllBytes(rfOneArg.activitiesFile(1L, gcode)),
+					Files.readAllBytes(rfTwoArgs.activitiesFile(1L, gcode)));
+		}
 	}
 
 	private static List<Path> listRelativeFiles(Path root) throws IOException {

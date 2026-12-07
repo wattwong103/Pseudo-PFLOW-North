@@ -1,4 +1,7 @@
 #Requires -Version 5.1
+# LEGACY (v3.2): Runs the 12-column v3.2 steps, which work only from tag
+# v3.2-last-12col (commit da4116d). For V3.3, use src/scripts/run_tables_pipeline.py.
+# Set PPFLOW_V32_LEGACY=1 to run this script on tag v3.2-last-12col.
 <#
 .SYNOPSIS
     Run activity generation for a single prefecture.
@@ -26,6 +29,11 @@ param(
 
     [string]$ConfigFile
 )
+
+if ($env:PPFLOW_V32_LEGACY -ne "1") {
+    Write-Error "This script runs the 12-column v3.2 steps, which work only from tag v3.2-last-12col (commit da4116d). For V3.3, use src/scripts/run_tables_pipeline.py. Set PPFLOW_V32_LEGACY=1 to run anyway."
+    exit 1
+}
 
 $ErrorActionPreference = "Stop"
 

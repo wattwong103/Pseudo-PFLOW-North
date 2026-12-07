@@ -106,6 +106,8 @@ Steps 1-2 and 4-6 are shared with the mainline pipeline.
 
 ### Running
 
+> **Note (V3.3 vs v3.2):** The `ActivityGenerator <pref> [<mfactor>]` and `TripGenerator* <pref> [<mfactor>]` commands below are the legacy **v3.2** 12-column steps (reproducible from git tag `v3.2-last-12col`, commit `da4116d`). On this branch, `ActivityGenerator` and `TripGenerator` read and write a **V3.3** run folder (`v33.run.dir`); use the V3.3 launcher `src/scripts/run_tables_pipeline.py` (with `--run-dir`, `--population-seed`, `--run-number`, `--sampling-fraction`, `--trip-step`, and `--run`) to initialize the run folder and run the four V3.3 steps.
+
 ```bash
 # Single prefecture (mainline)
 mvn exec:java -Dexec.mainClass="pseudo.gen.ActivityGenerator" -Dexec.args="22"
@@ -119,6 +121,8 @@ mvn exec:java -Dexec.mainClass="pseudo.gen.TripGenerator_WebAPI_refactor" -Dexec
 See [docs/RUN_GUIDE.md](docs/RUN_GUIDE.md) for step-by-step instructions and troubleshooting.
 
 ## Output structure
+
+> **Note (v3.2 12-column output):** The `<outputDir>/activity/`, `trip/`, and `trajectory/` layout below is the legacy **v3.2** 12-column output (tag `v3.2-last-12col`, commit `da4116d`). For **V3.3**, `src/scripts/run_tables_pipeline.py` writes outputs into its `--run-dir` run folder (`run_facts.start.json`, `pipeline.properties`, `population/`, `tables/`, `facts/`, and `days/<run_number>/`).
 
 After a pipeline run for prefecture 22:
 

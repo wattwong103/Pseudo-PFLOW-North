@@ -86,13 +86,13 @@ HOUSEHOLDS = [
     ("13101_5", HOME_5, 3, 2, 1),
 ]
 
-# person_id, household_id, age, gender, age_class, role, labor, car_access, bicycle, anchor_type, anchor
+# person_id, household_id, age, gender, age_class, role, labor, car_access, bicycle, anchor_type, anchor, anchor_gcode
 PERSONS = [
-    (A, "13101_1", 70, 2, 70, "head", 23, 0, 0, None, None),
-    (B, "13101_2", 35, 1, 35, "head", 21, 0, 1, "work", OFFICE_B),
-    (C, "13101_3", 42, 2, 40, "head", 21, 1, 0, "work", OFFICE_C),
-    (D, "13101_4", 20, 1, 20, "head", 15, 0, 1, "school", SCHOOL_D),
-    (E, "13101_5", 9, 2, 5, "child", 12, 0, 0, "school", SCHOOL_E),
+    (A, "13101_1", 70, 2, 70, "head", 23, 0, 0, None, None, None),
+    (B, "13101_2", 35, 1, 35, "head", 21, 0, 1, "work", OFFICE_B, CITY),
+    (C, "13101_3", 42, 2, 40, "head", 21, 1, 0, "work", OFFICE_C, CITY),
+    (D, "13101_4", 20, 1, 20, "head", 15, 0, 1, "school", SCHOOL_D, CITY),
+    (E, "13101_5", 9, 2, 5, "child", 12, 0, 0, "school", SCHOOL_E, CITY),
 ]
 WEIGHT = 2.0
 
@@ -184,8 +184,9 @@ def _table_rows() -> dict:
                   for hid, home, family, members, cars in HOUSEHOLDS]
     persons = [[str(pid), hid, CITY, str(age), str(gender), str(age_class), role, str(labor), str(car),
                 str(bike), _text(anchor_type), _deg(anchor[0]) if anchor else "",
-                _deg(anchor[1]) if anchor else "", f"{WEIGHT:.6f}"]
-               for pid, hid, age, gender, age_class, role, labor, car, bike, anchor_type, anchor in PERSONS]
+                _deg(anchor[1]) if anchor else "", _text(anchor_gcode), f"{WEIGHT:.6f}"]
+               for pid, hid, age, gender, age_class, role, labor, car, bike, anchor_type, anchor, anchor_gcode
+               in PERSONS]
     days = [[str(pid), str(labor_today), str(day_type), "0"] for pid, labor_today, day_type in DAYS]
     stays = [[str(pid), str(seq), str(purpose), _deg(point[0]), _deg(point[1]), kind, "0", str(start), str(end)]
              for pid, seq, purpose, point, kind, start, end in STAYS]

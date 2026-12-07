@@ -25,7 +25,6 @@ import org.opengis.referencing.FactoryException;
 
 import pseudo.acs.CensusODAccessor;
 import pseudo.acs.DataAccessor;
-import pseudo.acs.MNLParamAccessor;
 import pseudo.acs.PersonsTableAccessor;
 import pseudo.acs.PersonsTableAccessor.HouseholdRow;
 import pseudo.acs.PersonsTableAccessor.PersonRow;
@@ -57,7 +56,6 @@ public final class PersonFactsGenerator {
 	public static final class ReferenceData {
 		private final Country country;
 		private final CensusODAccessor odAcs;
-		private final MNLParamAccessor mnlAcs;
 		private final Path inputDir;
 		private final SchoolRefAccessor fixedSchoolRef;
 		private final Map<String, SchoolRefAccessor> schoolRefByPref = new HashMap<>();
@@ -65,11 +63,9 @@ public final class PersonFactsGenerator {
 		public ReferenceData(
 				Country country,
 				CensusODAccessor odAcs,
-				MNLParamAccessor mnlAcs,
 				Path inputDir) {
 			this.country = Objects.requireNonNull(country, "country");
 			this.odAcs = Objects.requireNonNull(odAcs, "odAcs");
-			this.mnlAcs = mnlAcs;
 			this.inputDir = Objects.requireNonNull(inputDir, "inputDir");
 			this.fixedSchoolRef = null;
 		}
@@ -77,18 +73,15 @@ public final class PersonFactsGenerator {
 		public ReferenceData(
 				Country country,
 				CensusODAccessor odAcs,
-				MNLParamAccessor mnlAcs,
 				SchoolRefAccessor fixedSchoolRef) {
 			this.country = Objects.requireNonNull(country, "country");
 			this.odAcs = Objects.requireNonNull(odAcs, "odAcs");
-			this.mnlAcs = mnlAcs;
 			this.inputDir = null;
 			this.fixedSchoolRef = Objects.requireNonNull(fixedSchoolRef, "fixedSchoolRef");
 		}
 
 		public Country country() { return country; }
 		public CensusODAccessor odAccessor() { return odAcs; }
-		public MNLParamAccessor mnlAccessor() { return mnlAcs; }
 
 		public SchoolRefAccessor schoolRefForPrefecture(String twoDigitPref) {
 			if (fixedSchoolRef != null) {
@@ -166,20 +159,7 @@ public final class PersonFactsGenerator {
 		DataAccessor.loadEconomicCensus(inputDir.resolve("mesh_ecensus.csv").toString(), country);
 		DataAccessor.loadZenrinTatemono(inputDir.resolve("city_tatemono.csv").toString(), country, 1);
 
-		Path mnlDir = inputDir.resolve("mnl");
-		MNLParamAccessor mnlAcs = new MNLParamAccessor();
-		mnlAcs.add(mnlDir.resolve("labor_params.csv").toString(), ELabor.WORKER);
-		mnlAcs.add(mnlDir.resolve("nolabor_params.csv").toString(), ELabor.NO_LABOR);
-		String student1 = mnlDir.resolve("student1_params.csv").toString();
-		mnlAcs.add(student1, ELabor.PRE_SCHOOL);
-		mnlAcs.add(student1, ELabor.PRIMARY_SCHOOL);
-		mnlAcs.add(student1, ELabor.SECONDARY_SCHOOL);
-		String student2 = mnlDir.resolve("student2_params.csv").toString();
-		mnlAcs.add(student2, ELabor.HIGH_SCHOOL);
-		mnlAcs.add(student2, ELabor.JUNIOR_COLLEGE);
-		mnlAcs.add(student2, ELabor.COLLEGE);
-
-		return new ReferenceData(country, odAcs, mnlAcs, inputDir);
+		return new ReferenceData(country, odAcs, inputDir);
 	}
 
 	public static Result generate(
@@ -206,10 +186,18 @@ public final class PersonFactsGenerator {
 			throw new IllegalStateException("No population files found in " + run.dir());
 		}
 
-		Map<String, Integer> persistedSkipped = Collections.emptyMap();
-		if (Files.isRegularFile(run.populationFactsFile())) {
-			verifyPersistedPopulationSeed(run.populationFactsFile(), populationSeed);
-			persistedSkipped = PopulationAccessor.readRowsWithoutHomePoint(run.populationFactsFile());
+		Path popFactsFile = run.populationFactsFile();
+		if (!Files.isRegularFile(popFactsFile)) {
+			throw new IllegalStateException("Missing required population facts file: " + popFactsFile);
+		}
+		verifyPersistedPopulationSeed(popFactsFile, populationSeed);
+		Map<String, Integer> persistedSkipped = PopulationAccessor.readRowsWithoutHomePoint(popFactsFile);
+		for (Path popFile : popFiles) {
+			String gcode = populationGcode(popFile);
+			if (!persistedSkipped.containsKey(gcode)) {
+				throw new IllegalStateException(
+						"Missing rows_without_home_point entry for municipality " + gcode + " in " + popFactsFile);
+			}
 		}
 
 		run.claim("person_facts");
@@ -221,8 +209,7 @@ public final class PersonFactsGenerator {
 		Map<String, Integer> rowsWithoutHome = new TreeMap<>(persistedSkipped);
 
 		for (Path popFile : popFiles) {
-			String fileName = popFile.getFileName().toString();
-			String gcode = fileName.substring("population_".length(), fileName.length() - ".csv".length());
+			String gcode = populationGcode(popFile);
 			String pref = gcode.substring(0, 2);
 
 			List<PopulationRow> cityRows = PopulationAccessor.read(popFile);
@@ -253,7 +240,7 @@ public final class PersonFactsGenerator {
 
 			SchoolRefAccessor schRef = ref.schoolRefForPrefecture(pref);
 			AnchorChooser chooser = new AnchorChooser(
-					ref.country(), ref.odAccessor(), ref.mnlAccessor(), schRef, prop);
+					ref.country(), ref.odAccessor(), schRef, prop);
 
 			Map<String, Integer> cityAnchorReasons = new TreeMap<>();
 			int beyondCount = 0;
@@ -287,6 +274,7 @@ public final class PersonFactsGenerator {
 						anchor.type(),
 						aLon,
 						aLat,
+						anchor.gcode(),
 						w));
 			}
 
@@ -309,7 +297,6 @@ public final class PersonFactsGenerator {
 
 			anchorsByCity.put(gcode, cityAnchorReasons);
 			schoolsBeyondByCity.put(gcode, beyondCount);
-			rowsWithoutHome.putIfAbsent(gcode, 0);
 		}
 
 		allGroups.sort(Comparator.comparing(Group::gcode).thenComparingInt(Group::labor));
@@ -324,6 +311,11 @@ public final class PersonFactsGenerator {
 				rowsWithoutHome);
 		writePersonFacts(run.personFactsFile(), result);
 		return result;
+	}
+
+	private static String populationGcode(Path popFile) {
+		String fileName = popFile.getFileName().toString();
+		return fileName.substring("population_".length(), fileName.length() - ".csv".length());
 	}
 
 	static void writePersonFacts(Path path, Result res) {
@@ -367,7 +359,10 @@ public final class PersonFactsGenerator {
 		}
 		sb.append("],\n");
 
-		// 3. population
+		// 3. count_unit
+		sb.append("  \"count_unit\": \"kept_persons_unweighted\",\n");
+
+		// 4. population
 		sb.append("  \"population\": [");
 		List<Group> groups = res.population();
 		for (int i = 0; i < groups.size(); i++) {

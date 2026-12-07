@@ -33,6 +33,7 @@ CHECKS
      city, exactly when trip_step is "routed"; a file that cannot be read is a finding; each file is UTF-8 with LF line ends and no byte-order mark, has the schema's header, and
      every cell parses by its column's type; codes are in codes.json; person_id is in 1 .. 2^53 - 1;
      persons.car_access and persons.bicycle are 0 or 1 where filled;
+     persons.anchor_gcode is empty exactly when anchor_type is empty and a 5-digit code otherwise;
      gcode is the file's city; age_class is the class of the age; rows are sorted by key, keys unique;
      MANIFEST.sha256 lists every other file with its true hash.
   2  Ids join inside a city: persons and households, households' member counts, one days row per person,
@@ -178,6 +179,7 @@ CODED_COLUMNS = {
 
 _BOM = b"\xef\xbb\xbf"
 _PREF = re.compile(r"[0-9]{2}")
+_GCODE = re.compile(r"[0-9]{5}")
 _MANIFEST_LINE = re.compile(r"([0-9a-f]{64})  (.+)")
 
 
@@ -640,7 +642,7 @@ def _age_class(age: int) -> int:
 
 def _check_rows(table: str, city: str, rows: list, codes: dict, bad) -> None:
     """The row rules of check 1 on one parsed file: codes, person_id range, gcode, age_class, the 0/1 flags
-    of persons, key order."""
+    and anchor_gcode of persons, key order."""
     if not rows:
         return
     fields = type(rows[0])._fields
@@ -663,6 +665,13 @@ def _check_rows(table: str, city: str, rows: list, codes: dict, bad) -> None:
                 value = getattr(row, name)
                 if value is not None and value not in FLAGS:  # empty where the schema allows it: skipped
                     bad(_key_text(row), f"{name} {value} is not 0 or 1")
+            if row.anchor_type is None:
+                if row.anchor_gcode is not None:
+                    bad(_key_text(row), f"anchor_gcode {row.anchor_gcode!r} is filled, though anchor_type is empty")
+            elif row.anchor_gcode is None:
+                bad(_key_text(row), f"anchor_gcode is empty, though anchor_type is {row.anchor_type!r}")
+            elif not _GCODE.fullmatch(row.anchor_gcode):
+                bad(_key_text(row), f"anchor_gcode {row.anchor_gcode!r} is not a 5-digit municipality code")
     for key, count in Counter(_key(row) for row in rows).items():
         if count > 1:
             bad("/".join(str(value) for value in key), f"key appears in {count} rows")

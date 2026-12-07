@@ -6,6 +6,7 @@
     }
   },
   "bicycle_rate_missing": [],
+  "count_unit": "kept_persons_unweighted",
   "population": [
     {
       "gcode": "13101",

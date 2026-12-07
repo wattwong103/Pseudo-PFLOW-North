@@ -133,6 +133,27 @@ public final class RunFolder {
 				.resolve("activity_counts.json");
 	}
 
+	public Path claimPlain(long runNumber) {
+		requireNonNegativeRunNumber(runNumber);
+		return claim("plain_" + runNumber);
+	}
+
+	public Path plainTablesDir(long runNumber) {
+		requireNonNegativeRunNumber(runNumber);
+		return dir.resolve("days")
+				.resolve(Long.toString(runNumber))
+				.resolve("plain")
+				.resolve("tables");
+	}
+
+	public Path plainTripCountsFile(long runNumber) {
+		requireNonNegativeRunNumber(runNumber);
+		return dir.resolve("days")
+				.resolve(Long.toString(runNumber))
+				.resolve("plain")
+				.resolve("trip_counts.json");
+	}
+
 	public List<Path> listActivitiesFiles(long runNumber) {
 		requireNonNegativeRunNumber(runNumber);
 		Path actRoot = dir.resolve("days").resolve(Long.toString(runNumber)).resolve("activities");
@@ -280,7 +301,8 @@ public final class RunFolder {
 			return Files.createFile(marker);
 		} catch (FileAlreadyExistsException e) {
 			throw new IllegalStateException(
-					RUN_DIR_KEY + " already has ." + stepName.trim() + ".started; refusing second start in " + dir, e);
+					RUN_DIR_KEY + " already has ." + stepName.trim() + ".started; refusing second start in " + dir
+							+ "; a new run folder is needed", e);
 		} catch (IOException e) {
 			throw new UncheckedIOException("Failed to create step marker " + marker, e);
 		}

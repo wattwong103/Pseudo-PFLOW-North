@@ -143,7 +143,7 @@ public class DestinationRepairsTest {
 		for (int i = 1; i <= 10; i++) {
 			PersonRow pr = new PersonRow(
 					PersonId.of("13102", i, 1), "13102_1", "13102", 35, 2, 35, "head", 23, 0, 0,
-					null, null, null, 1.0);
+					null, null, null, null, 1.0);
 			inputs.add(new AbstractActivityGenerator.V33PersonInput(pr, hh, 23));
 		}
 
@@ -436,7 +436,7 @@ public class DestinationRepairsTest {
 				odAcs);
 		PersonRow worker = new PersonRow(
 				PersonId.of("13101", 1, 1), "13101_1", "13101", 35, 1, 35, "head", 21, 0, 0,
-				"work", workLon, workLat, 1.0);
+				"work", workLon, workLat, "13201", 1.0);
 		PersonDayPlan workerPlan = commuter.assignV33(
 				List.of(new AbstractActivityGenerator.V33PersonInput(worker, hh, 21)),
 				new FailureCounts()).get(0);
@@ -455,7 +455,7 @@ public class DestinationRepairsTest {
 				new pseudo.acs.SchoolRefAccessor());
 		PersonRow student = new PersonRow(
 				PersonId.of("13101", 1, 5), "13101_1", "13101", 20, 1, 20, "child", 15, 0, 0,
-				"school", collegeLon, collegeLat, 1.0);
+				"school", collegeLon, collegeLat, "13201", 1.0);
 		PersonDayPlan studentPlan = studentGen.assignV33(
 				List.of(new AbstractActivityGenerator.V33PersonInput(student, hh, 15)),
 				new FailureCounts()).get(0);

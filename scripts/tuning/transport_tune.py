@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """Transport tuning orchestrator.
 
+NOTE (v3.2 legacy pipeline): This script runs the legacy v3.2
+`ActivityGenerator <pref> <mfactor>` / `TripGenerator_WebAPI_refactor <pref> <mfactor>`
+commands and reads/scores the v3.2 activity and 12-column trip CSVs reproducible
+from git tag `v3.2-last-12col` (commit `da4116d`). For the V3.3 pipeline, use
+`src/scripts/run_tables_pipeline.py`.
+
 Runs the two-stage transport mode share tuning pipeline:
   Stage 1: 10 configs (baseline + 9 LHS) on 1 representative city
   Stage 2: top N configs on all target cities at 2x sample

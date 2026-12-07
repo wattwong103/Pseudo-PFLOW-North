@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Validate activity CSV files produced by ActivityGenerator.
 
+NOTE (v3.2 legacy format): This validator reads the headerless v3.2 activity CSV
+format produced by git tag `v3.2-last-12col` (commit `da4116d`), not the V3.3
+run-folder tables launched via `src/scripts/run_tables_pipeline.py`.
+
 Activity CSV columns (no header):
   0: person_id (int)
   1: age (int)

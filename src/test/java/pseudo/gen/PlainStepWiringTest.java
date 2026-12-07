@@ -206,16 +206,17 @@ public class PlainStepWiringTest {
 		Files.createDirectories(runDir);
 		Files.writeString(runDir.resolve("run_facts.start.json"), "{\"clean\":true}\n", StandardCharsets.UTF_8);
 
-		// Build a custom mode table where OFFICE has rail=1.0 (only rail positive) and access/egress (<500m) has all-zero weights!
+		// Build a custom mode table where age band 2 OFFICE has rail=1.0 for longer trips and all-zero for short access/egress (<500m),
+		// borrowing walk=1.0 from neighbouring age band 1 and recording mode_cell_borrowed.
 		Path modeCsv = tmp.resolve("custom_mode.csv");
 		StringBuilder mb = new StringBuilder();
 		mb.append("h0,city,gender,age,dist,purpose,c6,c7,c8,c9,c10,c11,rail,car,c14,c15,c16,c17,bike,walk\n");
 		for (int dist = 2; dist <= 13; dist++) {
 			if (dist <= 4) {
-				// All-zero row for short access/egress -> triggers mode_row_all_zero note and falls back to walk (index 0)
+				mb.append("0,1,1,1,").append(dist).append(",1,0,0,0,0,0,0,0.0,0.0,0,0,0,0,0.0,1.0\n");
 				mb.append("0,1,1,2,").append(dist).append(",1,0,0,0,0,0,0,0.0,0.0,0,0,0,0,0.0,0.0\n");
 			} else {
-				// Pure rail row for longer main trip
+				mb.append("0,1,1,1,").append(dist).append(",1,0,0,0,0,0,0,1.0,0.0,0,0,0,0,0.0,0.0\n");
 				mb.append("0,1,1,2,").append(dist).append(",1,0,0,0,0,0,0,1.0,0.0,0,0,0,0,0.0,0.0\n");
 			}
 		}
@@ -279,8 +280,9 @@ public class PlainStepWiringTest {
 		assertEquals(PointFormat.lonLat(139.7750000), l3[7]);
 
 		String countsJson = Files.readString(rf.plainTripCountsFile(1L), StandardCharsets.UTF_8);
-		assertTrue(countsJson.contains("\"mode_row_all_zero\": 4"),
-				"Expected 4 all-zero access/egress draws recorded in trip_counts.json, got:\n" + countsJson);
+		assertTrue(countsJson.contains("\"mode_cell_borrowed\": 4"),
+				"Expected 4 borrowed access/egress draws recorded in trip_counts.json, got:\n" + countsJson);
+		assertFalse(countsJson.contains("mode_row_all_zero"));
 	}
 
 	@Test

@@ -1,17 +1,17 @@
 {
   "by_check": {
-    "4": 36,
-    "5": 480,
+    "4": 35,
+    "5": 527,
     "6": 1
   },
   "by_kind": {
-    "4:stay_end_before_start": 36,
-    "5:bicycle_below_cycling_age": 24,
-    "5:empty_car_role_on_leg": 207,
-    "5:empty_car_role_on_trip": 185,
+    "4:stay_end_before_start": 35,
+    "5:bicycle_below_cycling_age": 42,
+    "5:empty_car_role_on_leg": 221,
+    "5:empty_car_role_on_trip": 194,
     "5:far_end_own_vehicle": 9,
     "5:round_home_station_vehicle_mismatch": 16,
-    "5:round_own_vehicle_not_on_every_trip": 37,
+    "5:round_own_vehicle_not_on_every_trip": 43,
     "5:walk_over_max_walk_m": 2,
     "6:failure_reason_without_limit": 1
   }

@@ -429,20 +429,19 @@ public class TripGenerator {
 		return best;
 	}
 
-	private static int pickModeOrFirst(
-			List<Double> probs,
-			Stream stream,
+	private List<Double> lookupModeShares(
+			EPTCity cityType,
+			EGender gender,
+			EPurpose purpose,
+			int age,
+			double distance,
 			String gcode,
 			FailureCounts failureCounts) {
-		int index = Roulette.choiceOrFirst(probs, stream.nextDouble());
-		double sum = 0.0;
-		for (Double w : probs) {
-			sum += w.doubleValue();
+		ModeAccessor.LookupResult res = modeAcs.lookup(cityType, gender, purpose, age, distance);
+		if (res.borrowed()) {
+			failureCounts.note(gcode, "mode_cell_borrowed", 1L);
 		}
-		if (probs.isEmpty() || sum <= 0.0) {
-			failureCounts.note(gcode, "mode_row_all_zero", 1L);
-		}
-		return index;
+		return res.shares();
 	}
 
 	PersonDay buildPlainPersonDay(
@@ -493,15 +492,12 @@ public class TripGenerator {
 					ETransport nextMode;
 
 					if (purpose != EPurpose.HOME) {
-						List<Double> modeProbs = modeAcs.get(cityType, gender, purpose, age, distance);
-						if (modeProbs == null) {
-							throw new IllegalStateException("Missing mode row for cityType=" + cityType
-									+ ", gender=" + gender + ", purpose=" + purpose + ", age=" + age + ", dist=" + distance);
-						}
+						List<Double> modeProbs = lookupModeShares(
+								cityType, gender, purpose, age, distance, gcode, failureCounts);
 						if (station1 == null || station2 == null || station1.getNodeID().equals(station2.getNodeID())) {
 							modeProbs = modeProbs.subList(0, modeProbs.size() - 1);
 						}
-						int tindex = pickModeOrFirst(modeProbs, stream, gcode, failureCounts);
+						int tindex = Roulette.choice(modeProbs, stream.nextDouble());
 						nextMode = modeAcs.getCode(tindex);
 					} else {
 						nextMode = primaryMode;
@@ -527,12 +523,10 @@ public class TripGenerator {
 						EPurpose tPurpose = purpose != EPurpose.HOME ? purpose : convertHomeModeStatic(laborToday);
 
 						double accDist = DistanceUtils.distance(oll, station1);
-						List<Double> accProbs = modeAcs.get(cityType, gender, tPurpose, age, accDist);
-						if (accProbs == null) {
-							throw new IllegalStateException("Missing access mode row for person " + person.personId);
-						}
+						List<Double> accProbs = lookupModeShares(
+								cityType, gender, tPurpose, age, accDist, gcode, failureCounts);
 						accProbs = accProbs.subList(0, accProbs.size() - 1);
-						int accIdx = pickModeOrFirst(accProbs, stream, gcode, failureCounts);
+						int accIdx = Roulette.choice(accProbs, stream.nextDouble());
 						ETransport accMode = modeAcs.getCode(accIdx);
 						long travelTime = (long) (accDist / Speed.get(accMode));
 						long time1 = travelTime;
@@ -542,12 +536,10 @@ public class TripGenerator {
 						long time2 = travelTime;
 
 						double egrDist = DistanceUtils.distance(station2, dll);
-						List<Double> egrProbs = modeAcs.get(cityType, gender, tPurpose, age, egrDist);
-						if (egrProbs == null) {
-							throw new IllegalStateException("Missing egress mode row for person " + person.personId);
-						}
+						List<Double> egrProbs = lookupModeShares(
+								cityType, gender, tPurpose, age, egrDist, gcode, failureCounts);
 						egrProbs = egrProbs.subList(0, egrProbs.size() - 1);
-						int egrIdx = pickModeOrFirst(egrProbs, stream, gcode, failureCounts);
+						int egrIdx = Roulette.choice(egrProbs, stream.nextDouble());
 						ETransport egrMode = modeAcs.getCode(egrIdx);
 						travelTime += (long) (egrDist / Speed.get(egrMode));
 

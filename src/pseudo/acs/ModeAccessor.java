@@ -8,6 +8,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -16,8 +17,35 @@ import pseudo.res.EPTCity;
 import pseudo.res.EGender;
 import pseudo.res.EPurpose;
 import pseudo.res.ETransport;
+import utils.Roulette;
 
 public class ModeAccessor {
+
+	public static final class LookupResult {
+		private final List<Double> shares;
+		private final boolean borrowed;
+
+		public LookupResult(List<Double> shares, boolean borrowed) {
+			this.shares = shares;
+			this.borrowed = borrowed;
+		}
+
+		public List<Double> shares() {
+			return shares;
+		}
+
+		public boolean borrowed() {
+			return borrowed;
+		}
+	}
+
+	private static final int[][] BORROW_ORDER = {
+		{},
+		{2, 3, 4},
+		{1, 3, 4},
+		{2, 4, 1},
+		{3, 2, 1}
+	};
 
 	private Map<EPTCity, Map<EGender, Map<EPurpose, Map<Integer, Map<Integer, List<Double>>>>>> data;
 
@@ -41,50 +69,99 @@ public class ModeAccessor {
 	}
 
 	public List<Double> get(EPTCity type, EGender gender, EPurpose purpose, int age, double distance) {
-		int ageCode = 0;
-		if (age <= 14) {
-			ageCode = 1;
-		} else if (age <= 64) {
-			ageCode = 2;
-		} else if (age <= 74) {
-			ageCode = 3;
-		} else if (age <= 100) {
-			ageCode = 4;
+		return lookup(type, gender, purpose, age, distance).shares();
+	}
+
+	public LookupResult lookup(EPTCity type, EGender gender, EPurpose purpose, int age, double distance) {
+		int ageCode = toAgeBand(age);
+		int distanceCode = toDistanceCode(distance);
+
+		Map<EGender, Map<EPurpose, Map<Integer, Map<Integer, List<Double>>>>> byGender =
+				type == null ? null : data.get(type);
+		Map<EPurpose, Map<Integer, Map<Integer, List<Double>>>> byPurpose =
+				(byGender == null || gender == null) ? null : byGender.get(gender);
+		Map<Integer, Map<Integer, List<Double>>> byAge =
+				(byPurpose == null || purpose == null) ? null : byPurpose.get(purpose);
+		Map<Integer, List<Double>> byDist =
+				byAge == null ? null : byAge.get(ageCode);
+		List<Double> primary =
+				byDist == null ? null : byDist.get(distanceCode);
+
+		if (primary == null) {
+			throw new IllegalArgumentException(
+					"Missing mode-table cell for key (type=" + type
+							+ ", gender=" + gender
+							+ ", purpose=" + purpose
+							+ ", ageCode=" + ageCode
+							+ ", distanceCode=" + distanceCode + ")");
 		}
 
-		int distanceCode = 0;
-		if (distance <= 200) {
-			distanceCode = 2;
-		} else if (distance <= 500) {
-			distanceCode = 3;
-		} else if (distance <= 1000) {
-			distanceCode = 4;
-		} else if (distance <= 1500) {
-			distanceCode = 5;
-		} else if (distance <= 2000) {
-			distanceCode = 6;
-		} else if (distance <= 3000) {
-			distanceCode = 7;
-		} else if (distance <= 4000) {
-			distanceCode = 8;
-		} else if (distance <= 5000) {
-			distanceCode = 9;
-		} else if (distance <= 10000) {
-			distanceCode = 10;
-		} else if (distance <= 15000) {
-			distanceCode = 11;
-		} else if (distance <= 20000) {
-			distanceCode = 12;
+		if (sumWeights(primary) > 0.0) {
+			return new LookupResult(Collections.unmodifiableList(new ArrayList<>(primary)), false);
+		}
+
+		for (int candBand : BORROW_ORDER[ageCode]) {
+			Map<Integer, List<Double>> candByDist = byAge.get(candBand);
+			List<Double> cand = candByDist == null ? null : candByDist.get(distanceCode);
+			if (cand != null && sumWeights(cand) > 0.0) {
+				return new LookupResult(Collections.unmodifiableList(new ArrayList<>(cand)), true);
+			}
+		}
+
+		throw new Roulette.NoWeight(
+				"All age bands have zero mode share for key (type=" + type
+						+ ", gender=" + gender
+						+ ", purpose=" + purpose
+						+ ", ageCode=" + ageCode
+						+ ", distanceCode=" + distanceCode + ")");
+	}
+
+	private static int toAgeBand(int age) {
+		if (age <= 14) {
+			return 1;
+		} else if (age <= 64) {
+			return 2;
+		} else if (age <= 74) {
+			return 3;
 		} else {
-			distanceCode = 13;
+			return 4;
 		}
-		List<Double> res = null;
-		try {
-			res = data.get(type).get(gender).get(purpose).get(ageCode).get(distanceCode);
-		} catch (Exception e) {
-			e.printStackTrace();
+	}
+
+	private static int toDistanceCode(double distance) {
+		if (distance <= 200) {
+			return 2;
+		} else if (distance <= 500) {
+			return 3;
+		} else if (distance <= 1000) {
+			return 4;
+		} else if (distance <= 1500) {
+			return 5;
+		} else if (distance <= 2000) {
+			return 6;
+		} else if (distance <= 3000) {
+			return 7;
+		} else if (distance <= 4000) {
+			return 8;
+		} else if (distance <= 5000) {
+			return 9;
+		} else if (distance <= 10000) {
+			return 10;
+		} else if (distance <= 15000) {
+			return 11;
+		} else if (distance <= 20000) {
+			return 12;
+		} else {
+			return 13;
 		}
-		return res;
+	}
+
+	private static double sumWeights(List<Double> weights) {
+		double sum = 0.0;
+		for (Double w : weights) {
+			sum += w.doubleValue();
+		}
+		return sum;
 	}
 
 	private int load(String filename) {

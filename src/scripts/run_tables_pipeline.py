@@ -420,8 +420,13 @@ def fingerprint_classes(repo: Path) -> str:
         raise FileNotFoundError(
             f"Compiled classes directory not found at {classes_dir}; run 'mvn -o compile' first"
         )
+    def _raise_walk_error(err: OSError) -> None:
+        raise err
+
     found: list[tuple[str, Path]] = []
-    for root_str, dirnames, filenames in os.walk(classes_dir, followlinks=False):
+    for root_str, dirnames, filenames in os.walk(
+        classes_dir, followlinks=False, onerror=_raise_walk_error
+    ):
         root_path = Path(root_str)
         dirnames.sort()
         for dname in dirnames:
@@ -449,6 +454,40 @@ def fingerprint_classes(repo: Path) -> str:
                 digest.update(chunk)
         digest.update(b"\0")
     return digest.hexdigest()
+
+
+def fingerprint_classpath_jars(classpath: str) -> list[dict]:
+    """Hash every classpath entry after the first (target/classes) in order."""
+    entries = [entry for entry in classpath.split(os.pathsep) if entry]
+    jars: list[dict] = []
+    for entry in entries[1:]:
+        real = os.path.realpath(entry)
+        if not os.path.isfile(real):
+            raise ValueError(f"Classpath entry is not a regular file: {entry}")
+        jars.append(
+            {
+                "name": Path(real).name,
+                "sha256": _sha256_file(Path(real)),
+            }
+        )
+    return jars
+
+
+def _describe_classpath_jars_diff(expected: list[dict], current: list[dict]) -> str:
+    for exp, cur in zip(expected, current):
+        if cur != exp:
+            if cur.get("name") != exp.get("name"):
+                return (
+                    f"{cur.get('name')} ({cur.get('sha256')}) "
+                    f"differs from start ({exp.get('name')}, {exp.get('sha256')})"
+                )
+            return (
+                f"{cur['name']} sha256 ({cur['sha256']}) "
+                f"differs from start ({exp['sha256']})"
+            )
+    if len(current) != len(expected):
+        return f"jar count ({len(current)}) differs from start ({len(expected)})"
+    return "classpath jars differ from start"
 
 
 def _detect_repository(repo: Path) -> str:
@@ -1000,6 +1039,7 @@ def main(argv: list[str] | None = None) -> int:
             args.prefecture,
             java_bin=java_bin,
         )
+        facts["classpath_jars"] = fingerprint_classpath_jars(classpath)
         props_bytes = _serialize_properties(merged_props)
         input_sha256 = collect_input_hashes(merged_props, repo=repo)
 
@@ -1011,7 +1051,7 @@ def main(argv: list[str] | None = None) -> int:
             f.write(json.dumps(facts, indent=2, sort_keys=True) + "\n")
 
         cmds = build_commands(java_bin, classpath, props_path, args.trip_step, args.prefecture)
-    except (ValueError, FileExistsError, FileNotFoundError, subprocess.CalledProcessError) as exc:
+    except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
@@ -1021,6 +1061,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.run:
         expected_classes = facts["classes_sha256"]
         expected_props_sha = facts["pipeline_properties_sha256"]
+        expected_jars = facts["classpath_jars"]
         for cmd in cmds:
             step_name = cmd[4] if len(cmd) > 4 else shlex.join(cmd)
             try:
@@ -1039,6 +1080,18 @@ def main(argv: list[str] | None = None) -> int:
                 _verify_pipeline_properties_unchanged(props_path, expected_props_sha)
             except (ValueError, OSError) as exc:
                 print(f"error: before step {step_name}: {exc}", file=sys.stderr)
+                return 1
+            try:
+                current_jars = fingerprint_classpath_jars(classpath)
+            except (ValueError, OSError) as exc:
+                print(f"error: before step {step_name}: {exc}", file=sys.stderr)
+                return 1
+            if current_jars != expected_jars:
+                detail = _describe_classpath_jars_diff(expected_jars, current_jars)
+                print(
+                    f"error: classpath jars changed before step {step_name}: {detail}",
+                    file=sys.stderr,
+                )
                 return 1
             res = _run_java_step(cmd, repo)
             if res.returncode != 0:

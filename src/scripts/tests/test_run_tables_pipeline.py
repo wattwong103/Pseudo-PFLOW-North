@@ -1,6 +1,7 @@
 """Tests for run_tables_pipeline.py (S2 Task 14)."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import stat
@@ -757,3 +758,173 @@ def test_get_pflow_home_windows_default_and_trailing_slash(monkeypatch):
 
     monkeypatch.setenv("PFLOW_HOME", "/custom/pflow/")
     assert run_tables_pipeline.get_pflow_home() == "/custom/pflow"
+
+
+def test_main_records_classpath_jars_in_start_facts(tmp_path):
+    repo = _init_git_repo(tmp_path / "repo_jar_facts")
+    jar_file = tmp_path / "dep-1.0.jar"
+    jar_bytes = b"fake-jar-bytes-v1"
+    jar_file.write_bytes(jar_bytes)
+    (repo / "target" / "deps-classpath.txt").write_text(f"{jar_file}\n", encoding="utf-8")
+
+    run_dir = tmp_path / "run_jar_facts"
+    cp = os.pathsep.join([str(repo / "target" / "classes"), str(jar_file)])
+    rc = run_tables_pipeline.main([
+        "--run-dir", str(run_dir),
+        "--repo", str(repo),
+        "--population-seed", "1",
+        "--run-number", "1",
+        "--sampling-fraction", "0.5",
+        "--trip-step", "plain",
+        "--classpath", cp,
+    ])
+    assert rc == 0
+    saved = json.loads((run_dir / run_tables_pipeline.START_FILE).read_text(encoding="utf-8"))
+    assert saved["classpath_jars"] == [
+        {
+            "name": "dep-1.0.jar",
+            "sha256": hashlib.sha256(jar_bytes).hexdigest(),
+        }
+    ]
+
+
+def test_run_stops_when_classpath_jar_changes_between_steps(tmp_path, monkeypatch, capsys):
+    repo = _init_git_repo(tmp_path / "repo_jar_drift")
+    jar_file = tmp_path / "dep-drift.jar"
+    jar_file.write_bytes(b"original-jar-bytes")
+    (repo / "target" / "deps-classpath.txt").write_text(f"{jar_file}\n", encoding="utf-8")
+
+    run_dir = tmp_path / "run_jar_drift"
+    executed: list[str] = []
+
+    def fake_run_step(cmd: list[str], cwd: Path) -> subprocess.CompletedProcess:
+        executed.append(cmd[4])
+        if len(executed) == 1:
+            jar_file.write_bytes(b"tampered-jar-bytes")
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(run_tables_pipeline, "_run_java_step", fake_run_step)
+    cp = os.pathsep.join([str(repo / "target" / "classes"), str(jar_file)])
+    rc = run_tables_pipeline.main([
+        "--run-dir", str(run_dir),
+        "--repo", str(repo),
+        "--population-seed", "1",
+        "--run-number", "1",
+        "--sampling-fraction", "0.5",
+        "--trip-step", "plain",
+        "--classpath", cp,
+        "--run",
+    ])
+    assert rc == 1
+    assert executed == ["pseudo.pre.PopulationGenerator"]
+    err = capsys.readouterr().err
+    assert "classpath jars changed" in err
+    assert "pseudo.pre.PersonFactsGenerator" in err
+    assert "dep-drift.jar" in err
+
+
+def test_main_refuses_directory_or_missing_file_as_second_classpath_entry(tmp_path, capsys):
+    repo = _init_git_repo(tmp_path / "repo_bad_jar_entry")
+    jar_dir = tmp_path / "not_a_file.jar"
+    jar_dir.mkdir()
+    missing_jar = tmp_path / "missing.jar"
+
+    # 1) Second entry via deps-classpath.txt is a directory -> refused by fingerprint_classpath_jars.
+    (repo / "target" / "deps-classpath.txt").write_text(f"{jar_dir}\n", encoding="utf-8")
+    run_dir_entry = tmp_path / "run_dir_entry"
+    rc_dir = run_tables_pipeline.main([
+        "--run-dir", str(run_dir_entry),
+        "--repo", str(repo),
+        "--population-seed", "1",
+        "--run-number", "1",
+        "--sampling-fraction", "0.5",
+        "--trip-step", "plain",
+    ])
+    assert rc_dir == 1
+    assert str(jar_dir) in capsys.readouterr().err
+    assert not (run_dir_entry / run_tables_pipeline.START_FILE).exists()
+    assert not (run_dir_entry / run_tables_pipeline.PIPELINE_PROPS_FILE).exists()
+
+    # 2) Second entry via deps-classpath.txt is a missing file -> refused by fingerprint_classpath_jars.
+    (repo / "target" / "deps-classpath.txt").write_text(f"{missing_jar}\n", encoding="utf-8")
+    run_missing_entry = tmp_path / "run_missing_entry"
+    rc_missing = run_tables_pipeline.main([
+        "--run-dir", str(run_missing_entry),
+        "--repo", str(repo),
+        "--population-seed", "1",
+        "--run-number", "1",
+        "--sampling-fraction", "0.5",
+        "--trip-step", "plain",
+    ])
+    assert rc_missing == 1
+    assert str(missing_jar) in capsys.readouterr().err
+    assert not (run_missing_entry / run_tables_pipeline.START_FILE).exists()
+    assert not (run_missing_entry / run_tables_pipeline.PIPELINE_PROPS_FILE).exists()
+
+    # 3) Explicit --classpath with a directory or missing second entry is also refused.
+    for label, bad_entry in (("exp_dir", jar_dir), ("exp_missing", missing_jar)):
+        run_exp = tmp_path / f"run_{label}"
+        cp = os.pathsep.join([str(repo / "target" / "classes"), str(bad_entry)])
+        rc_exp = run_tables_pipeline.main([
+            "--run-dir", str(run_exp),
+            "--repo", str(repo),
+            "--population-seed", "1",
+            "--run-number", "1",
+            "--sampling-fraction", "0.5",
+            "--trip-step", "plain",
+            "--classpath", cp,
+        ])
+        assert rc_exp == 1
+        assert str(bad_entry) in capsys.readouterr().err
+        assert not (run_exp / run_tables_pipeline.START_FILE).exists()
+        assert not (run_exp / run_tables_pipeline.PIPELINE_PROPS_FILE).exists()
+
+
+def test_fingerprint_classpath_jars_preserves_order_and_resolves_symlinks(tmp_path):
+    classes_dir = tmp_path / "classes"
+    classes_dir.mkdir()
+    jar_z = tmp_path / "z-first.jar"
+    jar_z_bytes = b"jar-z-content"
+    jar_z.write_bytes(jar_z_bytes)
+
+    real_target = tmp_path / "real-target.jar"
+    real_target_bytes = b"real-target-jar-content"
+    real_target.write_bytes(real_target_bytes)
+
+    jar_link = tmp_path / "a-alias.jar"
+    jar_link.symlink_to(real_target)
+
+    cp = os.pathsep.join([str(classes_dir), "", str(jar_z), str(jar_link)])
+    result = run_tables_pipeline.fingerprint_classpath_jars(cp)
+    assert result == [
+        {"name": "z-first.jar", "sha256": hashlib.sha256(jar_z_bytes).hexdigest()},
+        {"name": "real-target.jar", "sha256": hashlib.sha256(real_target_bytes).hexdigest()},
+    ]
+
+    bad_dir = tmp_path / "subdir"
+    bad_dir.mkdir()
+    with pytest.raises(ValueError, match="subdir"):
+        run_tables_pipeline.fingerprint_classpath_jars(
+            os.pathsep.join([str(classes_dir), str(bad_dir)])
+        )
+    with pytest.raises(ValueError, match="no_such.jar"):
+        run_tables_pipeline.fingerprint_classpath_jars(
+            os.pathsep.join([str(classes_dir), str(tmp_path / "no_such.jar")])
+        )
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="POSIX non-root directory permission check",
+)
+def test_fingerprint_classes_raises_on_unreadable_subdir(tmp_path):
+    repo = _init_git_repo(tmp_path / "repo_unreadable")
+    locked = repo / "target" / "classes" / "locked"
+    locked.mkdir()
+    (locked / "Hidden.class").write_bytes(b"hidden-class-bytes")
+    locked.chmod(0o000)
+    try:
+        with pytest.raises(OSError):
+            run_tables_pipeline.fingerprint_classes(repo)
+    finally:
+        locked.chmod(0o700)

@@ -10,12 +10,14 @@ import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Properties;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
@@ -37,11 +39,13 @@ import pseudo.acs.ActivityHandoffAccessor.PersonDayInput;
 import pseudo.acs.DataAccessor;
 import pseudo.acs.ModeAccessor;
 import pseudo.acs.PersonsTableAccessor;
+import pseudo.acs.PersonsTableAccessor.HouseholdRow;
 import pseudo.acs.PersonsTableAccessor.PersonRow;
 import pseudo.core.DayType;
 import pseudo.core.Draw;
 import pseudo.core.FailureCounts;
 import pseudo.core.LegRow;
+import pseudo.core.ModeMenu;
 import pseudo.core.ModeOption;
 import pseudo.core.PersonDay;
 import pseudo.core.RunFolder;
@@ -77,6 +81,7 @@ public class TripGenerator {
 
 	private final double MAX_WALK_DISTANCE;
 	private final double MAX_SEARCH_STATAION_DISTANCE;
+	private final int drivingAge;
 
 
 	public TripGenerator(Country japan, ModeAccessor modeAcs) {
@@ -92,6 +97,7 @@ public class TripGenerator {
 				? Double.parseDouble(prop.getProperty("max.walk.distance", "3000")) : 3000;
 		this.MAX_SEARCH_STATAION_DISTANCE = prop != null
 				? Double.parseDouble(prop.getProperty("max.station.search.distance", "5000")) : 5000;
+		this.drivingAge = ModeMenu.resolveDrivingAge(prop);
 	}	
 	
 	protected double getRandom() {
@@ -447,9 +453,38 @@ public class TripGenerator {
 		return res.shares();
 	}
 
+	private ModeOption pickMenuOrEmptyWalk(
+			List<Double> rawShares,
+			PersonRow person,
+			HouseholdRow household,
+			Set<ModeOption> closed,
+			Stream stream,
+			String gcode,
+			FailureCounts failureCounts) {
+		final List<Double> allowed;
+		try {
+			allowed = ModeMenu.allowed(rawShares, person, household, closed, drivingAge);
+		} catch (Roulette.NoWeight empty) {
+			failureCounts.note(gcode, "menu_empty_walk", 1L);
+			return ModeOption.WALK;
+		}
+		return modeAcs.getOption(Roulette.choice(allowed, stream.nextDouble()));
+	}
+
 	PersonDay buildPlainPersonDay(
 			PersonDayInput dayIn,
 			PersonRow person,
+			String gcode,
+			EPTCity cityType,
+			long runNumber,
+			FailureCounts failureCounts) {
+		return buildPlainPersonDay(dayIn, person, null, gcode, cityType, runNumber, failureCounts);
+	}
+
+	PersonDay buildPlainPersonDay(
+			PersonDayInput dayIn,
+			PersonRow person,
+			HouseholdRow household,
 			String gcode,
 			EPTCity cityType,
 			long runNumber,
@@ -493,21 +528,62 @@ public class TripGenerator {
 					Node station1 = nearestStation(station, oll.getLon(), oll.getLat(), MAX_SEARCH_STATAION_DISTANCE);
 					Node station2 = nearestStation(station, dll.getLon(), dll.getLat(), MAX_SEARCH_STATAION_DISTANCE);
 					ModeOption nextOption;
+					List<Double> outboundRawShares = null;
+					Set<ModeOption> outboundClosed = null;
 
 					if (purpose != EPurpose.HOME) {
-						List<Double> modeProbs = lookupModeShares(
+						outboundRawShares = lookupModeShares(
 								cityType, gender, purpose, age, distance, gcode, failureCounts);
+						outboundClosed = EnumSet.noneOf(ModeOption.class);
 						if (station1 == null || station2 == null || station1.getNodeID().equals(station2.getNodeID())) {
-							modeProbs = modeProbs.subList(0, modeProbs.size() - 1);
+							outboundClosed.add(ModeOption.RAIL);
 						}
-						int tindex = Roulette.choice(modeProbs, stream.nextDouble());
-						nextOption = modeAcs.getOption(tindex);
+						nextOption = pickMenuOrEmptyWalk(
+								outboundRawShares, person, household, outboundClosed, stream, gcode, failureCounts);
 					} else {
 						nextOption = primaryOption;
 						if (nextOption == ModeOption.RAIL && !(station1 != null && station2 != null)) {
 							nextOption = ModeOption.CAR_DRIVER;
 						} else if (nextOption == ModeOption.WALK && distance > MAX_WALK_DISTANCE) {
 							nextOption = ModeOption.CAR_DRIVER;
+						}
+					}
+
+					List<Double> accAllowed = null;
+					List<Double> egrAllowed = null;
+					double accDist = 0.0;
+					double egrDist = 0.0;
+					if (nextOption == ModeOption.RAIL) {
+						EPurpose tPurpose = purpose != EPurpose.HOME ? purpose : convertHomeModeStatic(laborToday);
+						Set<ModeOption> legClosed = EnumSet.of(ModeOption.RAIL);
+
+						accDist = DistanceUtils.distance(oll, station1);
+						List<Double> accRaw = lookupModeShares(
+								cityType, gender, tPurpose, age, accDist, gcode, failureCounts);
+						egrDist = DistanceUtils.distance(station2, dll);
+						List<Double> egrRaw = lookupModeShares(
+								cityType, gender, tPurpose, age, egrDist, gcode, failureCounts);
+
+						if (purpose != EPurpose.HOME) {
+							try {
+								accAllowed = ModeMenu.allowed(accRaw, person, household, legClosed, drivingAge);
+								egrAllowed = ModeMenu.allowed(egrRaw, person, household, legClosed, drivingAge);
+							} catch (Roulette.NoWeight noStationAccess) {
+								outboundClosed.add(ModeOption.RAIL);
+								nextOption = pickMenuOrEmptyWalk(
+										outboundRawShares, person, household, outboundClosed, stream, gcode, failureCounts);
+							}
+						} else {
+							try {
+								accAllowed = ModeMenu.allowed(accRaw, person, household, legClosed, drivingAge);
+							} catch (Roulette.NoWeight emptyAcc) {
+								accAllowed = null;
+							}
+							try {
+								egrAllowed = ModeMenu.allowed(egrRaw, person, household, legClosed, drivingAge);
+							} catch (Roulette.NoWeight emptyEgr) {
+								egrAllowed = null;
+							}
 						}
 					}
 
@@ -526,14 +602,13 @@ public class TripGenerator {
 						stayEnd[i - 1] = depTime;
 						stayStart[i] = arrTime;
 					} else {
-						EPurpose tPurpose = purpose != EPurpose.HOME ? purpose : convertHomeModeStatic(laborToday);
-
-						double accDist = DistanceUtils.distance(oll, station1);
-						List<Double> accProbs = lookupModeShares(
-								cityType, gender, tPurpose, age, accDist, gcode, failureCounts);
-						accProbs = accProbs.subList(0, accProbs.size() - 1);
-						int accIdx = Roulette.choice(accProbs, stream.nextDouble());
-						ModeOption accOpt = modeAcs.getOption(accIdx);
+						final ModeOption accOpt;
+						if (accAllowed != null) {
+							accOpt = modeAcs.getOption(Roulette.choice(accAllowed, stream.nextDouble()));
+						} else {
+							failureCounts.note(gcode, "menu_empty_walk", 1L);
+							accOpt = ModeOption.WALK;
+						}
 						long travelTime = (long) (accDist / Speed.get(accOpt.transport(), prop));
 						long time1 = travelTime;
 
@@ -541,12 +616,13 @@ public class TripGenerator {
 						travelTime += (long) (railDist / Speed.get(ModeOption.RAIL.transport(), prop));
 						long time2 = travelTime;
 
-						double egrDist = DistanceUtils.distance(station2, dll);
-						List<Double> egrProbs = lookupModeShares(
-								cityType, gender, tPurpose, age, egrDist, gcode, failureCounts);
-						egrProbs = egrProbs.subList(0, egrProbs.size() - 1);
-						int egrIdx = Roulette.choice(egrProbs, stream.nextDouble());
-						ModeOption egrOpt = modeAcs.getOption(egrIdx);
+						final ModeOption egrOpt;
+						if (egrAllowed != null) {
+							egrOpt = modeAcs.getOption(Roulette.choice(egrAllowed, stream.nextDouble()));
+						} else {
+							failureCounts.note(gcode, "menu_empty_walk", 1L);
+							egrOpt = ModeOption.WALK;
+						}
 						travelTime += (long) (egrDist / Speed.get(egrOpt.transport(), prop));
 
 						long depTime = next.transitionS() - travelTime;
@@ -659,6 +735,7 @@ public class TripGenerator {
 			throw new IllegalArgumentException("run.number must be >= 0, got " + runNumber);
 		}
 		Speed.get(ETransport.BUS, prop);
+		ModeMenu.resolveDrivingAge(prop);
 		validateTargetActivitiesFiles(run, runNumber, -1);
 		if (Files.exists(run.dir().resolve(".plain_" + runNumber + ".started"))) {
 			run.claimPlain(runNumber);
@@ -705,6 +782,7 @@ public class TripGenerator {
 			throw new IllegalArgumentException("run.number must be >= 0, got " + runNumber);
 		}
 		Speed.get(ETransport.BUS, prop);
+		ModeMenu.resolveDrivingAge(prop);
 
 		List<Path> targetFiles = validateTargetActivitiesFiles(run, runNumber, prefFilter);
 		run.claimPlain(runNumber);
@@ -933,6 +1011,7 @@ public class TripGenerator {
 			throw new IllegalStateException("run.number must be >= 0: " + runNumber);
 		}
 		Speed.get(ETransport.BUS, prop);
+		ModeMenu.resolveDrivingAge(prop);
 		validateTargetActivitiesFiles(run, runNumber, prefFilter);
 		if (Files.exists(run.dir().resolve(".plain_" + runNumber + ".started"))) {
 			run.claimPlain(runNumber);

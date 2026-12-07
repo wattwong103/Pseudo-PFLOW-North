@@ -86,7 +86,8 @@ public class CarSplitTest {
 	}
 
 	private static RunFolder runSinglePersonTwoTrips(
-			Path tmp, String tag, ModeAccessor modes, int age, int labor, Network stations, double destLon)
+			Path tmp, String tag, ModeAccessor modes, int age, int labor, int carAccess, int carMembers,
+			Network stations, double destLon)
 			throws IOException {
 		Path runDir = tmp.resolve(tag);
 		Files.createDirectories(runDir);
@@ -100,9 +101,9 @@ public class CarSplitTest {
 		country.setStation(stations != null ? stations : new Network(true, false));
 
 		PersonsTableAccessor.writeHouseholds(rf.householdsFile("13101"), List.of(
-				new HouseholdRow("13101_1", "13101", 139.7400000, 35.6800000, 16, 1, 0)));
+				new HouseholdRow("13101_1", "13101", 139.7400000, 35.6800000, 16, Math.max(1, carMembers), carMembers)));
 		PersonsTableAccessor.writePersons(rf.personsFile("13101"), List.of(
-				new PersonRow(pid, "13101_1", "13101", age, 1, (age / 5) * 5, "head", labor, 0, 0,
+				new PersonRow(pid, "13101_1", "13101", age, 1, (age / 5) * 5, "head", labor, carAccess, 0,
 						"work", destLon, 35.6800000, "13101", 1.0)));
 		ActivityHandoffAccessor.write(
 				rf.activitiesFile(1L, "13101"),
@@ -120,7 +121,7 @@ public class CarSplitTest {
 	public void a_bus_draw_gives_main_mode_5_and_one_bus_leg(@TempDir Path tmp) throws IOException {
 		ModeAccessor modes = new ModeAccessor(
 				writeUniformModeTable(tmp.resolve("bus.csv"), 0, 0, 0, 0, 0, 1.0, 0).toString());
-		RunFolder rf = runSinglePersonTwoTrips(tmp, "run_bus", modes, 35, 21, null, 139.7550000);
+		RunFolder rf = runSinglePersonTwoTrips(tmp, "run_bus", modes, 35, 21, 0, 0, null, 139.7550000);
 
 		List<String> trips = Files.readAllLines(rf.plainTablesDir(1L).resolve("trips/13/trips_13101.csv"));
 		List<String> legs = Files.readAllLines(rf.plainTablesDir(1L).resolve("legs/13/legs_13101.csv"));
@@ -141,10 +142,10 @@ public class CarSplitTest {
 
 	@Test
 	public void a_driver_draw_gives_mode_3_and_role_driver(@TempDir Path tmp) throws IOException {
-		// Age 9 with carAccess=0 still gets driver in Task 3 (no gate until Task 4)
+		// Eligible driver (age 35, carAccess=1)
 		ModeAccessor modes = new ModeAccessor(
 				writeUniformModeTable(tmp.resolve("driver.csv"), 0, 0, 1.0, 0, 0, 0, 0).toString());
-		RunFolder rf = runSinglePersonTwoTrips(tmp, "run_driver", modes, 9, 12, null, 139.7550000);
+		RunFolder rf = runSinglePersonTwoTrips(tmp, "run_driver", modes, 35, 21, 1, 1, null, 139.7550000);
 
 		List<String> trips = Files.readAllLines(rf.plainTablesDir(1L).resolve("trips/13/trips_13101.csv"));
 		for (int i = 1; i <= 2; i++) {
@@ -158,7 +159,7 @@ public class CarSplitTest {
 	public void a_passenger_draw_gives_mode_3_and_role_passenger(@TempDir Path tmp) throws IOException {
 		ModeAccessor modes = new ModeAccessor(
 				writeUniformModeTable(tmp.resolve("passenger.csv"), 0, 0, 0, 1.0, 0, 0, 0).toString());
-		RunFolder rf = runSinglePersonTwoTrips(tmp, "run_passenger", modes, 9, 12, null, 139.7550000);
+		RunFolder rf = runSinglePersonTwoTrips(tmp, "run_passenger", modes, 9, 12, 0, 1, null, 139.7550000);
 
 		List<String> trips = Files.readAllLines(rf.plainTablesDir(1L).resolve("trips/13/trips_13101.csv"));
 		for (int i = 1; i <= 2; i++) {
@@ -172,7 +173,7 @@ public class CarSplitTest {
 	public void a_motorbike_draw_gives_mode_3_and_role_motorbike(@TempDir Path tmp) throws IOException {
 		ModeAccessor modes = new ModeAccessor(
 				writeUniformModeTable(tmp.resolve("motorbike.csv"), 0, 0, 0, 0, 1.0, 0, 0).toString());
-		RunFolder rf = runSinglePersonTwoTrips(tmp, "run_motorbike", modes, 22, 21, null, 139.7550000);
+		RunFolder rf = runSinglePersonTwoTrips(tmp, "run_motorbike", modes, 22, 21, 0, 0, null, 139.7550000);
 
 		List<String> trips = Files.readAllLines(rf.plainTablesDir(1L).resolve("trips/13/trips_13101.csv"));
 		for (int i = 1; i <= 2; i++) {
@@ -195,7 +196,7 @@ public class CarSplitTest {
 			ModeAccessor modes = new ModeAccessor(
 					writeUniformModeTable(tmp.resolve("role_" + roles[r] + ".csv"),
 							w[0], w[1], w[2], w[3], w[4], w[5], w[6]).toString());
-			RunFolder rf = runSinglePersonTwoTrips(tmp, "run_leg_" + roles[r], modes, 35, 21, null, 139.7550000);
+			RunFolder rf = runSinglePersonTwoTrips(tmp, "run_leg_" + roles[r], modes, 35, 21, 1, 2, null, 139.7550000);
 			List<String> trips = Files.readAllLines(rf.plainTablesDir(1L).resolve("trips/13/trips_13101.csv"));
 			List<String> legs = Files.readAllLines(rf.plainTablesDir(1L).resolve("legs/13/legs_13101.csv"));
 			for (int i = 1; i <= 2; i++) {
@@ -238,7 +239,7 @@ public class CarSplitTest {
 		stations.addNode(new Node("ST_1", 139.7410000, 35.6800000));
 		stations.addNode(new Node("ST_2", 139.7765000, 35.6800000));
 
-		RunFolder rf = runSinglePersonTwoTrips(tmp, "run_st_roles", modes, 35, 21, stations, 139.7800000);
+		RunFolder rf = runSinglePersonTwoTrips(tmp, "run_st_roles", modes, 35, 21, 0, 1, stations, 139.7800000);
 		List<String> legs = Files.readAllLines(rf.plainTablesDir(1L).resolve("legs/13/legs_13101.csv"));
 		assertEquals(7, legs.size()); // header + 3 outbound + 3 return
 
@@ -321,7 +322,7 @@ public class CarSplitTest {
 		ModeAccessor modes = new ModeAccessor(
 				writeUniformModeTable(tmp.resolve("bus_time.csv"), 0, 0, 0, 0, 0, 1.0, 0).toString());
 		// ~1.36 km move at 11.0 km/h (~3.0556 m/s) -> ~445 seconds > 0
-		RunFolder rf = runSinglePersonTwoTrips(tmp, "run_bus_time", modes, 35, 21, null, 139.7550000);
+		RunFolder rf = runSinglePersonTwoTrips(tmp, "run_bus_time", modes, 35, 21, 0, 0, null, 139.7550000);
 
 		List<String> trips = Files.readAllLines(rf.plainTablesDir(1L).resolve("trips/13/trips_13101.csv"));
 		List<String> legs = Files.readAllLines(rf.plainTablesDir(1L).resolve("legs/13/legs_13101.csv"));

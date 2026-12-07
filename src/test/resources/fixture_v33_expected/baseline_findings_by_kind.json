@@ -1,19 +1,19 @@
 {
   "by_check": {
-    "4": 37,
-    "5": 569,
+    "4": 43,
+    "5": 287,
     "6": 1
   },
   "by_kind": {
-    "4:stay_end_before_start": 37,
-    "5:bicycle_below_cycling_age": 42,
-    "5:driver_below_driving_age": 138,
-    "5:driver_without_car_access": 234,
-    "5:far_end_own_vehicle": 18,
-    "5:motorbike_below_motorbike_age": 8,
-    "5:passenger_without_household_car": 44,
-    "5:round_home_station_vehicle_mismatch": 18,
-    "5:round_own_vehicle_not_on_every_trip": 65,
+    "4:stay_end_before_start": 43,
+    "5:bicycle_below_cycling_age": 74,
+    "5:driver_below_driving_age": 16,
+    "5:driver_without_car_access": 22,
+    "5:far_end_own_vehicle": 28,
+    "5:motorbike_below_motorbike_age": 16,
+    "5:passenger_without_household_car": 50,
+    "5:round_home_station_vehicle_mismatch": 21,
+    "5:round_own_vehicle_not_on_every_trip": 58,
     "5:walk_over_max_walk_m": 2,
     "6:failure_reason_without_limit": 1
   }

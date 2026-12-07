@@ -58,6 +58,7 @@ public class CarSplitTest {
 		p.setProperty("max.walk.distance", "3000");
 		p.setProperty("max.station.search.distance", "5000");
 		p.setProperty("speed.bus", "11.0");
+		p.setProperty("max.time", "108000");
 		return p;
 	}
 

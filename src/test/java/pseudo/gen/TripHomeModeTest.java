@@ -88,6 +88,7 @@ public class TripHomeModeTest {
 		p.setProperty("max.station.search.distance", "5000.0");
 		p.setProperty("max.walk.distance", "3000.0");
 		p.setProperty("driving.age", "18");
+		p.setProperty("max.time", "108000");
 		return p;
 	}
 

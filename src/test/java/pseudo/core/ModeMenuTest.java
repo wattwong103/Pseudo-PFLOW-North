@@ -172,6 +172,7 @@ public class ModeMenuTest {
 		p1.setProperty("run.number", "1");
 		p1.setProperty("numThreads", "1");
 		p1.setProperty("speed.bus", "11.0");
+		p1.setProperty("max.time", "108000");
 		RunFolder rf1 = RunFolder.open(p1);
 		long pid = 13101000000101L;
 
@@ -219,6 +220,7 @@ public class ModeMenuTest {
 		p2.setProperty("run.number", "1");
 		p2.setProperty("numThreads", "1");
 		p2.setProperty("speed.bus", "11.0");
+		p2.setProperty("max.time", "108000");
 		RunFolder rf2 = RunFolder.open(p2);
 
 		Country c2 = new Country();

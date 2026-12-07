@@ -17,7 +17,7 @@ public final class PersonDay {
 
 	private final long personId;
 	private final int laborToday;
-	private final int droppedActivities;
+	private int droppedActivities;
 	private List<Stay> stays;
 	private List<TripRow> trips;
 
@@ -80,6 +80,20 @@ public final class PersonDay {
 
 	public int dayType() {
 		return DayType.of(stays);
+	}
+
+	void replaceSettled(int droppedActivities, List<Stay> stays, List<TripRow> trips) {
+		if (droppedActivities < 0) {
+			throw new IllegalArgumentException("droppedActivities must be >= 0: " + droppedActivities);
+		}
+		Objects.requireNonNull(stays, "stays");
+		if (stays.isEmpty()) {
+			throw new IllegalArgumentException("stays must not be empty for person " + personId);
+		}
+		Objects.requireNonNull(trips, "trips");
+		this.droppedActivities = droppedActivities;
+		this.stays = Collections.unmodifiableList(new ArrayList<>(stays));
+		this.trips = Collections.unmodifiableList(new ArrayList<>(trips));
 	}
 
 	/**

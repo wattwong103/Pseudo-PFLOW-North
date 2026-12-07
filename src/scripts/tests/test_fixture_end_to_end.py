@@ -215,8 +215,8 @@ def test_fixture_end_to_end(tmp_path):
 
     findings = chk.check_release(out_dir, "engine")
 
-    # Zero findings on checks 1, 2, 3, 7, and 8 (including MANIFEST.sha256 verification under check 1).
-    for must_pass in ("1", "2", "3", "7", "8"):
+    # Zero findings on checks 1, 2, 3, 4, 7, and 8 (Check 4 repaired to 0 by S3 Task 6 DayClock).
+    for must_pass in ("1", "2", "3", "4", "7", "8"):
         unexpected = [f for f in findings if f.check == must_pass]
         assert unexpected == [], f"Unexpected check-{must_pass} findings: {unexpected}"
 
@@ -277,6 +277,8 @@ def test_fixture_end_to_end(tmp_path):
         "S2-trip-counts-ending-away",
         "S2-missing-mode-row",
         "S2-stay-trip-boundaries",
+        "S3-time-order",
+        "S3-timing-convention-open",
     }
     assert required_disclosures.issubset(disclosure_ids), (
         f"Missing S2d/S2-fix disclosures: {required_disclosures - disclosure_ids}"

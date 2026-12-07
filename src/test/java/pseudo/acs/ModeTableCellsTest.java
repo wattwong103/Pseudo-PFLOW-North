@@ -60,19 +60,19 @@ public class ModeTableCellsTest {
 		// Band 1 (age 10) borrows band 2
 		ModeAccessor.LookupResult r1 = acc.lookup(EPTCity.BIG3, EGender.MALE, EPurpose.OFFICE, 10, 1200.0);
 		assertTrue(r1.borrowed());
-		assertEquals(Arrays.asList(0.2, 0.3, 0.4, 0.1), r1.shares());
-		assertEquals(Arrays.asList(0.2, 0.3, 0.4, 0.1),
+		assertEquals(Arrays.asList(0.2, 0.3, 0.4, 0.0, 0.0, 0.0, 0.1), r1.shares());
+		assertEquals(Arrays.asList(0.2, 0.3, 0.4, 0.0, 0.0, 0.0, 0.1),
 				acc.get(EPTCity.BIG3, EGender.MALE, EPurpose.OFFICE, 10, 1200.0));
 
 		// Band 4 (age 80) borrows band 3
 		ModeAccessor.LookupResult r4 = acc.lookup(EPTCity.BIG3, EGender.MALE, EPurpose.OFFICE, 80, 1200.0);
 		assertTrue(r4.borrowed());
-		assertEquals(Arrays.asList(0.8, 0.1, 0.1, 0.0), r4.shares());
+		assertEquals(Arrays.asList(0.8, 0.1, 0.1, 0.0, 0.0, 0.0, 0.0), r4.shares());
 
 		// Band 2 (age 30) uses its own non-zero cell without borrowing
 		ModeAccessor.LookupResult r2 = acc.lookup(EPTCity.BIG3, EGender.MALE, EPurpose.OFFICE, 30, 1200.0);
 		assertFalse(r2.borrowed());
-		assertEquals(Arrays.asList(0.2, 0.3, 0.4, 0.1), r2.shares());
+		assertEquals(Arrays.asList(0.2, 0.3, 0.4, 0.0, 0.0, 0.0, 0.1), r2.shares());
 	}
 
 	@Test
@@ -89,7 +89,7 @@ public class ModeTableCellsTest {
 		ModeAccessor accA = new ModeAccessor(csvA.toString());
 		ModeAccessor.LookupResult resA = accA.lookup(EPTCity.BIG3, EGender.MALE, EPurpose.OFFICE, 35, 1200.0);
 		assertTrue(resA.borrowed());
-		assertEquals(Arrays.asList(0.7, 0.3, 0.0, 0.0), resA.shares());
+		assertEquals(Arrays.asList(0.7, 0.3, 0.0, 0.0, 0.0, 0.0, 0.0), resA.shares());
 
 		// Tie around band 3: bands 2 and 4 are both distance 1 away -> must pick younger band 2
 		Path csvB = tmp.resolve("tie_band3.csv");
@@ -103,7 +103,7 @@ public class ModeTableCellsTest {
 		ModeAccessor accB = new ModeAccessor(csvB.toString());
 		ModeAccessor.LookupResult resB = accB.lookup(EPTCity.BIG3, EGender.FEMALE, EPurpose.SCHOOL, 70, 1200.0);
 		assertTrue(resB.borrowed());
-		assertEquals(Arrays.asList(0.6, 0.2, 0.1, 0.1), resB.shares());
+		assertEquals(Arrays.asList(0.6, 0.2, 0.1, 0.0, 0.0, 0.0, 0.1), resB.shares());
 	}
 
 	@Test
@@ -134,7 +134,7 @@ public class ModeTableCellsTest {
 		ModeAccessor acc = new ModeAccessor(csv.toString());
 		ModeAccessor.LookupResult r101 = acc.lookup(EPTCity.BIG3, EGender.FEMALE, EPurpose.SHOPPING, 101, 800.0);
 		assertFalse(r101.borrowed());
-		assertEquals(Arrays.asList(0.65, 0.15, 0.15, 0.05), r101.shares());
+		assertEquals(Arrays.asList(0.65, 0.15, 0.15, 0.0, 0.0, 0.0, 0.05), r101.shares());
 	}
 
 	@Test

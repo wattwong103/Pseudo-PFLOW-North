@@ -42,6 +42,7 @@ import pseudo.core.DayType;
 import pseudo.core.Draw;
 import pseudo.core.FailureCounts;
 import pseudo.core.LegRow;
+import pseudo.core.ModeOption;
 import pseudo.core.PersonDay;
 import pseudo.core.RunFolder;
 import pseudo.core.Stay;
@@ -72,6 +73,7 @@ public class TripGenerator {
 
 	private ModeAccessor modeAcs;
 	private Country japan;
+	private final Properties prop;
 
 	private final double MAX_WALK_DISTANCE;
 	private final double MAX_SEARCH_STATAION_DISTANCE;
@@ -85,6 +87,7 @@ public class TripGenerator {
 		super();
 		this.japan = japan;
 		this.modeAcs = modeAcs;
+		this.prop = prop;
 		this.MAX_WALK_DISTANCE = prop != null
 				? Double.parseDouble(prop.getProperty("max.walk.distance", "3000")) : 3000;
 		this.MAX_SEARCH_STATAION_DISTANCE = prop != null
@@ -474,7 +477,7 @@ public class TripGenerator {
 		if (n <= 1) {
 			stayEnd[0] = 86400L;
 		} else {
-			ETransport primaryMode = null;
+			ModeOption primaryOption = null;
 			for (int i = 1; i < n; i++) {
 				ActivityRow pre = acts.get(i - 1);
 				ActivityRow next = acts.get(i);
@@ -489,7 +492,7 @@ public class TripGenerator {
 				if (distance > 0.0) {
 					Node station1 = nearestStation(station, oll.getLon(), oll.getLat(), MAX_SEARCH_STATAION_DISTANCE);
 					Node station2 = nearestStation(station, dll.getLon(), dll.getLat(), MAX_SEARCH_STATAION_DISTANCE);
-					ETransport nextMode;
+					ModeOption nextOption;
 
 					if (purpose != EPurpose.HOME) {
 						List<Double> modeProbs = lookupModeShares(
@@ -498,25 +501,28 @@ public class TripGenerator {
 							modeProbs = modeProbs.subList(0, modeProbs.size() - 1);
 						}
 						int tindex = Roulette.choice(modeProbs, stream.nextDouble());
-						nextMode = modeAcs.getCode(tindex);
+						nextOption = modeAcs.getOption(tindex);
 					} else {
-						nextMode = primaryMode;
-						if (nextMode == ETransport.TRAIN && !(station1 != null && station2 != null)) {
-							nextMode = ETransport.CAR;
-						} else if (nextMode == ETransport.WALK && distance > MAX_WALK_DISTANCE) {
-							nextMode = ETransport.CAR;
+						nextOption = primaryOption;
+						if (nextOption == ModeOption.RAIL && !(station1 != null && station2 != null)) {
+							nextOption = ModeOption.CAR_DRIVER;
+						} else if (nextOption == ModeOption.WALK && distance > MAX_WALK_DISTANCE) {
+							nextOption = ModeOption.CAR_DRIVER;
 						}
 					}
 
-					primaryMode = nextMode;
+					primaryOption = nextOption;
 
-					if (nextMode != ETransport.TRAIN) {
-						long travelTime = (long) (distance / Speed.get(nextMode));
+					if (nextOption != ModeOption.RAIL) {
+						long travelTime = (long) (distance / Speed.get(nextOption.transport(), prop));
 						long depTime = next.transitionS() - travelTime;
 						long arrTime = depTime + travelTime;
-						LegRow leg = new LegRow(nextMode.getId(), null, oll, dll, depTime, arrTime);
+						LegRow leg = new LegRow(
+								nextOption.mainMode(), nextOption.carRole(), oll, dll, depTime, arrTime);
 						trips.add(new TripRow(
-								i, i + 1, depTime, arrTime, nextMode.getId(), null, distance, null, 0, List.of(leg)));
+								i, i + 1, depTime, arrTime,
+								nextOption.mainMode(), nextOption.carRole(),
+								distance, null, 0, List.of(leg)));
 						stayEnd[i - 1] = depTime;
 						stayStart[i] = arrTime;
 					} else {
@@ -527,12 +533,12 @@ public class TripGenerator {
 								cityType, gender, tPurpose, age, accDist, gcode, failureCounts);
 						accProbs = accProbs.subList(0, accProbs.size() - 1);
 						int accIdx = Roulette.choice(accProbs, stream.nextDouble());
-						ETransport accMode = modeAcs.getCode(accIdx);
-						long travelTime = (long) (accDist / Speed.get(accMode));
+						ModeOption accOpt = modeAcs.getOption(accIdx);
+						long travelTime = (long) (accDist / Speed.get(accOpt.transport(), prop));
 						long time1 = travelTime;
 
 						double railDist = DistanceUtils.distance(station1, station2);
-						travelTime += (long) (railDist / Speed.get(nextMode));
+						travelTime += (long) (railDist / Speed.get(ModeOption.RAIL.transport(), prop));
 						long time2 = travelTime;
 
 						double egrDist = DistanceUtils.distance(station2, dll);
@@ -540,16 +546,16 @@ public class TripGenerator {
 								cityType, gender, tPurpose, age, egrDist, gcode, failureCounts);
 						egrProbs = egrProbs.subList(0, egrProbs.size() - 1);
 						int egrIdx = Roulette.choice(egrProbs, stream.nextDouble());
-						ETransport egrMode = modeAcs.getCode(egrIdx);
-						travelTime += (long) (egrDist / Speed.get(egrMode));
+						ModeOption egrOpt = modeAcs.getOption(egrIdx);
+						travelTime += (long) (egrDist / Speed.get(egrOpt.transport(), prop));
 
 						long depTime = next.transitionS() - travelTime;
 						long arrTime = depTime + travelTime;
 						GLonLat st1 = new GLonLat(station1.getLon(), station1.getLat(), gcode);
 						GLonLat st2 = new GLonLat(station2.getLon(), station2.getLat(), gcode);
-						LegRow l1 = new LegRow(accMode.getId(), null, oll, st1, depTime, depTime + time1);
+						LegRow l1 = new LegRow(accOpt.mainMode(), accOpt.carRole(), oll, st1, depTime, depTime + time1);
 						LegRow l2 = new LegRow(ETransport.TRAIN.getId(), null, st1, st2, depTime + time1, depTime + time2);
-						LegRow l3 = new LegRow(egrMode.getId(), null, st2, dll, depTime + time2, arrTime);
+						LegRow l3 = new LegRow(egrOpt.mainMode(), egrOpt.carRole(), st2, dll, depTime + time2, arrTime);
 						trips.add(new TripRow(
 								i, i + 1, depTime, arrTime, ETransport.TRAIN.getId(), null, distance, null, 0,
 								List.of(l1, l2, l3)));
@@ -652,6 +658,7 @@ public class TripGenerator {
 		if (runNumber < 0L) {
 			throw new IllegalArgumentException("run.number must be >= 0, got " + runNumber);
 		}
+		Speed.get(ETransport.BUS, prop);
 		validateTargetActivitiesFiles(run, runNumber, -1);
 		if (Files.exists(run.dir().resolve(".plain_" + runNumber + ".started"))) {
 			run.claimPlain(runNumber);
@@ -697,6 +704,7 @@ public class TripGenerator {
 		if (runNumber < 0L) {
 			throw new IllegalArgumentException("run.number must be >= 0, got " + runNumber);
 		}
+		Speed.get(ETransport.BUS, prop);
 
 		List<Path> targetFiles = validateTargetActivitiesFiles(run, runNumber, prefFilter);
 		run.claimPlain(runNumber);
@@ -924,6 +932,7 @@ public class TripGenerator {
 		if (runNumber < 0L) {
 			throw new IllegalStateException("run.number must be >= 0: " + runNumber);
 		}
+		Speed.get(ETransport.BUS, prop);
 		validateTargetActivitiesFiles(run, runNumber, prefFilter);
 		if (Files.exists(run.dir().resolve(".plain_" + runNumber + ".started"))) {
 			run.claimPlain(runNumber);

@@ -13,6 +13,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import pseudo.core.ModeOption;
 import pseudo.res.EPTCity;
 import pseudo.res.EGender;
 import pseudo.res.EPurpose;
@@ -49,14 +50,16 @@ public class ModeAccessor {
 
 	private Map<EPTCity, Map<EGender, Map<EPurpose, Map<Integer, Map<Integer, List<Double>>>>>> data;
 
-	public ETransport getCode(int index) {
-		switch (index) {
-		case 0: return ETransport.WALK;
-		case 1: return ETransport.BICYCLE;
-		case 2: return ETransport.CAR;
-		case 3: return ETransport.TRAIN;
-		default: return ETransport.CAR;
+	public ModeOption getOption(int index) {
+		ModeOption[] opts = ModeOption.values();
+		if (index < 0 || index >= opts.length) {
+			throw new IllegalArgumentException("Invalid mode option index: " + index);
 		}
+		return opts[index];
+	}
+
+	public ETransport getCode(int index) {
+		return getOption(index).transport();
 	}
 
 	public ModeAccessor(String filename) {
@@ -208,11 +211,29 @@ public class ModeAccessor {
 					throw new IllegalArgumentException("Invalid purpose code: " + items[5]);
 				}
 
-				List<Double> probs = new ArrayList<>();
-				probs.add(parseNonNegativeFinite(items[19], "walk"));
-				probs.add(parseNonNegativeFinite(items[18], "bicycle"));
-				probs.add(parseNonNegativeFinite(items[13], "car_total"));
-				probs.add(parseNonNegativeFinite(items[12], "rail"));
+				double rail = parseNonNegativeFinite(items[12], "rail");
+				double carTotal = parseNonNegativeFinite(items[13], "car_total");
+				double bus = parseNonNegativeFinite(items[14], "bus");
+				double driver = parseNonNegativeFinite(items[15], "driver");
+				double passenger = parseNonNegativeFinite(items[16], "passenger");
+				double motorbike = parseNonNegativeFinite(items[17], "motorbike");
+				double bicycle = parseNonNegativeFinite(items[18], "bicycle");
+				double walk = parseNonNegativeFinite(items[19], "walk");
+				double partsSum = bus + driver + passenger + motorbike;
+				if (Math.abs(carTotal - partsSum) > 1e-6) {
+					throw new IllegalArgumentException(
+							"car_total (" + carTotal + ") differs from bus+driver+passenger+motorbike ("
+									+ partsSum + ") by more than 1e-6");
+				}
+
+				List<Double> probs = new ArrayList<>(7);
+				probs.add(walk);
+				probs.add(bicycle);
+				probs.add(driver);
+				probs.add(passenger);
+				probs.add(motorbike);
+				probs.add(bus);
+				probs.add(rail);
 
 				Map<EGender, Map<EPurpose, Map<Integer, Map<Integer, List<Double>>>>> l1 =
 						data.containsKey(type) ? data.get(type) : new HashMap<>();

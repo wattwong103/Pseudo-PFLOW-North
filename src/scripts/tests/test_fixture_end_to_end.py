@@ -61,13 +61,29 @@ EXPECTED_S2_CHECK_4_KINDS: dict[str, re.Pattern[str]] = {
 }
 
 EXPECTED_S2_CHECK_5_KINDS: dict[str, re.Pattern[str]] = {
-    # Task 13 (empty car_role on car trips); repaired by S3 C5.
+    # Task 13 (empty car_role on car trips); repaired to 0 by S3 Task 3 (C5).
     "empty_car_role_on_trip": re.compile(
         r"^car_role None on a trip of mode 3; car_role is filled exactly when the mode is 3 \(car\)$"
     ),
-    # Task 13 (empty car_role on car legs); repaired by S3 C5.
+    # Task 13 (empty car_role on car legs); repaired to 0 by S3 Task 3 (C5).
     "empty_car_role_on_leg": re.compile(
         r"^car_role None on a leg of mode 3; car_role is filled exactly when the mode is 3 \(car\)$"
+    ),
+    # Surfaced once car_role is populated in S3 Task 3 (C5); repaired to 0 by S3 Task 4a (C2).
+    "driver_without_car_access": re.compile(
+        r"^car as driver, but the person's car_access is \d+$"
+    ),
+    "driver_below_driving_age": re.compile(
+        r"^car as driver at age \d+, below settings\.driving_age \d+$"
+    ),
+    # Surfaced once car_role is populated in S3 Task 3 (C5); repaired to 0 by S3 Task 4b (C3).
+    "passenger_without_household_car": re.compile(
+        r"^car as passenger, but no other member of household \S+ has a car "
+        r"\(car_members \d+, the person's own car_access \d+\)$"
+    ),
+    # Surfaced once car_role is populated in S3 Task 3 (C5); repaired by S3 Task 8 (motorbike age limit).
+    "motorbike_below_motorbike_age": re.compile(
+        r"^motorbike at age \d+, below settings\.motorbike_age \d+$"
     ),
     # Repaired by S3 Task 8 (cycling age limit).
     "bicycle_below_cycling_age": re.compile(
@@ -81,21 +97,21 @@ EXPECTED_S2_CHECK_5_KINDS: dict[str, re.Pattern[str]] = {
     "rail_before_service_start": re.compile(
         r"^rail departing at -?\d+, before settings\.train_service_start_s \d+, on the plain step$"
     ),
-    # Repaired by S3 Task 4 (the round rule / VehicleRule; catches bicycle while car_role is empty).
+    # Repaired to 0 by S3 Task 5 (VehicleRule).
     "round_own_vehicle_not_on_every_trip": re.compile(
-        r"^the round of trips \d+(?:, \d+)* uses bicycle on some trips only; "
+        r"^the round of trips \d+(?:, \d+)* uses (?:bicycle|driver|motorbike)"
+        r"(?:, (?:bicycle|driver|motorbike))* on some trips only; "
         r"an own vehicle taken from home is used on every trip of the round$"
     ),
-    # Task 13 (car leg at the far station) / repaired by S3 Task 5 (far-end own vehicle):
-    # in S2 this really catches only bicycle at the far station — a car cannot trigger it while car_role is empty.
+    # Repaired to 0 by S3 Task 5 (FAR_END_OPTIONS).
     "far_end_own_vehicle": re.compile(
-        r"^own vehicle \(bicycle\) at the far end of a trip of mode (?:4|5|7); "
+        r"^own vehicle \((?:bicycle|driver|motorbike)\) at the far end of a trip of mode (?:4|5|7); "
         r"a person's own vehicle is on the home side only$"
     ),
-    # Repaired by S3 Task 5 (home-station vehicle pairing; catches bicycle while car_role is empty).
+    # Repaired to 0 by S3 Task 5 (home-station vehicle pairing).
     "round_home_station_vehicle_mismatch": re.compile(
-        r"^the round of trips \d+(?:, \d+)* takes (?:\['bicycle'\]|no own vehicle) to "
-        r"the home station and brings (?:\['bicycle'\]|no own vehicle) back from it; "
+        r"^the round of trips \d+(?:, \d+)* takes (?:\[[^\]]+\]|no own vehicle) to "
+        r"the home station and brings (?:\[[^\]]+\]|no own vehicle) back from it; "
         r"a vehicle left there is the one that brings the person home$"
     ),
 }

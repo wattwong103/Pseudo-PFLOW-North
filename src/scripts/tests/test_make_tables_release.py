@@ -891,3 +891,104 @@ def test_release_and_report_only_preserve_and_verify_reused_provenance(tmp_path)
             reused_run, 1, "plain", dest, "v3.3-plain-20261207-tampered-s50", report_only=True, repo=repo
         )
 
+
+def test_build_and_cli_attach_public_references_and_pass_checker(tmp_path):
+    repo = _init_git_repo(tmp_path / "repo_refs")
+    run_dir = _assemble_run_folder_from_example(tmp_path, repo, "run_with_refs")
+    ref_file = tmp_path / "refs.json"
+    ref_file.write_text(
+        json.dumps(
+            {
+                "sources": {
+                    "tokyo_pt_living": {
+                        "publisher": "Tokyo PT Commission",
+                        "title": "6th Tokyo PT Survey (2018)",
+                        "terms_of_use": "PDL 1.0",
+                        "public": True,
+                    },
+                    "internal": {
+                        "publisher": "Internal",
+                        "title": "Restricted",
+                        "terms_of_use": "Internal",
+                        "public": False,
+                    },
+                },
+                "entries": [
+                    {
+                        "id": "pt2018.residents.home_all_day_pct",
+                        "value": 21.16,
+                        "unit": "% of residents",
+                        "definition": "At home all day.",
+                        "geography": "Residents of Tokyo's 23 wards aged 5 and over",
+                        "year": 2018,
+                        "source": "Tokyo PT Survey 2018",
+                        "source_id": "tokyo_pt_living",
+                        "terms_of_use": "PDL 1.0",
+                        "public": True,
+                    },
+                    {
+                        "id": "aug31.residents.five_groups.car.pct",
+                        "value": 8.60,
+                        "unit": "% of trips",
+                        "definition": "Restricted car share.",
+                        "geography": "Tokyo 23 wards",
+                        "year": 2018,
+                        "source": "Internal",
+                        "source_id": "internal",
+                        "terms_of_use": "Internal",
+                        "public": False,
+                    },
+                ],
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
+    dest = tmp_path / "out_refs"
+    rel_dir = make_tables_release.build(
+        run_dir,
+        1,
+        "plain",
+        dest,
+        "v3.3-plain-20261207-withrefs-s50",
+        repo=repo,
+        references=ref_file,
+    )
+    assert chk.check_release(rel_dir, "engine") == []
+    facts = json.loads((rel_dir / "run_facts.json").read_text(encoding="utf-8"))
+    home_ref = facts["report"]["references"]["share_at_home_all_day"]["reference"]
+    assert home_ref is not None
+    assert home_ref["id"] == "pt2018.residents.home_all_day_pct"
+    assert home_ref["year"] == 2018
+    assert facts["report"]["references"]["main_mode_share"]["car"]["reference"] is None
+    assert "aug31." not in json.dumps(facts)
+
+    # CLI --references flag works end-to-end as well.
+    rc = make_tables_release.main(
+        [
+            "--run-dir",
+            str(run_dir),
+            "--run-number",
+            "1",
+            "--trip-step",
+            "plain",
+            "--dest-root",
+            str(dest),
+            "--name",
+            "v3.3-plain-20261207-clirefs-s50",
+            "--repo",
+            str(repo),
+            "--references",
+            str(ref_file),
+        ]
+    )
+    assert rc == 0
+    cli_facts = json.loads(
+        (dest / "v3.3-plain-20261207-clirefs-s50" / "run_facts.json").read_text(encoding="utf-8")
+    )
+    assert (
+        cli_facts["report"]["references"]["share_at_home_all_day"]["reference"]["id"]
+        == "pt2018.residents.home_all_day_pct"
+    )
+

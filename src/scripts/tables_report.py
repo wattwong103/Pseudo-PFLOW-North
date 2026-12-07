@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """
-tables_report.py -- compute weighted summary metrics for a ppflow_tables_v1 release (spec 4.4, S2 Task 14).
+tables_report.py -- compute weighted summary metrics and attach public reference numbers
+for a ppflow_tables_v1 release (spec 4.4, S2 Task 14 & S3 Task 12).
 
-Every metric is weighted by persons.weight. No external reference numbers are attached in S2 (added in S3).
-Pure stdlib.
+Every metric is weighted by persons.weight. Only entries marked public (and whose source_id
+is public) are copied from references.json; entries of another cut name their cut explicitly,
+and numbers without a matching public reference carry "reference": null. Pure stdlib.
 """
 from __future__ import annotations
 
@@ -32,6 +34,255 @@ CAR_MODE = 3
 WORKER_LABOR = 21
 AGE_BANDS = ("0-17", "18-39", "40-64", "65+")
 DISTANCE_CLASSES = ("<1km", "1-3km", "3-10km", "10km+")
+TOKYO_23_WARDS = frozenset(f"131{i:02d}" for i in range(1, 24))
+
+_PT2018_MODE_ENTRY_IDS = {
+    "walk": "pt2018.residents.mode.walk.pct",
+    "bicycle": "pt2018.residents.mode.bicycle.pct",
+    "car": "pt2018.residents.mode.car.pct",
+    "train": "pt2018.residents.mode.rail.pct",
+    "bus": "pt2018.residents.mode.bus.pct",
+}
+
+
+def load_public_references(references_path: Path) -> dict[str, dict]:
+    """Load and return ONLY public entries (keyed by entry id) from a references.json file.
+
+    An entry is kept iff entry['public'] is strictly True AND, when entry['source_id'] appears
+    in top-level 'sources', sources[source_id]['public'] is strictly True.
+    """
+    path = Path(references_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"References file not found: {path}")
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(doc, dict) or not isinstance(doc.get("entries"), list):
+        raise ValueError(f"Invalid references JSON structure in {path}: expected top-level 'entries' list")
+
+    sources_raw = doc.get("sources")
+    sources = sources_raw if isinstance(sources_raw, dict) else {}
+
+    public_by_id: dict[str, dict] = {}
+    for idx, entry in enumerate(doc["entries"]):
+        if not isinstance(entry, dict):
+            raise ValueError(f"Invalid entry at index {idx} in {path}")
+        if entry.get("public") is not True:
+            continue
+        source_id = entry.get("source_id")
+        if isinstance(source_id, str) and source_id in sources:
+            src_meta = sources[source_id]
+            if not isinstance(src_meta, dict) or src_meta.get("public") is not True:
+                continue
+
+        entry_id = entry.get("id")
+        if not isinstance(entry_id, str) or not entry_id:
+            raise ValueError(f"Entry at index {idx} in {path} is missing a non-empty string 'id'")
+        public_by_id[entry_id] = entry
+    return public_by_id
+
+
+def _format_city_scope(cities: list[str]) -> str:
+    if not cities:
+        return "no municipalities"
+    if set(cities) == TOKYO_23_WARDS:
+        return "Tokyo 23 wards (13101..13123)"
+    if len(cities) <= 5:
+        return ", ".join(cities)
+    return f"{len(cities)} municipalities ({cities[0]}..{cities[-1]})"
+
+
+def _make_reference_record(
+    entry: dict | None,
+    *,
+    is_pct_share: bool,
+    cut: str,
+    cut_notes: list[str],
+) -> dict | None:
+    if entry is None:
+        return None
+    raw_val = entry.get("value")
+    val_in_report_unit = (
+        float(raw_val) / 100.0
+        if is_pct_share and isinstance(raw_val, (int, float)) and not isinstance(raw_val, bool)
+        else raw_val
+    )
+    cut_matches = len(cut_notes) == 0
+    return {
+        "id": entry["id"],
+        "value": raw_val,
+        "value_in_report_unit": val_in_report_unit,
+        "unit": entry.get("unit", ""),
+        "year": entry.get("year"),
+        "source": entry.get("source", ""),
+        "source_id": entry.get("source_id"),
+        "definition": entry.get("definition", ""),
+        "geography": entry.get("geography", ""),
+        "terms_of_use": entry.get("terms_of_use", ""),
+        "cut_matches": cut_matches,
+        "cut": cut,
+        "cut_note": None if cut_matches else "; ".join(cut_notes),
+    }
+
+
+def _attach_references(
+    summary: dict,
+    cities: list[str],
+    public_refs: dict[str, dict],
+) -> dict:
+    is_exact_wards23 = set(cities) == TOKYO_23_WARDS
+    city_scope = _format_city_scope(cities)
+    geo_notes_wards23 = (
+        []
+        if is_exact_wards23
+        else [
+            f"geography cut differs: reference covers all 23 Tokyo wards (13101..13123), "
+            f"whereas this release covers {city_scope}"
+        ]
+    )
+
+    # 1. Main mode shares
+    mode_refs: dict[str, dict] = {}
+    for mode_name, val in summary["main_mode_share"].items():
+        entry_id = _PT2018_MODE_ENTRY_IDS.get(mode_name)
+        entry = public_refs.get(entry_id) if entry_id else None
+        notes = list(geo_notes_wards23)
+        cut = "2018 Tokyo PT 23-ward residents aged 5+, one main mode per trip"
+        if mode_name == "car":
+            notes.append(
+                "mode-group cut differs: PT car excludes motorbikes (published separately), "
+                "whereas ppflow_tables_v1 mode 3 combines driver, passenger, and motorbike"
+            )
+        elif mode_name == "bus":
+            notes.append(
+                "mode-group cut differs: PT public bus group includes route buses, trams, and highway buses"
+            )
+        mode_refs[mode_name] = {
+            "value": val,
+            "reference": _make_reference_record(
+                entry,
+                is_pct_share=True,
+                cut=cut,
+                cut_notes=notes,
+            ),
+        }
+
+    # 2. Mean travel time & mean stay length (no public reference on file; restricted 31 Aug entries excluded)
+    travel_refs = {
+        "overall": {
+            "value": summary["mean_travel_time_s"]["overall"],
+            "reference": None,
+        },
+        "by_purpose": {
+            p: {"value": v, "reference": None}
+            for p, v in summary["mean_travel_time_s"]["by_purpose"].items()
+        },
+    }
+    stay_refs = {
+        "overall": {
+            "value": summary["mean_stay_length_s"]["overall"],
+            "reference": None,
+        },
+        "by_purpose": {
+            p: {"value": v, "reference": None}
+            for p, v in summary["mean_stay_length_s"]["by_purpose"].items()
+        },
+    }
+
+    # 3. Departures by hour (residents' own hourly departures not published; start_in_wards hours 03..23 carry explicit cut)
+    hour_refs: dict[str, dict] = {}
+    for h_key, val in summary["departures_by_hour"].items():
+        ref_rec = None
+        if h_key.isdigit():
+            h_int = int(h_key)
+            res_entry = public_refs.get(f"pt2018.residents.hour.{h_int:02d}.pct")
+            if res_entry is not None:
+                ref_rec = _make_reference_record(
+                    res_entry,
+                    is_pct_share=True,
+                    cut="2018 Tokyo PT 23-ward residents aged 5+, trip start hour",
+                    cut_notes=list(geo_notes_wards23),
+                )
+            elif 3 <= h_int <= 23:
+                siw_entry = public_refs.get(f"pt2018.start_in_wards.hour.{h_int:02d}.pct")
+                if siw_entry is not None:
+                    notes = [
+                        "population cut differs: reference counts trips starting in Tokyo's 23 wards "
+                        "(start_in_wards, 03:00-26:59 survey day) by any survey respondent, not residents' own departures"
+                    ]
+                    notes.extend(geo_notes_wards23)
+                    ref_rec = _make_reference_record(
+                        siw_entry,
+                        is_pct_share=True,
+                        cut="2018 Tokyo PT trips starting in Tokyo 23 wards (start_in_wards, 03:00-26:59 survey day)",
+                        cut_notes=notes,
+                    )
+        hour_refs[h_key] = {"value": val, "reference": ref_rec}
+
+    # 4. Trips per person who goes out & share at home all day
+    tpo_entry = public_refs.get("pt2018.residents.trips_per_person_who_went_out")
+    tpo_slot = {
+        "value": summary["trips_per_person_who_goes_out"],
+        "reference": _make_reference_record(
+            tpo_entry,
+            is_pct_share=False,
+            cut="2018 Tokyo PT 23-ward residents aged 5+ who made at least one trip",
+            cut_notes=list(geo_notes_wards23),
+        ),
+    }
+
+    home_entry = public_refs.get("pt2018.residents.home_all_day_pct")
+    home_slot = {
+        "value": summary["share_at_home_all_day"],
+        "reference": _make_reference_record(
+            home_entry,
+            is_pct_share=True,
+            cut="2018 Tokyo PT 23-ward residents aged 5+ at home all day",
+            cut_notes=list(geo_notes_wards23),
+        ),
+    }
+
+    # 5. Worker work-stay share & share of days with car trip (no matching public reference on file)
+    worker_slot = {"value": summary["worker_work_stay_share"], "reference": None}
+    car_day_slot = {"value": summary["share_of_days_with_car_trip"], "reference": None}
+
+    # 6. Car share by age band (no matching public 4-band resident table)
+    age_refs = {
+        band: {"value": summary["car_share_by_age_band"][band], "reference": None}
+        for band in AGE_BANDS
+    }
+
+    # 7. Car share by distance class (<1km has 2021 9-central-cities table on a different cut; wider bands null)
+    dist_refs: dict[str, dict] = {}
+    for d_cls in DISTANCE_CLASSES:
+        ref_rec = None
+        if d_cls == "<1km":
+            npt_entry = public_refs.get("npt2021.central_cities.weekday.distance.0-1km.mode.car.pct")
+            if npt_entry is not None:
+                ref_rec = _make_reference_record(
+                    npt_entry,
+                    is_pct_share=True,
+                    cut="2021 MLIT National Urban Traffic Survey, 9 central cities of 3 metro areas (central_cities, provisional), weekday 0-1 km four-wheel car share",
+                    cut_notes=[
+                        f"area, year, and mode-group cuts differ: 2021 nationwide survey across 9 central cities "
+                        f"(not 2018 {city_scope} residents), and four-wheel car only (ppflow_tables_v1 mode 3 includes motorbike)"
+                    ],
+                )
+        dist_refs[d_cls] = {
+            "value": summary["car_share_by_distance_class"][d_cls],
+            "reference": ref_rec,
+        }
+
+    return {
+        "main_mode_share": mode_refs,
+        "mean_travel_time_s": travel_refs,
+        "mean_stay_length_s": stay_refs,
+        "departures_by_hour": hour_refs,
+        "trips_per_person_who_goes_out": tpo_slot,
+        "share_at_home_all_day": home_slot,
+        "worker_work_stay_share": worker_slot,
+        "car_share_by_age_band": age_refs,
+        "car_share_by_distance_class": dist_refs,
+        "share_of_days_with_car_trip": car_day_slot,
+    }
 
 
 def _age_band(age: int) -> str:
@@ -84,9 +335,11 @@ def _read_typed_rows(path: Path, columns: list[dict]) -> list[dict]:
         return rows
 
 
-def report(release: Path) -> dict:
-    """Return weighted summary metrics for one ppflow_tables_v1 engine release."""
+def report(release: Path, references: Path | None = None) -> dict:
+    """Return weighted summary metrics for one ppflow_tables_v1 engine release,
+    attaching public reference numbers when references is provided."""
     release = Path(release)
+    public_refs = load_public_references(references) if references is not None else {}
     schema = load_schema("engine")["tables"]
     codes = load_codes()
     mode_order = _main_mode_order(codes)
@@ -224,7 +477,7 @@ def report(release: Path) -> dict:
         if stay_len_by_purpose_wt[k] > 0.0
     }
 
-    return {
+    summary = {
         "main_mode_share": main_mode_share,
         "mean_travel_time_s": {
             "overall": (
@@ -266,6 +519,10 @@ def report(release: Path) -> dict:
             car_day_weight / total_person_weight if total_person_weight > 0.0 else 0.0
         ),
     }
+    summary["references"] = _attach_references(
+        summary, sorted(persons_files.keys()), public_refs
+    )
+    return summary
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -275,8 +532,14 @@ def main(argv: list[str] | None = None) -> int:
         description="Print weighted report metrics for a ppflow_tables_v1 release as JSON."
     )
     parser.add_argument("release_dir", type=Path, help="path to the release directory")
+    parser.add_argument(
+        "--references",
+        type=Path,
+        default=None,
+        help="optional path to references.json (public entries only are copied)",
+    )
     args = parser.parse_args(argv)
-    print(json.dumps(report(args.release_dir), indent=2))
+    print(json.dumps(report(args.release_dir, references=args.references), indent=2))
     return 0
 
 

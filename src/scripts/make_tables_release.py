@@ -517,10 +517,14 @@ def build(
     same_people_as: Path | None = None,
     report_only: bool = False,
     repo: Path | None = None,
+    references: Path | None = None,
 ) -> Path:
     """Assemble a ppflow_tables_v1 release (or baseline report folder) and run check_release."""
     run_dir = Path(run_dir)
     dest_root = Path(dest_root)
+    if references is not None:
+        references = Path(references)
+        tables_report.load_public_references(references)
     check_not_forbidden_tree(run_dir, "run_dir")
     _check_not_in_census_person(dest_root)
     if report_only:
@@ -650,7 +654,7 @@ def build(
         merged_counts = _merge_city_counts(
             cities, person_facts, activity_counts, trip_counts, person_cities=p_cities
         )
-        rep = tables_report.report(partial_dir)
+        rep = tables_report.report(partial_dir, references=references)
 
         check_nums = [str(i) for i in range(1, 9 if same_people_as is not None else 8)]
         cleaned_repo = strip_url_userinfo(
@@ -723,6 +727,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--same-people-as", type=Path, default=None)
     parser.add_argument("--report-only", action="store_true")
     parser.add_argument("--repo", required=True, type=Path)
+    parser.add_argument("--references", type=Path, default=None)
     args = parser.parse_args(argv)
 
     try:
@@ -735,6 +740,7 @@ def main(argv: list[str] | None = None) -> int:
             same_people_as=args.same_people_as,
             report_only=args.report_only,
             repo=args.repo,
+            references=args.references,
         )
     except ReleaseCheckError as exc:
         for f in exc.findings:

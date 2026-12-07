@@ -1,6 +1,9 @@
 """Tests for tables_report.py (S2 Task 14)."""
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import pytest
 
 from make_tables_example import write_example
@@ -116,3 +119,257 @@ def test_report_respects_unequal_person_weights(tmp_path):
     assert sum(shares.values()) == pytest.approx(1.0)
 
     assert rep["mean_travel_time_s"]["overall"] == pytest.approx(49500.0 / 30.0)
+
+
+def _sample_references_doc() -> dict:
+    return {
+        "sources": {
+            "tokyo_pt_living": {
+                "publisher": "Tokyo PT Commission",
+                "title": "6th Tokyo PT Survey (2018), living tab",
+                "terms_of_use": "PDL 1.0; credit Tokyo PT Commission",
+                "public": True,
+            },
+            "tokyo_pt_traffic": {
+                "publisher": "Tokyo PT Commission",
+                "title": "6th Tokyo PT Survey (2018), traffic tab",
+                "terms_of_use": "PDL 1.0; credit Tokyo PT Commission",
+                "public": True,
+            },
+            "mlit_npt_2021_basic": {
+                "publisher": "MLIT City Bureau",
+                "title": "2021 National Urban Traffic Survey basic tables",
+                "terms_of_use": "Credit MLIT City Bureau",
+                "public": True,
+            },
+            "gufm_2026_08_31_record": {
+                "publisher": "Internal restricted master extraction",
+                "title": "31 Aug 2026 internal record",
+                "terms_of_use": "Internal only; restricted master data",
+                "public": False,
+            },
+        },
+        "entries": [
+            {
+                "id": "pt2018.residents.mode.rail.pct",
+                "value": 42.53,
+                "unit": "% of trips (trips with unknown mode are in the total)",
+                "definition": "One main mode per trip (representative mode).",
+                "geography": "Residents of Tokyo's 23 wards aged 5 and over",
+                "year": 2018,
+                "source": "Tokyo PT Commission: 6th Tokyo PT Survey (2018), living tab",
+                "source_id": "tokyo_pt_living",
+                "terms_of_use": "PDL 1.0; credit Tokyo PT Commission",
+                "public": True,
+            },
+            {
+                "id": "pt2018.residents.mode.car.pct",
+                "value": 9.26,
+                "unit": "% of trips (trips with unknown mode are in the total)",
+                "definition": "One main mode per trip; four-wheel cars, trucks and taxis.",
+                "geography": "Residents of Tokyo's 23 wards aged 5 and over",
+                "year": 2018,
+                "source": "Tokyo PT Commission: 6th Tokyo PT Survey (2018), living tab",
+                "source_id": "tokyo_pt_living",
+                "terms_of_use": "PDL 1.0; credit Tokyo PT Commission",
+                "public": True,
+            },
+            {
+                "id": "pt2018.residents.home_all_day_pct",
+                "value": 21.16,
+                "unit": "% of residents",
+                "definition": "100 minus the share of residents who went out.",
+                "geography": "Residents of Tokyo's 23 wards aged 5 and over",
+                "year": 2018,
+                "source": "Tokyo PT Commission: 6th Tokyo PT Survey (2018), living tab",
+                "source_id": "tokyo_pt_living",
+                "terms_of_use": "PDL 1.0; credit Tokyo PT Commission",
+                "public": True,
+            },
+            {
+                "id": "pt2018.residents.trips_per_person_who_went_out",
+                "value": 2.668,
+                "unit": "trips per person per day",
+                "definition": "Trips divided by residents who made at least one trip.",
+                "geography": "Residents of Tokyo's 23 wards aged 5 and over",
+                "year": 2018,
+                "source": "Tokyo PT Commission: 6th Tokyo PT Survey (2018), living tab",
+                "source_id": "tokyo_pt_living",
+                "terms_of_use": "PDL 1.0; credit Tokyo PT Commission",
+                "public": True,
+            },
+            {
+                "id": "pt2018.start_in_wards.hour.07.pct",
+                "value": 9.01,
+                "unit": "% of trips with a known start hour",
+                "definition": "Hour in which the trip starts (07:00 to 07:59), all purposes.",
+                "geography": "Trips that start in Tokyo's 23 wards, made by anyone in the survey area",
+                "year": 2018,
+                "source": "Tokyo PT Commission: 6th Tokyo PT Survey (2018), traffic tab",
+                "source_id": "tokyo_pt_traffic",
+                "terms_of_use": "PDL 1.0; credit Tokyo PT Commission",
+                "public": True,
+            },
+            {
+                "id": "npt2021.central_cities.weekday.distance.0-1km.mode.car.pct",
+                "value": 4.12,
+                "unit": "% of trips in distance band",
+                "definition": "Main mode share in 0-1 km band on weekdays.",
+                "geography": "Residents aged 5+ of the nine central cities of the three big metro areas",
+                "year": 2021,
+                "source": "MLIT City Bureau: 2021 National Urban Traffic Survey",
+                "source_id": "mlit_npt_2021_basic",
+                "terms_of_use": "Credit MLIT City Bureau",
+                "public": True,
+            },
+            {
+                "id": "aug31.residents.five_groups.walk.pct",
+                "value": 26.46,
+                "unit": "% of trips",
+                "definition": "Restricted master walk share.",
+                "geography": "Residents of Tokyo's 23 wards",
+                "year": 2018,
+                "source": "GUFM 31 Aug internal record",
+                "source_id": "gufm_2026_08_31_record",
+                "terms_of_use": "Internal only",
+                "public": False,
+            },
+            {
+                "id": "pt2018.residents.mode.walk.pct",
+                "value": 26.46,
+                "unit": "% of trips",
+                "definition": "Entry mistakenly marked public=True under a public=False source_id.",
+                "geography": "Residents of Tokyo's 23 wards",
+                "year": 2018,
+                "source": "GUFM 31 Aug internal record",
+                "source_id": "gufm_2026_08_31_record",
+                "terms_of_use": "Internal only",
+                "public": True,
+            },
+            {
+                "id": "aug31.residents.travel_minutes.overall",
+                "value": 34.5,
+                "unit": "minutes",
+                "definition": "Restricted travel time.",
+                "geography": "Residents of Tokyo's 23 wards",
+                "year": 2018,
+                "source": "GUFM 31 Aug internal record",
+                "source_id": "gufm_2026_08_31_record",
+                "terms_of_use": "Internal only",
+                "public": False,
+            },
+        ],
+    }
+
+
+def test_public_references_are_copied_with_source_and_year(tmp_path: Path):
+    release = write_example(tmp_path)
+    ref_file = tmp_path / "references.json"
+    ref_file.write_text(json.dumps(_sample_references_doc(), indent=2), encoding="utf-8")
+
+    rep = tables_report.report(release, references=ref_file)
+    refs = rep["references"]
+
+    rail_slot = refs["main_mode_share"]["train"]
+    assert rail_slot["value"] == pytest.approx(2.0 / 9.0)
+    rail_ref = rail_slot["reference"]
+    assert rail_ref is not None
+    assert rail_ref["id"] == "pt2018.residents.mode.rail.pct"
+    assert rail_ref["value"] == pytest.approx(42.53)
+    assert rail_ref["value_in_report_unit"] == pytest.approx(0.4253)
+    assert rail_ref["year"] == 2018
+    assert "Tokyo PT Commission" in rail_ref["source"]
+    assert "One main mode per trip" in rail_ref["definition"]
+    assert "PDL 1.0" in rail_ref["terms_of_use"]
+
+    tpo_slot = refs["trips_per_person_who_goes_out"]
+    assert tpo_slot["value"] == pytest.approx(9.0 / 4.0)
+    assert tpo_slot["reference"]["id"] == "pt2018.residents.trips_per_person_who_went_out"
+    assert tpo_slot["reference"]["year"] == 2018
+    assert tpo_slot["reference"]["value"] == pytest.approx(2.668)
+
+    home_slot = refs["share_at_home_all_day"]
+    assert home_slot["value"] == pytest.approx(1.0 / 5.0)
+    assert home_slot["reference"]["id"] == "pt2018.residents.home_all_day_pct"
+    assert home_slot["reference"]["value_in_report_unit"] == pytest.approx(0.2116)
+
+
+def test_restricted_references_are_not_copied(tmp_path: Path):
+    release = write_example(tmp_path)
+    ref_file = tmp_path / "references.json"
+    ref_file.write_text(json.dumps(_sample_references_doc(), indent=2), encoding="utf-8")
+
+    rep = tables_report.report(release, references=ref_file)
+    serialized = json.dumps(rep)
+
+    # Neither an entry with public=False nor an entry whose source_id has public=False may appear.
+    assert "aug31." not in serialized
+    assert "gufm_2026_08_31_record" not in serialized
+    assert "Internal only" not in serialized
+    assert rep["references"]["main_mode_share"]["walk"]["reference"] is None
+    assert rep["references"]["mean_travel_time_s"]["overall"]["reference"] is None
+
+
+def test_a_reference_of_another_cut_names_its_cut(tmp_path: Path):
+    release = write_example(tmp_path)
+    ref_file = tmp_path / "references.json"
+    ref_file.write_text(json.dumps(_sample_references_doc(), indent=2), encoding="utf-8")
+
+    rep = tables_report.report(release, references=ref_file)
+    refs = rep["references"]
+
+    # 1. Hour 7 departure comes from start_in_wards (trips starting in 23 wards), not residents' own trips.
+    h7_ref = refs["departures_by_hour"]["7"]["reference"]
+    assert h7_ref is not None
+    assert h7_ref["id"] == "pt2018.start_in_wards.hour.07.pct"
+    assert h7_ref["cut_matches"] is False
+    assert "start_in_wards" in h7_ref["cut"] or "starting in" in h7_ref["cut"].lower()
+    assert h7_ref["cut_note"] and "resident" in h7_ref["cut_note"].lower()
+
+    # 2. <1km car share comes from 2021 nine central cities (four-wheel car), not 2018 Tokyo residents / mode 3.
+    d0_ref = refs["car_share_by_distance_class"]["<1km"]["reference"]
+    assert d0_ref is not None
+    assert d0_ref["id"] == "npt2021.central_cities.weekday.distance.0-1km.mode.car.pct"
+    assert d0_ref["cut_matches"] is False
+    assert "2021" in d0_ref["cut"] and "central" in d0_ref["cut"].lower()
+    assert d0_ref["cut_note"] and "motorbike" in d0_ref["cut_note"].lower()
+
+    # 3. Single-ward release (13101 alone) against 23-ward resident reference names the geography cut difference.
+    rail_ref = refs["main_mode_share"]["train"]["reference"]
+    assert rail_ref["cut_matches"] is False
+    assert rail_ref["cut_note"] and "13101" in rail_ref["cut_note"] and "23" in rail_ref["cut_note"]
+
+    # 4. Even when all 23 wards are present (geography matches), start_in_wards still names its population cut.
+    all_wards = [f"131{i:02d}" for i in range(1, 24)]
+    public_map = tables_report.load_public_references(ref_file)
+    wards23_refs = tables_report._attach_references(rep, all_wards, public_map)
+    assert wards23_refs["share_at_home_all_day"]["reference"]["cut_matches"] is True
+    assert wards23_refs["share_at_home_all_day"]["reference"]["cut_note"] is None
+    assert wards23_refs["departures_by_hour"]["7"]["reference"]["cut_matches"] is False
+    assert "start_in_wards" in wards23_refs["departures_by_hour"]["7"]["reference"]["cut_note"]
+
+
+def test_a_number_without_a_reference_says_null(tmp_path: Path):
+    release = write_example(tmp_path)
+    ref_file = tmp_path / "references.json"
+    ref_file.write_text(json.dumps(_sample_references_doc(), indent=2), encoding="utf-8")
+
+    rep = tables_report.report(release, references=ref_file)
+    refs = rep["references"]
+
+    assert refs["worker_work_stay_share"]["reference"] is None
+    assert refs["share_of_days_with_car_trip"]["reference"] is None
+    assert refs["main_mode_share"]["mix"]["reference"] is None
+    assert refs["main_mode_share"]["community_bus"]["reference"] is None
+    assert refs["departures_by_hour"]["0"]["reference"] is None
+    for band in tables_report.AGE_BANDS:
+        assert refs["car_share_by_age_band"][band]["reference"] is None
+    for d_cls in ("1-3km", "3-10km", "10km+"):
+        assert refs["car_share_by_distance_class"][d_cls]["reference"] is None
+    assert refs["mean_travel_time_s"]["overall"]["reference"] is None
+    assert refs["mean_stay_length_s"]["overall"]["reference"] is None
+
+    # When references=None (default), every slot still carries {"value": ..., "reference": None}.
+    rep_no_refs = tables_report.report(release)
+    assert rep_no_refs["references"]["main_mode_share"]["train"]["reference"] is None
+    assert rep_no_refs["references"]["share_at_home_all_day"]["reference"] is None

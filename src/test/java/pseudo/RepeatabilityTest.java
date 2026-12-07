@@ -13,11 +13,14 @@ import java.nio.file.Paths;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.TreeMap;
 import java.util.stream.Stream;
 
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.opengis.referencing.FactoryException;
@@ -40,6 +43,23 @@ public class RepeatabilityTest {
 	private static final Path FIXTURE_ROOT = Paths.get("src", "test", "resources", "fixture_v33");
 	private static final Path FIXTURE_CENSUS = FIXTURE_ROOT.resolve("census");
 	private static final Path FIXTURE_PROC = FIXTURE_ROOT.resolve("processing");
+
+	private String savedNumThreads;
+
+	@BeforeEach
+	void clearNumThreadsProperty() {
+		savedNumThreads = System.getProperty("numThreads");
+		System.clearProperty("numThreads");
+	}
+
+	@AfterEach
+	void restoreNumThreadsProperty() {
+		if (savedNumThreads == null) {
+			System.clearProperty("numThreads");
+		} else {
+			System.setProperty("numThreads", savedNumThreads);
+		}
+	}
 
 	private static Properties makeProps(
 			Path runDir,
@@ -93,20 +113,39 @@ public class RepeatabilityTest {
 		return rf;
 	}
 
+	private static Map<String, String> hashSubtree(Path runDir, String sub) throws IOException {
+		Map<String, String> hashes = new TreeMap<>();
+		Path subRoot = runDir.resolve(sub);
+		assertTrue(Files.isDirectory(subRoot), "Expected directory: " + subRoot);
+		try (Stream<Path> walk = Files.walk(subRoot)) {
+			walk.filter(Files::isRegularFile).forEach(file -> {
+				String rel = runDir.relativize(file).toString().replace('\\', '/');
+				hashes.put(rel, sha256Hex(file));
+			});
+		}
+		assertFalse(hashes.isEmpty(), "Expected at least one file under " + subRoot);
+		return hashes;
+	}
+
 	private static Map<String, String> hashRunOutputs(Path runDir, long runNumber) throws IOException {
 		Map<String, String> hashes = new TreeMap<>();
 		for (String sub : new String[]{"population", "tables", "facts", "days/" + runNumber}) {
-			Path subRoot = runDir.resolve(sub);
-			assertTrue(Files.isDirectory(subRoot), "Expected directory: " + subRoot);
-			try (Stream<Path> walk = Files.walk(subRoot)) {
-				walk.filter(Files::isRegularFile).forEach(file -> {
-					String rel = runDir.relativize(file).toString().replace('\\', '/');
-					hashes.put(rel, sha256Hex(file));
-				});
-			}
+			hashes.putAll(hashSubtree(runDir, sub));
 		}
 		assertFalse(hashes.isEmpty());
 		return hashes;
+	}
+
+	private static void assertNonEmptyPlainTables(RunFolder rf, long runNumber) throws IOException {
+		Path tablesDir = rf.plainTablesDir(runNumber);
+		for (String gcode : new String[]{"13101", "13102"}) {
+			for (String table : new String[]{"stays", "trips", "legs"}) {
+				Path file = tablesDir.resolve(table + "/13/" + table + "_" + gcode + ".csv");
+				List<String> lines = Files.readAllLines(file, StandardCharsets.UTF_8);
+				assertTrue(lines.size() >= 2,
+						"Expected at least one data row in " + file + ", found " + lines.size() + " line(s)");
+			}
+		}
 	}
 
 	private static String sha256Hex(Path file) {
@@ -129,6 +168,8 @@ public class RepeatabilityTest {
 		RunFolder run2 = runFullFourSteps(tmp, "run_2_t1", 1L, 1L, 0.5, 1);
 		RunFolder run3 = runFullFourSteps(tmp, "run_3_t8", 1L, 1L, 0.5, 8);
 
+		assertNonEmptyPlainTables(run1, 1L);
+
 		Map<String, String> m1 = hashRunOutputs(run1.dir(), 1L);
 		Map<String, String> m2 = hashRunOutputs(run2.dir(), 1L);
 		Map<String, String> m3 = hashRunOutputs(run3.dir(), 1L);
@@ -140,21 +181,26 @@ public class RepeatabilityTest {
 	@Test
 	public void a_second_day_keeps_the_people(@TempDir Path tmp) throws IOException, FactoryException {
 		RunFolder rf = runFullFourSteps(tmp, "run_multi_day", 1L, 1L, 0.5, 2);
+		assertNonEmptyPlainTables(rf, 1L);
 
 		byte[] hh13101Before = Files.readAllBytes(rf.householdsFile("13101"));
 		byte[] hh13102Before = Files.readAllBytes(rf.householdsFile("13102"));
 		byte[] p13101Before = Files.readAllBytes(rf.personsFile("13101"));
 		byte[] p13102Before = Files.readAllBytes(rf.personsFile("13102"));
+		Map<String, String> day1Before = hashSubtree(rf.dir(), "days/1");
 
 		Properties propDay2 = makeProps(rf.dir(), 1L, 2L, 0.5, 2);
 		HolydayAccessor holyday = new HolydayAccessor(FIXTURE_CENSUS.resolve("pre_holiday_rate.csv").toString());
 		ActivityGenerator.generate(rf, propDay2, 2L, holyday);
 		TripGenerator.generatePlain(rf, propDay2, 2L);
+		assertNonEmptyPlainTables(rf, 2L);
 
 		assertArrayEquals(hh13101Before, Files.readAllBytes(rf.householdsFile("13101")));
 		assertArrayEquals(hh13102Before, Files.readAllBytes(rf.householdsFile("13102")));
 		assertArrayEquals(p13101Before, Files.readAllBytes(rf.personsFile("13101")));
 		assertArrayEquals(p13102Before, Files.readAllBytes(rf.personsFile("13102")));
+		assertEquals(day1Before, hashSubtree(rf.dir(), "days/1"),
+				"Day 1 files must remain unchanged after running Day 2");
 
 		boolean staysDiffer = false;
 		for (String gcode : new String[]{"13101", "13102"}) {

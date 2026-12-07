@@ -6,14 +6,18 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.List;
 import java.util.Properties;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -33,6 +37,8 @@ import pseudo.acs.ModeAccessor;
 import pseudo.acs.PersonsTableAccessor;
 import pseudo.acs.PersonsTableAccessor.HouseholdRow;
 import pseudo.acs.PersonsTableAccessor.PersonRow;
+import pseudo.core.FailureCounts;
+import pseudo.core.PersonDay;
 import pseudo.core.PointFormat;
 import pseudo.core.RunFolder;
 import pseudo.pre.PersonFactsGenerator;
@@ -114,7 +120,10 @@ public class PlainStepWiringTest {
 		assertTrue(countsJson.contains("\"counts\""));
 
 		// Second start into the same runNumber is refused, while runNumber 2 is allowed.
-		assertThrows(IllegalStateException.class, () -> TripGenerator.generatePlain(rf, prop, 1L));
+		IllegalStateException secondStart = assertThrows(
+				IllegalStateException.class, () -> TripGenerator.generatePlain(rf, prop, 1L));
+		assertTrue(secondStart.getMessage().contains("new run folder"),
+				"Expected second-start error to say a new run folder is needed, got: " + secondStart.getMessage());
 
 		HolydayAccessor holyday = new HolydayAccessor(FIXTURE_CENSUS.resolve("pre_holiday_rate.csv").toString());
 		ActivityGenerator.generate(rf, plainProps(rf.dir(), 2L, 2), 2L, holyday);
@@ -216,11 +225,9 @@ public class PlainStepWiringTest {
 		Country country = new Country();
 		new City(country, "13101", EPTCity.BIG3, ECity.UPPER50, 10.0, 0.5, 0.5, new LonLat(139.74, 35.68));
 		Network stations = new Network(true, false);
-		Node stNearHomeB = new Node("ST_B", 139.7420000, 35.6800000);
-		Node stNearHomeA = new Node("ST_A", 139.7420000, 35.6800000); // equidistant tie with ST_B; ST_A wins!
+		Node stNearHome = new Node("ST_HOME", 139.7420000, 35.6800000);
 		Node stNearWork = new Node("ST_WORK", 139.7740000, 35.6880000);
-		stations.addNode(stNearHomeB);
-		stations.addNode(stNearHomeA);
+		stations.addNode(stNearHome);
 		stations.addNode(stNearWork);
 		country.setStation(stations);
 
@@ -240,8 +247,6 @@ public class PlainStepWiringTest {
 						new ActivityRow(pid, 1, 0L, 1, 139.7400000, 35.6800000, "home", 0),
 						new ActivityRow(pid, 2, 32400L, 2, 139.7750000, 35.6880000, "work", 0),
 						new ActivityRow(pid, 3, 64800L, 1, 139.7400000, 35.6800000, "home", 0)))));
-
-		assertEquals("ST_A", TripGenerator.nearestStation(stations, 139.7400000, 35.6800000, 5000.0).getNodeID());
 
 		TripGenerator.generatePlain(rf, prop, 1L, country, customModes, -1);
 
@@ -324,19 +329,32 @@ public class PlainStepWiringTest {
 		}
 
 		String prevCfg = System.getProperty("config.file");
+		PrintStream prevErr = System.err;
+		ByteArrayOutputStream errBuf = new ByteArrayOutputStream();
 		try {
 			System.setProperty("config.file", cfgFile.toAbsolutePath().toString());
+			System.setErr(new PrintStream(errBuf, true, StandardCharsets.UTF_8));
 			// Note: ConfigLoader loads base config.properties (which has car.13) first, then overrides with config.file.
 			// Also call generatePlain directly on noCarProps (which has NO car.* or bike.* keys at all!)
-			// after verifying main() ignores any legacy second-sampling mfactor argument ("5").
+			// after verifying main() ignores any legacy second-sampling mfactor argument ("5") with a stderr warning.
 			TripGenerator.main(new String[]{"13", "5"});
 		} finally {
+			System.setErr(prevErr);
 			if (prevCfg == null) {
 				System.clearProperty("config.file");
 			} else {
 				System.setProperty("config.file", prevCfg);
 			}
 		}
+		String errText = errBuf.toString(StandardCharsets.UTF_8);
+		assertTrue(errText.contains("ignoring extra command-line argument"),
+				"Expected stderr warning about ignored extra arguments, got: " + errText);
+		assertTrue(errText.contains("every person of the hand-off"),
+				"Expected stderr warning to mention taking every person of the hand-off, got: " + errText);
+		assertTrue(errText.contains("v3.2-last-12col") && errText.contains("da4116d"),
+				"Expected stderr warning to name tag v3.2-last-12col and commit da4116d, got: " + errText);
+		assertEquals(1, errText.split("v3\\.2-last-12col", -1).length - 1,
+				"Warning must be printed once, got: " + errText);
 
 		RunFolder rfPureNoCar = prepareThroughActivities(tmp, "run_pure_no_car", 1L);
 		Properties pureNoCar = plainProps(rfPureNoCar.dir(), 1L, 2);
@@ -365,5 +383,81 @@ public class PlainStepWiringTest {
 						Files.readAllBytes(rfPureNoCar.plainTablesDir(1L).resolve(rel)));
 			}
 		}
+	}
+
+	@Test
+	public void nearest_station_keeps_first_listed_in_csv_on_tie(@TempDir Path tmp) throws IOException {
+		Path stationCsv = tmp.resolve("tied_stations.csv");
+		Files.writeString(
+				stationCsv,
+				"station_id,lon,lat\n"
+						+ "ST_B,139.7420000,35.6800000\n"
+						+ "ST_A,139.7420000,35.6800000\n",
+				StandardCharsets.UTF_8);
+
+		Network firstLoad = DataAccessor.loadLocationData(stationCsv.toString());
+		Network secondLoad = DataAccessor.loadLocationData(stationCsv.toString());
+
+		assertEquals("ST_B",
+				TripGenerator.nearestStation(firstLoad, 139.7400000, 35.6800000, 5000.0).getNodeID());
+		assertEquals("ST_B",
+				TripGenerator.nearestStation(secondLoad, 139.7400000, 35.6800000, 5000.0).getNodeID());
+	}
+
+	@Test
+	public void person_day_failure_leaves_no_table_files_and_keeps_started_marker(@TempDir Path tmp)
+			throws IOException, FactoryException {
+		RunFolder rf = prepareThroughActivities(tmp, "run_person_failure", 1L);
+		Properties prop = plainProps(rf.dir(), 1L, 2);
+
+		List<PersonRow> persons13101 = PersonsTableAccessor.readPersons(rf.personsFile("13101"));
+		assertTrue(persons13101.size() >= 2, "Expected at least 2 persons in 13101");
+		long failingPersonId = persons13101.get(persons13101.size() - 1).personId;
+
+		Country country = new Country();
+		DataAccessor.loadCityData(FIXTURE_PROC.resolve("city_boundary.csv").toString(), country);
+		country.setStation(DataAccessor.loadLocationData(FIXTURE_PROC.resolve("base_station.csv").toString()));
+		ModeAccessor modeAcs = new ModeAccessor(FIXTURE_PROC.resolve("act_transport.csv").toString());
+
+		TripGenerator failingGen = new TripGenerator(country, modeAcs, prop) {
+			@Override
+			PersonDay buildPlainPersonDay(
+					PersonDayInput dayIn,
+					PersonRow person,
+					String gcode,
+					EPTCity cityType,
+					long runNumber,
+					FailureCounts failureCounts) {
+				if (person.personId == failingPersonId) {
+					throw new IllegalStateException("injected person day failure for " + failingPersonId);
+				}
+				return super.buildPlainPersonDay(dayIn, person, gcode, cityType, runNumber, failureCounts);
+			}
+		};
+
+		IllegalStateException thrown = assertThrows(IllegalStateException.class, () ->
+				TripGenerator.generatePlain(rf, prop, 1L, country, modeAcs, -1, failingGen));
+		assertTrue(thrown.getMessage().contains("injected person day failure"),
+				"Unexpected exception message: " + thrown.getMessage());
+
+		Path tablesDir = rf.plainTablesDir(1L);
+		if (Files.exists(tablesDir)) {
+			try (Stream<Path> walk = Files.walk(tablesDir)) {
+				List<Path> cityFiles = walk.filter(Files::isRegularFile)
+						.filter(p -> p.getFileName().toString().contains("13101"))
+						.collect(Collectors.toList());
+				assertTrue(cityFiles.isEmpty(),
+						"Expected no temporary or final table files for 13101 after failure, found: " + cityFiles);
+			}
+		}
+		assertFalse(Files.exists(rf.plainTripCountsFile(1L)),
+				"trip_counts.json must not be written after a failure");
+
+		// The .plain_1.started marker remains and a second start is refused with a new-run-folder message.
+		assertTrue(Files.isRegularFile(rf.dir().resolve(".plain_1.started")));
+		IllegalStateException secondStart = assertThrows(IllegalStateException.class, () ->
+				TripGenerator.generatePlain(rf, prop, 1L));
+		assertTrue(secondStart.getMessage().contains("new run folder"),
+				"Expected second-start error to say a new run folder is needed, got: " + secondStart.getMessage());
 	}
 }

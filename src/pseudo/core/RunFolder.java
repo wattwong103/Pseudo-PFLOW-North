@@ -301,7 +301,8 @@ public final class RunFolder {
 			return Files.createFile(marker);
 		} catch (FileAlreadyExistsException e) {
 			throw new IllegalStateException(
-					RUN_DIR_KEY + " already has ." + stepName.trim() + ".started; refusing second start in " + dir, e);
+					RUN_DIR_KEY + " already has ." + stepName.trim() + ".started; refusing second start in " + dir
+							+ "; a new run folder is needed", e);
 		} catch (IOException e) {
 			throw new UncheckedIOException("Failed to create step marker " + marker, e);
 		}

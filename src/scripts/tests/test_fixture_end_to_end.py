@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from collections import Counter
 import json
+import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -14,26 +16,102 @@ import make_tables_release
 import run_tables_pipeline
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-
-# Every check-4 or check-5 finding allowed on the un-repaired S2 plain baseline (Task 13, line 371;
-# repaired one rule at a time in Stage S3 Tasks 3-8).
-EXPECTED_S2_CHECK_4_SUBSTRINGS = (
-    "is before start_s",                       # stay times out of order before S3 DayClock
-    "is less than a second after dep_s",       # zero-second trip before S3 1-second floor
-    "takes no time (dep_s = arr_s",            # zero-second leg between two points
-    "is outside 0 .. settings.max_time_s",     # negative departure before midnight
+BASELINE_EXPECTED_PATH = (
+    REPO_ROOT
+    / "src"
+    / "test"
+    / "resources"
+    / "fixture_v33_expected"
+    / "baseline_findings_by_kind.json"
 )
 
-EXPECTED_S2_CHECK_5_SUBSTRINGS = (
-    "car_role None on a trip of mode 3",       # empty car_role before S3 C5
-    "car_role None on a leg of mode 3",        # empty car_role on car leg before S3 C5
-    "below settings.cycling_age",              # cycling age gate added in S3 Task 8
-    "over settings.max_walk_m",                # outbound walk cap added in S3 Task 8
-    "before settings.train_service_start_s",   # rail hours gate added in S3 Task 8
-    "an own vehicle taken from home is used on every trip of the round",  # S3 Task 4 VehicleRule
-    "own vehicle (",                           # far-end station vehicle rule added in S3 Task 5
-    "brings",                                  # home-station vehicle pairing added in S3 Task 5
-)
+# Every check-4, check-5, and check-6 finding allowed on the un-repaired S2 plain baseline.
+# Each pattern matches one full checker message from check_tables_release.py and cannot match another.
+EXPECTED_S2_CHECK_4_KINDS: dict[str, re.Pattern[str]] = {
+    # Task 13 (times out of order); repaired by S3 DayClock.
+    "stay_end_before_start": re.compile(
+        r"^end_s -?\d+ is before start_s -?\d+$"
+    ),
+    # Task 13 (zero-second trips between different points); repaired by S3 1-second floor.
+    "zero_second_trip": re.compile(
+        r"^arr_s -?\d+ is less than a second after dep_s -?\d+; "
+        r"a move between two places takes at least one second$"
+    ),
+    # Task 13 (zero-second legs between different points); repaired by S3 1-second floor.
+    "zero_second_leg": re.compile(
+        r"^the leg takes no time \(dep_s = arr_s = -?\d+\) between two points, "
+        r"\(-?[0-9.]+, -?[0-9.]+\) and \(-?[0-9.]+, -?[0-9.]+\); "
+        r"a leg may take no time only where its two points are the same$"
+    ),
+    # Task 13 (times out of order: negative departure before midnight only; never an arrival above max_time_s);
+    # repaired by S3 DayClock.
+    "negative_departure_time": re.compile(
+        r"^dep_s -\d+ is outside 0 \.\. settings\.max_time_s \(\d+\)$"
+    ),
+    # Task 13 (times out of order: stay ending at a negative departure before midnight, never above max_time_s);
+    # repaired by S3 DayClock.
+    "negative_stay_end_time": re.compile(
+        r"^end_s -\d+ is outside 0 \.\. settings\.max_time_s \(\d+\)$"
+    ),
+    # Task 13 (times out of order: intermediate rail leg arriving before midnight on a negative departure,
+    # never an arrival above max_time_s); repaired by S3 DayClock.
+    "negative_leg_arrival_time": re.compile(
+        r"^arr_s -\d+ is outside 0 \.\. settings\.max_time_s \(\d+\)$"
+    ),
+}
+
+EXPECTED_S2_CHECK_5_KINDS: dict[str, re.Pattern[str]] = {
+    # Task 13 (empty car_role on car trips); repaired by S3 C5.
+    "empty_car_role_on_trip": re.compile(
+        r"^car_role None on a trip of mode 3; car_role is filled exactly when the mode is 3 \(car\)$"
+    ),
+    # Task 13 (empty car_role on car legs); repaired by S3 C5.
+    "empty_car_role_on_leg": re.compile(
+        r"^car_role None on a leg of mode 3; car_role is filled exactly when the mode is 3 \(car\)$"
+    ),
+    # Repaired by S3 Task 8 (cycling age limit).
+    "bicycle_below_cycling_age": re.compile(
+        r"^bicycle at age \d+, below settings\.cycling_age \d+$"
+    ),
+    # Repaired by S3 Task 8 (outbound walk distance cap).
+    "walk_over_max_walk_m": re.compile(
+        r"^a walk of straight_m [0-9]+(?:\.[0-9]+)?, over settings\.max_walk_m [0-9]+(?:\.[0-9]+)?$"
+    ),
+    # Repaired by S3 Task 8 (rail service hours gate).
+    "rail_before_service_start": re.compile(
+        r"^rail departing at -?\d+, before settings\.train_service_start_s \d+, on the plain step$"
+    ),
+    # Repaired by S3 Task 4 (the round rule / VehicleRule; catches bicycle while car_role is empty).
+    "round_own_vehicle_not_on_every_trip": re.compile(
+        r"^the round of trips \d+(?:, \d+)* uses bicycle on some trips only; "
+        r"an own vehicle taken from home is used on every trip of the round$"
+    ),
+    # Task 13 (car leg at the far station) / repaired by S3 Task 5 (far-end own vehicle):
+    # in S2 this really catches only bicycle at the far station — a car cannot trigger it while car_role is empty.
+    "far_end_own_vehicle": re.compile(
+        r"^own vehicle \(bicycle\) at the far end of a trip of mode (?:4|5|7); "
+        r"a person's own vehicle is on the home side only$"
+    ),
+    # Repaired by S3 Task 5 (home-station vehicle pairing; catches bicycle while car_role is empty).
+    "round_home_station_vehicle_mismatch": re.compile(
+        r"^the round of trips \d+(?:, \d+)* takes (?:\['bicycle'\]|no own vehicle) to "
+        r"the home station and brings (?:\['bicycle'\]|no own vehicle) back from it; "
+        r"a vehicle left there is the one that brings the person home$"
+    ),
+}
+
+EXPECTED_S2_CHECK_6_KINDS: dict[str, re.Pattern[str]] = {
+    # No limit set yet: S2 sets no limit.* setting, so every failure reason triggers check 6's "no limit" finding.
+    "failure_reason_without_limit": re.compile(
+        r"^\d+ failures of reason '[^']+', which has no limit in limits$"
+    ),
+}
+
+EXPECTED_S2_KINDS_BY_CHECK: dict[str, dict[str, re.Pattern[str]]] = {
+    "4": EXPECTED_S2_CHECK_4_KINDS,
+    "5": EXPECTED_S2_CHECK_5_KINDS,
+    "6": EXPECTED_S2_CHECK_6_KINDS,
+}
 
 
 def _prepare_clean_metadata_repo(dest: Path) -> Path:
@@ -114,38 +192,70 @@ def test_fixture_end_to_end(tmp_path):
     assert out_dir == dest_root / "v3.3-plain-20261207-fixture-s50-BASELINE-NOT-A-RELEASE"
 
     findings = chk.check_release(out_dir, "engine")
-    by_check = Counter(f.check for f in findings)
 
-    # Zero findings on checks 1, 2, 3, and 7 (including MANIFEST.sha256 verification under check 1!).
-    for must_pass in ("1", "2", "3", "7"):
+    # Zero findings on checks 1, 2, 3, 7, and 8 (including MANIFEST.sha256 verification under check 1).
+    for must_pass in ("1", "2", "3", "7", "8"):
         unexpected = [f for f in findings if f.check == must_pass]
         assert unexpected == [], f"Unexpected check-{must_pass} findings: {unexpected}"
 
-    # Every finding of checks 4 and 5 is one of the expected S2 baseline kinds.
+    # Every finding of checks 4, 5, and 6 matches exactly one named S2 baseline kind.
+    by_check: Counter[str] = Counter()
+    by_kind: Counter[str] = Counter()
     for f in findings:
-        if f.check == "4":
-            assert any(sub in f.message for sub in EXPECTED_S2_CHECK_4_SUBSTRINGS), (
-                f"Unexpected check-4 finding: {f}"
-            )
-        elif f.check == "5":
-            assert any(sub in f.message for sub in EXPECTED_S2_CHECK_5_SUBSTRINGS), (
-                f"Unexpected check-5 finding: {f}"
-            )
+        by_check[f.check] += 1
+        kinds = EXPECTED_S2_KINDS_BY_CHECK.get(f.check)
+        assert kinds is not None, f"Unexpected finding on check {f.check}: {f}"
+        matched = [kind for kind, pat in kinds.items() if pat.fullmatch(f.message)]
+        assert len(matched) == 1, (
+            f"Check-{f.check} finding matched {len(matched)} kinds ({matched}): {f}"
+        )
+        by_kind[f"{f.check}:{matched[0]}"] += 1
+
+    actual_baseline = {
+        "by_check": {k: by_check[k] for k in sorted(by_check)},
+        "by_kind": {k: by_kind[k] for k in sorted(by_kind)},
+    }
+
+    if os.environ.get("PPFLOW_UPDATE_BASELINE") == "1":
+        BASELINE_EXPECTED_PATH.parent.mkdir(parents=True, exist_ok=True)
+        BASELINE_EXPECTED_PATH.write_text(
+            json.dumps(actual_baseline, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        pytest.fail(
+            f"Wrote {BASELINE_EXPECTED_PATH}; review and commit it, "
+            f"then re-run without PPFLOW_UPDATE_BASELINE=1"
+        )
+
+    assert BASELINE_EXPECTED_PATH.is_file(), (
+        f"Missing pinned baseline file {BASELINE_EXPECTED_PATH}; "
+        f"run with PPFLOW_UPDATE_BASELINE=1 to generate it and commit the file"
+    )
+    expected_baseline = json.loads(BASELINE_EXPECTED_PATH.read_text(encoding="utf-8"))
+    assert actual_baseline == expected_baseline, (
+        f"Baseline findings drifted from {BASELINE_EXPECTED_PATH}.\n"
+        f"Expected: {expected_baseline}\n"
+        f"Actual:   {actual_baseline}\n"
+        f"If intentional, re-run with PPFLOW_UPDATE_BASELINE=1 and commit the updated file."
+    )
 
     facts = json.loads((out_dir / "run_facts.json").read_text(encoding="utf-8"))
-    expected_counts = {k: by_check[k] for k in sorted(by_check)}
-    assert facts["baseline_findings"] == expected_counts
+    assert facts["baseline_findings"] == expected_baseline["by_check"]
     assert len(facts["inputs"]) > 0
 
-    # Verify Part D disclosures are present in run_facts.json.
+    # Verify Part D and S2-fix disclosures are present in run_facts.json.
     disclosure_ids = {d["id"] for d in facts["disclosures"]}
-    required_s2d = {
+    required_disclosures = {
         "X6",
         "X7",
         "X8",
         "S2-no-trip-resampling",
         "E3-tables-v1-daytype-by-point",
+        "S2-12col-retired",
+        "S2-trip-counts-ending-away",
+        "S2-missing-mode-row",
+        "S2-stay-trip-boundaries",
     }
-    assert required_s2d.issubset(disclosure_ids), (
-        f"Missing S2d disclosures: {required_s2d - disclosure_ids}"
+    assert required_disclosures.issubset(disclosure_ids), (
+        f"Missing S2d/S2-fix disclosures: {required_disclosures - disclosure_ids}"
     )

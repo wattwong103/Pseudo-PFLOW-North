@@ -124,7 +124,9 @@ public class RunFolderTest {
 		rf.claim("population");
 		assertTrue(Files.isRegularFile(dir.resolve(".population.started")));
 
-		assertThrows(IllegalStateException.class, () -> rf.claim("population"));
+		IllegalStateException ex = assertThrows(IllegalStateException.class, () -> rf.claim("population"));
+		assertTrue(ex.getMessage().contains("new run folder"),
+				"Expected second-start error to say a new run folder is needed, got: " + ex.getMessage());
 	}
 
 	@Test

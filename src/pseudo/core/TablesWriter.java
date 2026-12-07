@@ -4,6 +4,7 @@ import java.io.BufferedWriter;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -16,9 +17,11 @@ import java.util.Objects;
  * Thread-safe writer for {@code days}, {@code stays}, {@code trips}, and {@code legs} of one municipality
  * in layout {@code ppflow_tables_v1}.
  *
- * <p>Normalises each {@link PersonDay} on {@link #add(PersonDay)}, sorts rows by schema key on
- * {@link #close()}, and writes UTF-8 CSV files with LF line endings, no byte-order mark, and
- * {@link StandardOpenOption#CREATE_NEW}.
+ * <p>Normalises each {@link PersonDay} on {@link #add(PersonDay)}. On {@link #commit()}, checks for
+ * duplicate person IDs, sorts rows by schema key, writes UTF-8 CSV files with LF line endings and no
+ * byte-order mark to temporary files in the target folders, and moves all four into place without
+ * overwriting existing files. {@link #close()} without a prior successful {@link #commit()} writes
+ * nothing and removes any temporary files created.
  */
 public final class TablesWriter implements AutoCloseable {
 
@@ -35,8 +38,10 @@ public final class TablesWriter implements AutoCloseable {
 	private final String gcode;
 	private final String pref;
 	private final List<PersonDay> days = new ArrayList<>();
+	private final List<Path> tempFiles = new ArrayList<>();
 	private boolean hasTime = false;
 	private long largestTime = 0L;
+	private boolean committed = false;
 	private boolean closed = false;
 
 	public TablesWriter(Path tablesDir, String gcode) {
@@ -47,8 +52,9 @@ public final class TablesWriter implements AutoCloseable {
 	}
 
 	public synchronized void add(PersonDay day) {
-		if (closed) {
-			throw new IllegalStateException("TablesWriter for " + gcode + " is already closed");
+		if (closed || committed) {
+			throw new IllegalStateException(
+					"TablesWriter for " + gcode + " is already " + (committed ? "committed" : "closed"));
 		}
 		Objects.requireNonNull(day, "day");
 		day.normalise();
@@ -86,12 +92,17 @@ public final class TablesWriter implements AutoCloseable {
 		}
 	}
 
-	@Override
-	public synchronized void close() {
-		if (closed) {
-			return;
+	/**
+	 * Validates all buffered days, writes the four table files to temporary names in their
+	 * target directories, and moves all four to their final names.
+	 */
+	public synchronized void commit() {
+		if (committed) {
+			throw new IllegalStateException("TablesWriter for " + gcode + " is already committed");
 		}
-		closed = true;
+		if (closed) {
+			throw new IllegalStateException("TablesWriter for " + gcode + " is already closed");
+		}
 
 		List<PersonDay> sorted = new ArrayList<>(days);
 		sorted.sort(Comparator.comparingLong(PersonDay::personId));
@@ -102,100 +113,168 @@ public final class TablesWriter implements AutoCloseable {
 			}
 		}
 
-		Path daysFile = tableFile("days");
-		Path staysFile = tableFile("stays");
-		Path tripsFile = tableFile("trips");
-		Path legsFile = tableFile("legs");
+		String[] tableNames = new String[]{"days", "stays", "trips", "legs"};
+		Path[] finalFiles = new Path[]{
+				tableFile("days"),
+				tableFile("stays"),
+				tableFile("trips"),
+				tableFile("legs")
+		};
+		Path[] temps = new Path[4];
+		List<Path> moved = new ArrayList<>(4);
 
 		try {
-			createParentDir(daysFile);
-			createParentDir(staysFile);
-			createParentDir(tripsFile);
-			createParentDir(legsFile);
-
-			try (BufferedWriter daysOut = newWriter(daysFile);
-				 BufferedWriter staysOut = newWriter(staysFile);
-				 BufferedWriter tripsOut = newWriter(tripsFile);
-				 BufferedWriter legsOut = newWriter(legsFile)) {
-
-				daysOut.write(DAYS_HEADER);
-				daysOut.write('\n');
-				staysOut.write(STAYS_HEADER);
-				staysOut.write('\n');
-				tripsOut.write(TRIPS_HEADER);
-				tripsOut.write('\n');
-				legsOut.write(LEGS_HEADER);
-				legsOut.write('\n');
-
-				StringBuilder sb = new StringBuilder(128);
-				for (PersonDay d : sorted) {
-					long pid = d.personId();
-					List<Stay> stays = d.stays();
-					List<TripRow> trips = d.trips();
-
-					sb.setLength(0);
-					sb.append(pid).append(',')
-							.append(d.laborToday()).append(',')
-							.append(DayType.of(stays)).append(',')
-							.append(d.droppedActivities()).append('\n');
-					daysOut.write(sb.toString());
-
-					for (int i = 0; i < stays.size(); i++) {
-						Stay s = stays.get(i);
-						sb.setLength(0);
-						sb.append(pid).append(',')
-								.append(i + 1).append(',')
-								.append(s.purpose()).append(',')
-								.append(PointFormat.lonLat(s.point().getLon())).append(',')
-								.append(PointFormat.lonLat(s.point().getLat())).append(',')
-								.append(s.placeKind()).append(',')
-								.append(s.placeFallback()).append(',')
-								.append(s.startS()).append(',')
-								.append(s.endS()).append('\n');
-						staysOut.write(sb.toString());
-					}
-
-					for (int j = 0; j < trips.size(); j++) {
-						TripRow t = trips.get(j);
-						int tripSeq = j + 1;
-						List<LegRow> legs = t.legs();
-
-						sb.setLength(0);
-						sb.append(pid).append(',')
-								.append(tripSeq).append(',')
-								.append(t.fromSeq()).append(',')
-								.append(t.toSeq()).append(',')
-								.append(t.depS()).append(',')
-								.append(t.arrS()).append(',')
-								.append(t.mode()).append(',')
-								.append(t.carRole() != null ? t.carRole() : "").append(',')
-								.append(PointFormat.metres(t.straightM())).append(',')
-								.append(t.routeM() != null ? PointFormat.metres(t.routeM()) : "").append(',')
-								.append(t.fallback()).append(',')
-								.append(legs.size()).append('\n');
-						tripsOut.write(sb.toString());
-
-						for (int k = 0; k < legs.size(); k++) {
-							LegRow l = legs.get(k);
-							sb.setLength(0);
-							sb.append(pid).append(',')
-									.append(tripSeq).append(',')
-									.append(k + 1).append(',')
-									.append(l.mode()).append(',')
-									.append(l.carRole() != null ? l.carRole() : "").append(',')
-									.append(PointFormat.lonLat(l.from().getLon())).append(',')
-									.append(PointFormat.lonLat(l.from().getLat())).append(',')
-									.append(PointFormat.lonLat(l.to().getLon())).append(',')
-									.append(PointFormat.lonLat(l.to().getLat())).append(',')
-									.append(l.depS()).append(',')
-									.append(l.arrS()).append('\n');
-							legsOut.write(sb.toString());
-						}
-					}
+			for (Path f : finalFiles) {
+				if (Files.exists(f)) {
+					throw new FileAlreadyExistsException(f.toString());
 				}
 			}
+			for (int i = 0; i < 4; i++) {
+				createParentDir(finalFiles[i]);
+				Path tmp = Files.createTempFile(
+						finalFiles[i].getParent(),
+						"." + tableNames[i] + "_" + gcode + ".",
+						".tmp");
+				temps[i] = tmp;
+				tempFiles.add(tmp);
+			}
+
+			try (BufferedWriter daysOut = newTempWriter(temps[0]);
+				 BufferedWriter staysOut = newTempWriter(temps[1]);
+				 BufferedWriter tripsOut = newTempWriter(temps[2]);
+				 BufferedWriter legsOut = newTempWriter(temps[3])) {
+				writeAll(sorted, daysOut, staysOut, tripsOut, legsOut);
+			}
+
+			for (int i = 0; i < 4; i++) {
+				Files.move(temps[i], finalFiles[i]);
+				moved.add(finalFiles[i]);
+			}
+			tempFiles.clear();
+			committed = true;
 		} catch (IOException e) {
+			rollbackMoved(moved);
+			cleanupTempFiles();
 			throw new UncheckedIOException("Failed to write tables v1 for municipality " + gcode, e);
+		} catch (RuntimeException | Error e) {
+			rollbackMoved(moved);
+			cleanupTempFiles();
+			throw e;
+		}
+	}
+
+	@Override
+	public synchronized void close() {
+		if (closed) {
+			return;
+		}
+		closed = true;
+		if (!committed) {
+			cleanupTempFiles();
+		}
+	}
+
+	private static void writeAll(
+			List<PersonDay> sorted,
+			BufferedWriter daysOut,
+			BufferedWriter staysOut,
+			BufferedWriter tripsOut,
+			BufferedWriter legsOut) throws IOException {
+		daysOut.write(DAYS_HEADER);
+		daysOut.write('\n');
+		staysOut.write(STAYS_HEADER);
+		staysOut.write('\n');
+		tripsOut.write(TRIPS_HEADER);
+		tripsOut.write('\n');
+		legsOut.write(LEGS_HEADER);
+		legsOut.write('\n');
+
+		StringBuilder sb = new StringBuilder(128);
+		for (PersonDay d : sorted) {
+			long pid = d.personId();
+			List<Stay> stays = d.stays();
+			List<TripRow> trips = d.trips();
+
+			sb.setLength(0);
+			sb.append(pid).append(',')
+					.append(d.laborToday()).append(',')
+					.append(DayType.of(stays)).append(',')
+					.append(d.droppedActivities()).append('\n');
+			daysOut.write(sb.toString());
+
+			for (int i = 0; i < stays.size(); i++) {
+				Stay s = stays.get(i);
+				sb.setLength(0);
+				sb.append(pid).append(',')
+						.append(i + 1).append(',')
+						.append(s.purpose()).append(',')
+						.append(PointFormat.lonLat(s.point().getLon())).append(',')
+						.append(PointFormat.lonLat(s.point().getLat())).append(',')
+						.append(s.placeKind()).append(',')
+						.append(s.placeFallback()).append(',')
+						.append(s.startS()).append(',')
+						.append(s.endS()).append('\n');
+				staysOut.write(sb.toString());
+			}
+
+			for (int j = 0; j < trips.size(); j++) {
+				TripRow t = trips.get(j);
+				int tripSeq = j + 1;
+				List<LegRow> legs = t.legs();
+
+				sb.setLength(0);
+				sb.append(pid).append(',')
+						.append(tripSeq).append(',')
+						.append(t.fromSeq()).append(',')
+						.append(t.toSeq()).append(',')
+						.append(t.depS()).append(',')
+						.append(t.arrS()).append(',')
+						.append(t.mode()).append(',')
+						.append(t.carRole() != null ? t.carRole() : "").append(',')
+						.append(PointFormat.metres(t.straightM())).append(',')
+						.append(t.routeM() != null ? PointFormat.metres(t.routeM()) : "").append(',')
+						.append(t.fallback()).append(',')
+						.append(legs.size()).append('\n');
+				tripsOut.write(sb.toString());
+
+				for (int k = 0; k < legs.size(); k++) {
+					LegRow l = legs.get(k);
+					sb.setLength(0);
+					sb.append(pid).append(',')
+							.append(tripSeq).append(',')
+							.append(k + 1).append(',')
+							.append(l.mode()).append(',')
+							.append(l.carRole() != null ? l.carRole() : "").append(',')
+							.append(PointFormat.lonLat(l.from().getLon())).append(',')
+							.append(PointFormat.lonLat(l.from().getLat())).append(',')
+							.append(PointFormat.lonLat(l.to().getLon())).append(',')
+							.append(PointFormat.lonLat(l.to().getLat())).append(',')
+							.append(l.depS()).append(',')
+							.append(l.arrS()).append('\n');
+					legsOut.write(sb.toString());
+				}
+			}
+		}
+	}
+
+	private void cleanupTempFiles() {
+		for (Path tmp : tempFiles) {
+			try {
+				Files.deleteIfExists(tmp);
+			} catch (IOException ignored) {
+				// Best-effort cleanup on rollback or close without commit.
+			}
+		}
+		tempFiles.clear();
+	}
+
+	private static void rollbackMoved(List<Path> moved) {
+		for (Path f : moved) {
+			try {
+				Files.deleteIfExists(f);
+			} catch (IOException ignored) {
+				// Best-effort rollback of already-moved files on partial move failure.
+			}
 		}
 	}
 
@@ -210,11 +289,11 @@ public final class TablesWriter implements AutoCloseable {
 		}
 	}
 
-	private static BufferedWriter newWriter(Path file) throws IOException {
+	private static BufferedWriter newTempWriter(Path file) throws IOException {
 		return Files.newBufferedWriter(
 				file,
 				StandardCharsets.UTF_8,
-				StandardOpenOption.CREATE_NEW,
-				StandardOpenOption.WRITE);
+				StandardOpenOption.WRITE,
+				StandardOpenOption.TRUNCATE_EXISTING);
 	}
 }

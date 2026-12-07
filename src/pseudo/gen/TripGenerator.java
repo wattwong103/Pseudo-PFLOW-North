@@ -8,6 +8,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -405,9 +406,9 @@ public class TripGenerator {
 	}
 
 	/**
-	 * Deterministic nearest-station lookup within {@code maxDist} metres.
-	 * Uses the same search envelope and strict {@code d < maxDist} bound as
-	 * {@code ARoutingLogic.getNearestNode}, breaking distance ties by smallest {@code Node.getNodeID()}.
+	 * Nearest-station lookup within {@code maxDist} metres.
+	 * Uses the same search envelope and strict {@code d < bestDist} rule as
+	 * {@code ARoutingLogic.getNearestNode} (the first candidate found stays on a distance tie).
 	 */
 	public static Node nearestStation(Network station, double lon, double lat, double maxDist) {
 		if (station == null) {
@@ -423,9 +424,6 @@ public class TripGenerator {
 			if (d < bestDist) {
 				best = n;
 				bestDist = d;
-			} else if (best != null && Double.compare(d, bestDist) == 0
-					&& PersonsTableAccessor.compareCodePoints(n.getNodeID(), best.getNodeID()) < 0) {
-				best = n;
 			}
 		}
 		return best;
@@ -447,7 +445,7 @@ public class TripGenerator {
 		return index;
 	}
 
-	private PersonDay buildPlainPersonDay(
+	PersonDay buildPlainPersonDay(
 			PersonDayInput dayIn,
 			PersonRow person,
 			String gcode,
@@ -686,6 +684,24 @@ public class TripGenerator {
 		Objects.requireNonNull(prop, "prop");
 		Objects.requireNonNull(japan, "japan");
 		Objects.requireNonNull(modeAcs, "modeAcs");
+		return generatePlain(
+				run, prop, runNumber, japan, modeAcs, prefFilter,
+				new TripGenerator(japan, modeAcs, prop));
+	}
+
+	static PlainRunResult generatePlain(
+			RunFolder run,
+			Properties prop,
+			long runNumber,
+			Country japan,
+			ModeAccessor modeAcs,
+			int prefFilter,
+			TripGenerator generator) {
+		Objects.requireNonNull(run, "run");
+		Objects.requireNonNull(prop, "prop");
+		Objects.requireNonNull(japan, "japan");
+		Objects.requireNonNull(modeAcs, "modeAcs");
+		Objects.requireNonNull(generator, "generator");
 		if (runNumber < 0L) {
 			throw new IllegalArgumentException("run.number must be >= 0, got " + runNumber);
 		}
@@ -698,7 +714,6 @@ public class TripGenerator {
 			japan.getStation().queryNode(0.0, 0.0, 0.0, 0.0);
 		}
 
-		TripGenerator generator = new TripGenerator(japan, modeAcs, prop);
 		int numThreads = resolveNumThreads(prop);
 		Path tablesDir = run.plainTablesDir(runNumber);
 		FailureCounts failureCounts = new FailureCounts();
@@ -784,6 +799,7 @@ public class TripGenerator {
 						}
 					}
 					cityLargestTime = writer.largestTimeValue();
+					writer.commit();
 				}
 
 				citySummaries.put(gcode, new CityTripSummary(
@@ -933,6 +949,12 @@ public class TripGenerator {
 	public static void main(String[] args) throws IOException {
 		long starttime = System.currentTimeMillis();
 		int prefFilter = (args != null && args.length >= 1) ? Integer.parseInt(args[0]) : -1;
+		if (args != null && args.length > 1) {
+			System.err.println("TripGenerator: ignoring extra command-line argument(s) "
+					+ Arrays.toString(Arrays.copyOfRange(args, 1, args.length))
+					+ "; the V3.3 plain step takes every person of the hand-off. "
+					+ "The 12-column trip output is reproducible from tag v3.2-last-12col (commit da4116d).");
+		}
 		Properties prop = ConfigLoader.load(TripGenerator.class, prefFilter);
 		PlainRunResult result = runFromProperties(prop, prefFilter);
 		long elapsed = System.currentTimeMillis() - starttime;

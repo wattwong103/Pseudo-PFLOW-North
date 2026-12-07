@@ -19,6 +19,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -82,6 +84,7 @@ public class TablesWriterTest {
 		PersonDay day = new PersonDay(13101000000301L, 21, 0, List.of(s1, s2, s3, s4), List.of(t1, t2));
 		try (TablesWriter writer = new TablesWriter(tmp, "13101")) {
 			writer.add(day);
+			writer.commit();
 		}
 
 		List<String> stayLines = Files.readAllLines(tmp.resolve("stays/13/stays_13101.csv"), StandardCharsets.UTF_8);
@@ -113,6 +116,7 @@ public class TablesWriterTest {
 				List.of(s1, s2, s3, s4), List.of(t1, tMerged, t3));
 		try (TablesWriter writer = new TablesWriter(tmp, "13101")) {
 			writer.add(day);
+			writer.commit();
 		}
 
 		List<String> stayLines = Files.readAllLines(tmp.resolve("stays/13/stays_13101.csv"), StandardCharsets.UTF_8);
@@ -146,6 +150,7 @@ public class TablesWriterTest {
 
 		try (TablesWriter writer = new TablesWriter(tmp, "13101")) {
 			writer.add(day);
+			writer.commit();
 		}
 		List<String> tripLines = Files.readAllLines(tmp.resolve("trips/13/trips_13101.csv"), StandardCharsets.UTF_8);
 		String[] cols = tripLines.get(1).split(",", -1);
@@ -161,6 +166,7 @@ public class TablesWriterTest {
 		try (TablesWriter writer = new TablesWriter(tmp, "13101")) {
 			writer.add(day);
 			assertEquals(86400L, writer.largestTimeValue());
+			writer.commit();
 		}
 
 		List<String> dayLines = Files.readAllLines(tmp.resolve("days/13/days_13101.csv"), StandardCharsets.UTF_8);
@@ -199,6 +205,7 @@ public class TablesWriterTest {
 			w.add(p3);
 			w.add(p1);
 			w.add(p2);
+			w.commit();
 		}
 
 		Path dirB = tmp.resolve("order_b");
@@ -211,6 +218,7 @@ public class TablesWriterTest {
 			for (Future<Void> f : pool.invokeAll(tasks)) {
 				f.get();
 			}
+			w.commit();
 		} finally {
 			pool.shutdown();
 		}
@@ -235,6 +243,7 @@ public class TablesWriterTest {
 				List.of(new Stay(1, HOME, "home", 0, 0L, 86400L)), List.of());
 		try (TablesWriter w = new TablesWriter(tmp, "13101")) {
 			w.add(day);
+			w.commit();
 		}
 
 		for (String table : new String[]{"days", "stays", "trips", "legs"}) {
@@ -255,6 +264,7 @@ public class TablesWriterTest {
 		try (TablesWriter w = new TablesWriter(tmp, "13101")) {
 			w.add(new PersonDay(13101000000101L, 23, 0,
 					List.of(new Stay(1, HOME, "home", 0, 0L, 86400L)), List.of()));
+			w.commit();
 		}
 
 		for (String table : new String[]{"days", "stays", "trips", "legs"}) {
@@ -284,6 +294,7 @@ public class TablesWriterTest {
 			w.add(dDriver);
 			w.add(dNullCar);
 			assertEquals(87300L, w.largestTimeValue());
+			w.commit();
 		}
 
 		List<String> legLines = Files.readAllLines(tmp.resolve("legs/13/legs_13101.csv"), StandardCharsets.UTF_8);
@@ -300,6 +311,7 @@ public class TablesWriterTest {
 		assertThrows(UncheckedIOException.class, () -> {
 			try (TablesWriter w2 = new TablesWriter(tmp, "13101")) {
 				w2.add(dDriver);
+				w2.commit();
 			}
 		});
 	}
@@ -327,6 +339,7 @@ public class TablesWriterTest {
 
 		try (TablesWriter w = new TablesWriter(tmp, "13101")) {
 			w.add(day);
+			w.commit();
 		}
 
 		String[] stay2 = Files.readAllLines(tmp.resolve("stays/13/stays_13101.csv"), StandardCharsets.UTF_8)
@@ -338,5 +351,53 @@ public class TablesWriterTest {
 		assertEquals("35.6800000", stay2[4]);
 		assertEquals(stay2[3], leg1[7]);
 		assertEquals(stay2[4], leg1[8]);
+	}
+
+	@Test
+	public void close_without_commit_writes_nothing(@TempDir Path tmp) throws IOException {
+		PersonDay day = new PersonDay(13101000000101L, 23, 0,
+				List.of(new Stay(1, HOME, "home", 0, 0L, 86400L)), List.of());
+		try (TablesWriter w = new TablesWriter(tmp, "13101")) {
+			w.add(day);
+		}
+		try (Stream<Path> walk = Files.walk(tmp)) {
+			assertEquals(0L, walk.filter(Files::isRegularFile).count(),
+					"close() without commit() must not leave any file");
+		}
+	}
+
+	@Test
+	public void failed_commit_leaves_no_partial_or_temp_files(@TempDir Path tmp) throws IOException {
+		PersonDay d1 = new PersonDay(13101000000101L, 23, 0,
+				List.of(new Stay(1, HOME, "home", 0, 0L, 86400L)), List.of());
+
+		Path dupDir = tmp.resolve("dup");
+		assertThrows(IllegalArgumentException.class, () -> {
+			try (TablesWriter w = new TablesWriter(dupDir, "13101")) {
+				w.add(d1);
+				w.add(d1);
+				w.commit();
+			}
+		});
+		assertFalse(Files.exists(dupDir), "Duplicate-person failure must write nothing");
+
+		// Pre-existing stays file must prevent days/trips/legs from being created and leave no temp files.
+		Path conflictDir = tmp.resolve("conflict");
+		Path existingStays = conflictDir.resolve("stays/13/stays_13101.csv");
+		Files.createDirectories(existingStays.getParent());
+		Files.writeString(existingStays, "existing\n", StandardCharsets.UTF_8);
+
+		assertThrows(UncheckedIOException.class, () -> {
+			try (TablesWriter w = new TablesWriter(conflictDir, "13101")) {
+				w.add(d1);
+				w.commit();
+			}
+		});
+		assertEquals("existing\n", Files.readString(existingStays, StandardCharsets.UTF_8));
+		try (Stream<Path> walk = Files.walk(conflictDir)) {
+			List<Path> remaining = walk.filter(Files::isRegularFile).collect(Collectors.toList());
+			assertEquals(List.of(existingStays), remaining,
+					"Failed commit must leave no partial final or temporary files");
+		}
 	}
 }

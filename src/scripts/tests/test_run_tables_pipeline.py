@@ -995,3 +995,476 @@ def test_default_classpath_resolves_symlinked_absolute_deps_entry_to_realpath(tm
     assert parts[1] == os.path.realpath(real_jar)
     assert os.path.realpath(parts[1]) == os.path.realpath(real_jar)
     assert "alias-dep.jar" not in parts[1]
+
+
+def test_guard_refuses_protected_write_keys_in_repo_layers(tmp_path, capsys):
+    # 1) config.local.properties with outputDir under data/census/person
+    repo_local = _init_git_repo(tmp_path / "repo_local_bad")
+    bad_local_out = tmp_path / "data" / "census" / "person" / "out"
+    (repo_local / "src" / "main" / "resources" / "config.local.properties").write_text(
+        f"outputDir={bad_local_out.as_posix()}\n", encoding="utf-8"
+    )
+    run_local = tmp_path / "run_local_bad"
+    rc_local = run_tables_pipeline.main([
+        "--run-dir", str(run_local),
+        "--repo", str(repo_local),
+        "--population-seed", "1",
+        "--run-number", "1",
+        "--sampling-fraction", "0.5",
+        "--trip-step", "plain",
+    ])
+    assert rc_local == 1
+    err_local = capsys.readouterr().err
+    assert "outputDir" in err_local
+    assert "config.local.properties" in err_local
+    assert "data/census/person" in err_local
+    assert not (run_local / run_tables_pipeline.START_FILE).exists()
+    assert not (run_local / run_tables_pipeline.PIPELINE_PROPS_FILE).exists()
+
+    # 2) Base config.properties (committed) with root under data/census/person
+    repo_base = _init_git_repo(tmp_path / "repo_base_bad")
+    bad_base_root = tmp_path / "data" / "census" / "person" / "root"
+    (repo_base / "src" / "main" / "resources" / "config.properties").write_text(
+        f"max.walk.distance=3000.0\nroot={bad_base_root.as_posix()}\n", encoding="utf-8"
+    )
+    subprocess.run(["git", "add", "."], cwd=repo_base, check=True)
+    subprocess.run(
+        ["git", "commit", "-m", "set forbidden root in base config"],
+        cwd=repo_base,
+        check=True,
+        capture_output=True,
+    )
+    run_base = tmp_path / "run_base_bad"
+    rc_base = run_tables_pipeline.main([
+        "--run-dir", str(run_base),
+        "--repo", str(repo_base),
+        "--population-seed", "1",
+        "--run-number", "1",
+        "--sampling-fraction", "0.5",
+        "--trip-step", "plain",
+    ])
+    assert rc_base == 1
+    err_base = capsys.readouterr().err
+    assert "root" in err_base
+    assert "config.properties" in err_base
+    assert "data/census/person" in err_base
+    assert not (run_base / run_tables_pipeline.START_FILE).exists()
+    assert not (run_base / run_tables_pipeline.PIPELINE_PROPS_FILE).exists()
+
+    # 3) config.pref.13.properties (committed) with outputDir under data/census/person
+    repo_pref = _init_git_repo(tmp_path / "repo_pref_bad")
+    bad_pref_out = tmp_path / "data" / "census" / "person" / "pref_out"
+    (repo_pref / "src" / "main" / "resources" / "config.pref.13.properties").write_text(
+        f"outputDir={bad_pref_out.as_posix()}\n", encoding="utf-8"
+    )
+    subprocess.run(["git", "add", "."], cwd=repo_pref, check=True)
+    subprocess.run(
+        ["git", "commit", "-m", "set forbidden outputDir in pref 13 config"],
+        cwd=repo_pref,
+        check=True,
+        capture_output=True,
+    )
+    run_pref = tmp_path / "run_pref_bad"
+    rc_pref = run_tables_pipeline.main([
+        "--run-dir", str(run_pref),
+        "--repo", str(repo_pref),
+        "--population-seed", "1",
+        "--run-number", "1",
+        "--sampling-fraction", "0.5",
+        "--trip-step", "plain",
+        "--prefecture", "13",
+    ])
+    assert rc_pref == 1
+    err_pref = capsys.readouterr().err
+    assert "outputDir" in err_pref
+    assert "config.pref.13.properties" in err_pref
+    assert "data/census/person" in err_pref
+    assert not (run_pref / run_tables_pipeline.START_FILE).exists()
+    assert not (run_pref / run_tables_pipeline.PIPELINE_PROPS_FILE).exists()
+
+
+def test_guard_refuses_write_key_containing_protected_tree(tmp_path, capsys):
+    pf = tmp_path / "pf"
+    (pf / "data" / "census" / "person").mkdir(parents=True)
+
+    # 1) Refused from config.local.properties
+    repo_local = _init_git_repo(tmp_path / "repo_local_contains")
+    (repo_local / "src" / "main" / "resources" / "config.local.properties").write_text(
+        f"outputDir={pf.as_posix()}\n", encoding="utf-8"
+    )
+    run_local = tmp_path / "run_local_contains"
+    rc_local = run_tables_pipeline.main([
+        "--run-dir", str(run_local),
+        "--repo", str(repo_local),
+        "--population-seed", "1",
+        "--run-number", "1",
+        "--sampling-fraction", "0.5",
+        "--trip-step", "plain",
+    ])
+    assert rc_local == 1
+    err_local = capsys.readouterr().err
+    assert "outputDir" in err_local
+    assert "config.local.properties" in err_local
+    assert "data/census/person" in err_local
+    assert not (run_local / run_tables_pipeline.START_FILE).exists()
+    assert not (run_local / run_tables_pipeline.PIPELINE_PROPS_FILE).exists()
+
+    # 2) Refused from --set
+    repo_set = _init_git_repo(tmp_path / "repo_set_contains")
+    run_set = tmp_path / "run_set_contains"
+    rc_set = run_tables_pipeline.main([
+        "--run-dir", str(run_set),
+        "--repo", str(repo_set),
+        "--population-seed", "1",
+        "--run-number", "1",
+        "--sampling-fraction", "0.5",
+        "--trip-step", "plain",
+        "--set", f"outputDir={pf.as_posix()}",
+    ])
+    assert rc_set == 1
+    err_set = capsys.readouterr().err
+    assert "outputDir" in err_set
+    assert "--set" in err_set
+    assert "data/census/person" in err_set
+    assert not (run_set / run_tables_pipeline.START_FILE).exists()
+    assert not (run_set / run_tables_pipeline.PIPELINE_PROPS_FILE).exists()
+
+
+def test_guard_accepts_read_keys_containing_protected_tree(tmp_path):
+    pf = tmp_path / "pf"
+    (pf / "data" / "census" / "person").mkdir(parents=True)
+    census_dir = pf / "data" / "census"
+
+    # 1) legacy.stat.root=<tmp>/pf/data/census/ in base config.properties
+    repo_base = _init_git_repo(tmp_path / "repo_read_base")
+    (repo_base / "src" / "main" / "resources" / "config.properties").write_text(
+        f"max.walk.distance=3000.0\nlegacy.stat.root={census_dir.as_posix()}/\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "add", "."], cwd=repo_base, check=True)
+    subprocess.run(
+        ["git", "commit", "-m", "add legacy.stat.root containing person"],
+        cwd=repo_base,
+        check=True,
+        capture_output=True,
+    )
+    run_base = tmp_path / "run_read_base"
+    rc_base = run_tables_pipeline.main([
+        "--run-dir", str(run_base),
+        "--repo", str(repo_base),
+        "--population-seed", "1",
+        "--run-number", "1",
+        "--sampling-fraction", "0.5",
+        "--trip-step", "plain",
+    ])
+    assert rc_base == 0
+    assert (run_base / run_tables_pipeline.START_FILE).is_file()
+
+    # 2) inputDir=<tmp>/pf in config.local.properties
+    repo_local = _init_git_repo(tmp_path / "repo_read_local")
+    (repo_local / "src" / "main" / "resources" / "config.local.properties").write_text(
+        f"inputDir={pf.as_posix()}\n", encoding="utf-8"
+    )
+    run_local = tmp_path / "run_read_local"
+    rc_local = run_tables_pipeline.main([
+        "--run-dir", str(run_local),
+        "--repo", str(repo_local),
+        "--population-seed", "1",
+        "--run-number", "1",
+        "--sampling-fraction", "0.5",
+        "--trip-step", "plain",
+    ])
+    assert rc_local == 0
+    assert (run_local / run_tables_pipeline.START_FILE).is_file()
+
+    # 3) v33.census.root=<tmp>/pf/data/census via --set
+    repo_set = _init_git_repo(tmp_path / "repo_read_set")
+    run_set = tmp_path / "run_read_set"
+    rc_set = run_tables_pipeline.main([
+        "--run-dir", str(run_set),
+        "--repo", str(repo_set),
+        "--population-seed", "1",
+        "--run-number", "1",
+        "--sampling-fraction", "0.5",
+        "--trip-step", "plain",
+        "--set", f"v33.census.root={census_dir.as_posix()}",
+    ])
+    assert rc_set == 0
+    assert (run_set / run_tables_pipeline.START_FILE).is_file()
+
+
+def test_guard_refuses_read_keys_inside_protected_tree_from_every_layer(tmp_path, capsys):
+    pf = tmp_path / "pf"
+    (pf / "data" / "census" / "person").mkdir(parents=True)
+    person_x = pf / "data" / "census" / "person" / "x"
+    releases_r = tmp_path / "10_people" / "releases" / "r"
+
+    # 1) legacy.stat.root inside data/census/person in config.local.properties
+    repo_local = _init_git_repo(tmp_path / "repo_read_in_local")
+    (repo_local / "src" / "main" / "resources" / "config.local.properties").write_text(
+        f"legacy.stat.root={person_x.as_posix()}\n", encoding="utf-8"
+    )
+    run_local = tmp_path / "run_read_in_local"
+    rc_local = run_tables_pipeline.main([
+        "--run-dir", str(run_local),
+        "--repo", str(repo_local),
+        "--population-seed", "1",
+        "--run-number", "1",
+        "--sampling-fraction", "0.5",
+        "--trip-step", "plain",
+    ])
+    assert rc_local == 1
+    err_local = capsys.readouterr().err
+    assert "legacy.stat.root" in err_local
+    assert "config.local.properties" in err_local
+    assert "data/census/person" in err_local
+    assert not (run_local / run_tables_pipeline.START_FILE).exists()
+    assert not (run_local / run_tables_pipeline.PIPELINE_PROPS_FILE).exists()
+
+    # 2) v33.census.root inside 10_people/releases via --set
+    repo_set = _init_git_repo(tmp_path / "repo_read_in_set")
+    run_set = tmp_path / "run_read_in_set"
+    rc_set = run_tables_pipeline.main([
+        "--run-dir", str(run_set),
+        "--repo", str(repo_set),
+        "--population-seed", "1",
+        "--run-number", "1",
+        "--sampling-fraction", "0.5",
+        "--trip-step", "plain",
+        "--set", f"v33.census.root={releases_r.as_posix()}",
+    ])
+    assert rc_set == 1
+    err_set = capsys.readouterr().err
+    assert "v33.census.root" in err_set
+    assert "--set" in err_set
+    assert "10_people/releases" in err_set
+    assert not (run_set / run_tables_pipeline.START_FILE).exists()
+    assert not (run_set / run_tables_pipeline.PIPELINE_PROPS_FILE).exists()
+
+    # 3) inputDir inside data/census/person in base config.properties
+    repo_base = _init_git_repo(tmp_path / "repo_read_in_base")
+    (repo_base / "src" / "main" / "resources" / "config.properties").write_text(
+        f"max.walk.distance=3000.0\ninputDir={person_x.as_posix()}\n", encoding="utf-8"
+    )
+    subprocess.run(["git", "add", "."], cwd=repo_base, check=True)
+    subprocess.run(
+        ["git", "commit", "-m", "set forbidden inputDir in base config"],
+        cwd=repo_base,
+        check=True,
+        capture_output=True,
+    )
+    run_base = tmp_path / "run_read_in_base"
+    rc_base = run_tables_pipeline.main([
+        "--run-dir", str(run_base),
+        "--repo", str(repo_base),
+        "--population-seed", "1",
+        "--run-number", "1",
+        "--sampling-fraction", "0.5",
+        "--trip-step", "plain",
+    ])
+    assert rc_base == 1
+    err_base = capsys.readouterr().err
+    assert "inputDir" in err_base
+    assert "config.properties" in err_base
+    assert "data/census/person" in err_base
+    assert not (run_base / run_tables_pipeline.START_FILE).exists()
+    assert not (run_base / run_tables_pipeline.PIPELINE_PROPS_FILE).exists()
+
+    # 4) v33.census.root inside 10_people/releases in config.pref.13.properties
+    repo_pref = _init_git_repo(tmp_path / "repo_read_in_pref")
+    (repo_pref / "src" / "main" / "resources" / "config.pref.13.properties").write_text(
+        f"v33.census.root={releases_r.as_posix()}\n", encoding="utf-8"
+    )
+    subprocess.run(["git", "add", "."], cwd=repo_pref, check=True)
+    subprocess.run(
+        ["git", "commit", "-m", "set forbidden v33.census.root in pref 13 config"],
+        cwd=repo_pref,
+        check=True,
+        capture_output=True,
+    )
+    run_pref = tmp_path / "run_read_in_pref"
+    rc_pref = run_tables_pipeline.main([
+        "--run-dir", str(run_pref),
+        "--repo", str(repo_pref),
+        "--population-seed", "1",
+        "--run-number", "1",
+        "--sampling-fraction", "0.5",
+        "--trip-step", "plain",
+        "--prefecture", "13",
+    ])
+    assert rc_pref == 1
+    err_pref = capsys.readouterr().err
+    assert "v33.census.root" in err_pref
+    assert "config.pref.13.properties" in err_pref
+    assert "10_people/releases" in err_pref
+    assert not (run_pref / run_tables_pipeline.START_FILE).exists()
+    assert not (run_pref / run_tables_pipeline.PIPELINE_PROPS_FILE).exists()
+
+    # 5) Read key reaching a protected tree through a symlinked ancestor is still refused
+    sym_person = tmp_path / "innocent_census_link"
+    sym_person.symlink_to(pf / "data" / "census" / "person", target_is_directory=True)
+    run_sym = tmp_path / "run_read_in_sym"
+    rc_sym = run_tables_pipeline.main([
+        "--run-dir", str(run_sym),
+        "--repo", str(repo_set),
+        "--population-seed", "1",
+        "--run-number", "1",
+        "--sampling-fraction", "0.5",
+        "--trip-step", "plain",
+        "--set", f"legacy.stat.root={(sym_person / 'x').as_posix()}",
+    ])
+    assert rc_sym == 1
+    err_sym = capsys.readouterr().err
+    assert "legacy.stat.root" in err_sym
+    assert "--set" in err_sym
+    assert "data/census/person" in err_sym
+    assert not (run_sym / run_tables_pipeline.START_FILE).exists()
+    assert not (run_sym / run_tables_pipeline.PIPELINE_PROPS_FILE).exists()
+
+
+def test_guard_checks_overridden_lower_layer_and_layered_props(tmp_path, capsys):
+    # 1) Base config.properties with forbidden outputDir is refused even when --set overrides it
+    repo = _init_git_repo(tmp_path / "repo_overridden_base")
+    bad_out = tmp_path / "data" / "census" / "person" / "o"
+    safe_out = tmp_path / "safe_out"
+    (repo / "src" / "main" / "resources" / "config.properties").write_text(
+        f"max.walk.distance=3000.0\noutputDir={bad_out.as_posix()}\n", encoding="utf-8"
+    )
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(
+        ["git", "commit", "-m", "set forbidden outputDir in base config"],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+    )
+    run_dir = tmp_path / "run_overridden_base"
+    rc = run_tables_pipeline.main([
+        "--run-dir", str(run_dir),
+        "--repo", str(repo),
+        "--population-seed", "1",
+        "--run-number", "1",
+        "--sampling-fraction", "0.5",
+        "--trip-step", "plain",
+        "--set", f"outputDir={safe_out.as_posix()}",
+    ])
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "outputDir" in err
+    assert "config.properties" in err
+    assert "data/census/person" in err
+    assert not (run_dir / run_tables_pipeline.START_FILE).exists()
+    assert not (run_dir / run_tables_pipeline.PIPELINE_PROPS_FILE).exists()
+
+    # 2) --config/--set errors still come before a missing-base-config error
+    repo_nobase = _init_git_repo(tmp_path / "repo_nobase_set_first", with_config=False)
+    run_nobase = tmp_path / "run_nobase_set_first"
+    rc_nobase = run_tables_pipeline.main([
+        "--run-dir", str(run_nobase),
+        "--repo", str(repo_nobase),
+        "--population-seed", "1",
+        "--run-number", "1",
+        "--sampling-fraction", "0.5",
+        "--trip-step", "plain",
+        "--set", f"outputDir={bad_out.as_posix()}",
+    ])
+    assert rc_nobase == 1
+    err_nobase = capsys.readouterr().err
+    assert "outputDir" in err_nobase
+    assert "--set" in err_nobase
+    assert "data/census/person" in err_nobase
+    assert not (run_nobase / run_tables_pipeline.START_FILE).exists()
+
+    # 3) Explicit layered_props passed to _prepare_pipeline_properties is checked as 'layered properties'
+    with pytest.raises(ValueError, match=r"outputDir in layered properties.*data/census/person"):
+        run_tables_pipeline._prepare_pipeline_properties(
+            tmp_path / "run_layered_bad",
+            1,
+            1,
+            0.5,
+            layered_props={"outputDir": bad_out.as_posix()},
+        )
+
+
+def test_check_not_forbidden_tree_check_contains_flag(tmp_path):
+    pf = tmp_path / "pf"
+    (pf / "data" / "census" / "person").mkdir(parents=True)
+
+    # check_contains=False allows a folder that merely contains a protected tree...
+    run_tables_pipeline.check_not_forbidden_tree(pf, "x", check_contains=False)
+
+    # ...while the default (check_contains=True) refuses it.
+    with pytest.raises(ValueError, match=r"data/census/person"):
+        run_tables_pipeline.check_not_forbidden_tree(pf, "x")
+
+    # At or inside a protected tree is still refused with check_contains=False.
+    with pytest.raises(ValueError, match=r"data/census/person"):
+        run_tables_pipeline.check_not_forbidden_tree(
+            pf / "data" / "census" / "person" / "sub", "x", check_contains=False
+        )
+
+    assert run_tables_pipeline.WRITE_PATH_SETTING_KEYS == ("root", "outputDir", "v33.run.dir")
+    assert run_tables_pipeline.READ_PATH_SETTING_KEYS == (
+        "inputDir",
+        "legacy.stat.root",
+        "v33.census.root",
+    )
+    assert set(run_tables_pipeline.PATH_SETTING_KEYS) == (
+        set(run_tables_pipeline.WRITE_PATH_SETTING_KEYS)
+        | set(run_tables_pipeline.READ_PATH_SETTING_KEYS)
+    )
+    assert len(run_tables_pipeline.PATH_SETTING_KEYS) == 6
+
+
+def test_load_property_layers_and_load_layered_properties_precedence(tmp_path):
+    repo = _init_git_repo(tmp_path / "repo_layers")
+    res_dir = repo / "src" / "main" / "resources"
+    (res_dir / "config.properties").write_text(
+        "a=base\nb=base\nc=base\nd=base\ne=base\n", encoding="utf-8"
+    )
+    (res_dir / "config.pref.13.properties").write_text(
+        "b=pref\nc=pref\nd=pref\ne=pref\n", encoding="utf-8"
+    )
+    (res_dir / "config.local.properties").write_text(
+        "c=local\nd=local\ne=local\n", encoding="utf-8"
+    )
+    extra_cfg = tmp_path / "extra.properties"
+    extra_cfg.write_text("d=cfg\ne=cfg\n", encoding="utf-8")
+    overrides = {"e": "set"}
+
+    # Base + local + --config + --set (without prefecture)
+    layers_no_pref = run_tables_pipeline.load_property_layers(
+        repo, base_config=extra_cfg, overrides=overrides
+    )
+    assert layers_no_pref == [
+        ("config.properties", {"a": "base", "b": "base", "c": "base", "d": "base", "e": "base"}),
+        ("config.local.properties", {"c": "local", "d": "local", "e": "local"}),
+        ("--config extra.properties", {"d": "cfg", "e": "cfg"}),
+        ("--set", {"e": "set"}),
+    ]
+    merged_no_pref = run_tables_pipeline.load_layered_properties(
+        repo, base_config=extra_cfg, overrides=overrides
+    )
+    assert merged_no_pref == {"a": "base", "b": "base", "c": "local", "d": "cfg", "e": "set"}
+
+    # With prefecture layer included
+    layers_with_pref = run_tables_pipeline.load_property_layers(
+        repo, prefecture=13, base_config=extra_cfg, overrides=overrides
+    )
+    assert layers_with_pref == [
+        ("config.properties", {"a": "base", "b": "base", "c": "base", "d": "base", "e": "base"}),
+        ("config.pref.13.properties", {"b": "pref", "c": "pref", "d": "pref", "e": "pref"}),
+        ("config.local.properties", {"c": "local", "d": "local", "e": "local"}),
+        ("--config extra.properties", {"d": "cfg", "e": "cfg"}),
+        ("--set", {"e": "set"}),
+    ]
+    merged_with_pref = run_tables_pipeline.load_layered_properties(
+        repo, prefecture=13, base_config=extra_cfg, overrides=overrides
+    )
+    assert merged_with_pref == {"a": "base", "b": "pref", "c": "local", "d": "cfg", "e": "set"}
+
+    # Missing base config still raises FileNotFoundError
+    repo_nobase = _init_git_repo(tmp_path / "repo_layers_nobase", with_config=False)
+    with pytest.raises(FileNotFoundError, match=r"Missing required base config"):
+        run_tables_pipeline.load_property_layers(repo_nobase)
+    with pytest.raises(FileNotFoundError, match=r"Missing required base config"):
+        run_tables_pipeline.load_layered_properties(repo_nobase)

@@ -7,9 +7,11 @@ the four engine steps in order:
   3. pseudo.gen.ActivityGenerator
   4. pseudo.gen.TripGenerator (plain) or pseudo.gen.TripGenerator_WebAPI_refactor (routed)
 
-Refuses any run directory at or inside data/census/person or 10_people/releases (including
-symlinked ancestors and case-insensitive path segments), and refuses a run directory that
-already holds run_facts.start.json. Pure stdlib.
+Refuses any run directory at, inside or containing data/census/person or 10_people/releases
+(including symlinked ancestors and case-insensitive path segments); checks path settings from
+every config layer against those protected trees (write keys at, inside or containing; read
+keys at or inside); and refuses a run directory that already holds run_facts.start.json.
+Pure stdlib.
 """
 from __future__ import annotations
 
@@ -49,14 +51,17 @@ CREDENTIAL_SUBSTRINGS = (
     "pwd",
     "jdbc",
 )
-PATH_SETTING_KEYS = (
+WRITE_PATH_SETTING_KEYS = (
     "root",
     "outputDir",
+    "v33.run.dir",
+)
+READ_PATH_SETTING_KEYS = (
     "inputDir",
     "legacy.stat.root",
     "v33.census.root",
-    "v33.run.dir",
 )
+PATH_SETTING_KEYS = WRITE_PATH_SETTING_KEYS + READ_PATH_SETTING_KEYS
 
 
 def resolve_real_ancestors(path: Path) -> Path:
@@ -161,8 +166,10 @@ def check_not_forbidden_tree(
     path: Path,
     label: str = "run_dir",
     trees: tuple[tuple[str, ...], ...] = PROTECTED_TREES,
+    *,
+    check_contains: bool = True,
 ) -> None:
-    """Refuse paths that are, lie inside, or contain any protected tree (case-insensitively)."""
+    """Refuse paths that are, lie inside, or (when check_contains) contain any protected tree."""
     real = resolve_real_ancestors(path)
     candidates: list[Path] = [real]
     raw = os.path.expanduser(str(path))
@@ -181,7 +188,7 @@ def check_not_forbidden_tree(
                         f"{label} ({path}) must not be at or inside {tree_str}"
                     )
 
-    if real.is_dir():
+    if check_contains and real.is_dir():
         contained = _contains_protected_tree(real, trees)
         if contained is not None:
             tree_str = "/".join(contained)
@@ -224,19 +231,32 @@ def _resolve_prop_path(raw: str, repo: Path | None = None) -> Path:
     return Path(expanded)
 
 
-def _check_path_settings(props: dict[str, str], repo: Path | None = None) -> None:
-    """Apply check_not_forbidden_tree to every path-valued setting in props."""
-    for key in PATH_SETTING_KEYS:
-        raw = props.get(key)
-        if raw is None or not raw.strip():
-            continue
-        val = expand_pflow_home(raw)
-        if "${" in val:
-            raise ValueError(
-                f"Path setting {key} ({raw}) contains an unexpanded placeholder"
-            )
-        target = _resolve_prop_path(raw, repo)
-        check_not_forbidden_tree(target, label=key)
+def _check_path_settings(
+    props: dict[str, str],
+    repo: Path | None = None,
+    layer: str | None = None,
+) -> None:
+    """Apply check_not_forbidden_tree to every path-valued setting in props.
+
+    Write keys refuse paths at, inside, or containing a protected tree; read keys refuse
+    paths at or inside a protected tree only.
+    """
+    for key_group, check_contains in (
+        (WRITE_PATH_SETTING_KEYS, True),
+        (READ_PATH_SETTING_KEYS, False),
+    ):
+        for key in key_group:
+            raw = props.get(key)
+            if raw is None or not raw.strip():
+                continue
+            label = f"{key} in {layer}" if layer else key
+            val = expand_pflow_home(raw)
+            if "${" in val:
+                raise ValueError(
+                    f"Path setting {label} ({raw}) contains an unexpanded placeholder"
+                )
+            target = _resolve_prop_path(raw, repo)
+            check_not_forbidden_tree(target, label=label, check_contains=check_contains)
 
 
 def _resolve_java_bin() -> str:
@@ -703,6 +723,44 @@ def _escape_prop_val(val: str) -> str:
     )
 
 
+def load_property_layers(
+    repo: Path,
+    prefecture: int | None = None,
+    base_config: Path | None = None,
+    overrides: dict[str, str] | None = None,
+) -> list[tuple[str, dict[str, str]]]:
+    """Load each active config layer in precedence order as (label, props) pairs.
+
+    Order: config.properties -> config.pref.<N>.properties -> config.local.properties
+    -> --config -> --set. Requires repo/src/main/resources/config.properties to exist.
+    """
+    repo = Path(repo)
+    layers: list[tuple[str, dict[str, str]]] = []
+
+    repo_base = repo / "src" / "main" / "resources" / "config.properties"
+    if not repo_base.is_file():
+        raise FileNotFoundError(f"Missing required base config: {repo_base}")
+    layers.append(("config.properties", parse_properties_file(repo_base)))
+
+    if prefecture is not None and int(prefecture) > 0:
+        pref_name = f"config.pref.{int(prefecture)}.properties"
+        repo_pref = repo / "src" / "main" / "resources" / pref_name
+        if repo_pref.is_file():
+            layers.append((pref_name, parse_properties_file(repo_pref)))
+
+    local_cfg = repo / "src" / "main" / "resources" / "config.local.properties"
+    if local_cfg.is_file():
+        layers.append(("config.local.properties", parse_properties_file(local_cfg)))
+
+    if base_config is not None:
+        base_path = Path(base_config)
+        layers.append((f"--config {base_path.name}", parse_properties_file(base_path)))
+
+    if overrides:
+        layers.append(("--set", dict(overrides)))
+    return layers
+
+
 def load_layered_properties(
     repo: Path,
     prefecture: int | None = None,
@@ -713,28 +771,11 @@ def load_layered_properties(
 
     Requires repo/src/main/resources/config.properties to exist.
     """
-    repo = Path(repo)
     merged: dict[str, str] = {}
-
-    repo_base = repo / "src" / "main" / "resources" / "config.properties"
-    if not repo_base.is_file():
-        raise FileNotFoundError(f"Missing required base config: {repo_base}")
-    merged.update(parse_properties_file(repo_base))
-
-    if prefecture is not None and int(prefecture) > 0:
-        repo_pref = repo / "src" / "main" / "resources" / f"config.pref.{int(prefecture)}.properties"
-        if repo_pref.is_file():
-            merged.update(parse_properties_file(repo_pref))
-
-    local_cfg = repo / "src" / "main" / "resources" / "config.local.properties"
-    if local_cfg.is_file():
-        merged.update(parse_properties_file(local_cfg))
-
-    if base_config is not None:
-        merged.update(parse_properties_file(Path(base_config)))
-
-    if overrides:
-        merged.update(overrides)
+    for _, layer_props in load_property_layers(
+        repo, prefecture=prefecture, base_config=base_config, overrides=overrides
+    ):
+        merged.update(layer_props)
     return merged
 
 
@@ -771,21 +812,34 @@ def _prepare_pipeline_properties(
     run_dir = Path(run_dir)
     check_not_forbidden_tree(run_dir, "run_dir")
 
-    user_props: dict[str, str] = {}
+    config_props: dict[str, str] | None = None
     if base_config is not None:
-        user_props.update(parse_properties_file(Path(base_config)))
+        base_path = Path(base_config)
+        config_props = parse_properties_file(base_path)
+        _check_path_settings(config_props, repo=repo, layer=f"--config {base_path.name}")
     if overrides:
-        user_props.update(overrides)
-    _check_path_settings(user_props, repo=repo)
+        _check_path_settings(overrides, repo=repo, layer="--set")
 
     if layered_props is not None:
+        _check_path_settings(layered_props, repo=repo, layer="layered properties")
         merged = dict(layered_props)
     elif repo is not None:
-        merged = load_layered_properties(
-            repo, prefecture=prefecture, base_config=base_config, overrides=overrides
-        )
+        repo_layers = load_property_layers(repo, prefecture=prefecture)
+        for layer_label, layer_props in repo_layers:
+            _check_path_settings(layer_props, repo=repo, layer=layer_label)
+        merged = {}
+        for _, layer_props in repo_layers:
+            merged.update(layer_props)
+        if config_props is not None:
+            merged.update(config_props)
+        if overrides:
+            merged.update(overrides)
     else:
-        merged = dict(user_props)
+        merged = {}
+        if config_props is not None:
+            merged.update(config_props)
+        if overrides:
+            merged.update(overrides)
 
     merged["v33.run.dir"] = run_dir.resolve().as_posix()
     merged["population.seed"] = str(population_seed)

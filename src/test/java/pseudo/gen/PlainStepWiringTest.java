@@ -147,9 +147,9 @@ public class PlainStepWiringTest {
 				new HouseholdRow("13101_1", "13101", 139.7400000, 35.6800000, 16, 1, 0),
 				new HouseholdRow("13101_2", "13101", 139.7450000, 35.6850000, 16, 1, 0)));
 		PersonsTableAccessor.writePersons(rf.personsFile("13101"), List.of(
-				new PersonRow(pHome, "13101_1", "13101", 70, 2, 70, "head", 23, 0, 0, null, null, null, 1.0),
+				new PersonRow(pHome, "13101_1", "13101", 70, 2, 70, "head", 23, 0, 0, null, null, null, null, 1.0),
 				new PersonRow(pSamePointDiffPurpose, "13101_2", "13101", 35, 1, 35, "head", 21, 0, 0,
-						"work", 139.7450000, 35.6850000, 1.0)));
+						"work", 139.7450000, 35.6850000, "13101", 1.0)));
 
 		ActivityHandoffAccessor.write(
 				rf.activitiesFile(1L, "13101"),
@@ -239,7 +239,7 @@ public class PlainStepWiringTest {
 				new HouseholdRow("13101_1", "13101", 139.7400000, 35.6800000, 16, 1, 0)));
 		PersonsTableAccessor.writePersons(rf.personsFile("13101"), List.of(
 				new PersonRow(pid, "13101_1", "13101", 35, 1, 35, "head", 21, 0, 0,
-						"work", 139.7750000, 35.6880000, 1.0)));
+						"work", 139.7750000, 35.6880000, "13101", 1.0)));
 		ActivityHandoffAccessor.write(
 				rf.activitiesFile(1L, "13101"),
 				rf.daysInFile(1L, "13101"),

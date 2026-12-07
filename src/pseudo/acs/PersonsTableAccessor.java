@@ -131,25 +131,6 @@ public final class PersonsTableAccessor {
 				String anchorType,
 				Double anchorLon,
 				Double anchorLat,
-				double weight) {
-			this(personId, householdId, gcode, age, gender, ageClass, role, labor, carAccess, bicycle,
-					anchorType, anchorLon, anchorLat, null, weight);
-		}
-
-		public PersonRow(
-				long personId,
-				String householdId,
-				String gcode,
-				int age,
-				int gender,
-				int ageClass,
-				String role,
-				int labor,
-				int carAccess,
-				int bicycle,
-				String anchorType,
-				Double anchorLon,
-				Double anchorLat,
 				String anchorGcode,
 				double weight) {
 			if (personId <= 0L) {

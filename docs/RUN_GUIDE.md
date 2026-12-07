@@ -63,6 +63,8 @@ export JAVA_HOME=/usr/lib/jvm/temurin-21-jdk-amd64
 
 ## Pipeline steps
 
+> **Note (V3.3 vs v3.2):** The `ActivityGenerator <pref> [<mfactor>]`, `TripGenerator_WebAPI_refactor <pref> [<mfactor>]`, and `TripGenerator <pref> [<mfactor>]` commands below are the legacy **v3.2** 12-column steps (reproducible from git tag `v3.2-last-12col`, commit `da4116d`). On this branch, `pseudo.gen.ActivityGenerator` and `pseudo.gen.TripGenerator` read and write a **V3.3** run folder (`v33.run.dir`); launch the V3.3 four-step pipeline (`PopulationGenerator` → `PersonFactsGenerator` → `ActivityGenerator` → `TripGenerator` / `TripGenerator_WebAPI_refactor`) with `src/scripts/run_tables_pipeline.py` (`--run-dir <dir> ... --run`).
+
 All mainline generators accept a prefecture code as the first argument. Without arguments, they process all 47 prefectures.
 
 ### Step 1: Person generation
@@ -141,6 +143,8 @@ mvn exec:java -Dexec.mainClass="pseudo.aggr.LinkVolumeCalculator"
 
 ## Output directory structure
 
+> **Note (v3.2 12-column output):** The `<outputDir>/activity/`, `trip/`, and `trajectory/` tree below is the legacy **v3.2** 12-column output (tag `v3.2-last-12col`, commit `da4116d`). For **V3.3**, `src/scripts/run_tables_pipeline.py` writes all artifacts into its `--run-dir` run folder (`run_facts.start.json`, `pipeline.properties`, `population/`, `tables/`, `facts/`, and `days/<run_number>/`).
+
 After a full run for prefecture 22:
 
 ```
@@ -175,6 +179,8 @@ scripts/validate/run_validation.sh 22 /path/to/outputDir /tmp/reports/22
 See [VALIDATION_GUIDE.md](VALIDATION_GUIDE.md) for detailed check rules, thresholds, and baseline interpretation.
 
 ## Smoke testing
+
+> **Note (v3.2 legacy steps):** The smoke test below invokes the legacy **v3.2** 12-column commands (tag `v3.2-last-12col`). For **V3.3**, run `src/scripts/run_tables_pipeline.py` targeting a fresh `--run-dir` run folder (with `--run`).
 
 For a quick smoke test on a single prefecture:
 

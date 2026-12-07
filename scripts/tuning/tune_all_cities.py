@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """Per-target-city transport tuning orchestrator.
 
+NOTE (v3.2 legacy pipeline): This script runs the legacy v3.2
+`ActivityGenerator <pref> <mfactor>` / `TripGenerator_WebAPI_refactor <pref> <mfactor>`
+commands (via `transport_tune.py`) and scores the 12-column trip CSVs reproducible
+from git tag `v3.2-last-12col` (commit `da4116d`). For the V3.3 pipeline, use
+`src/scripts/run_tables_pipeline.py`.
+
 For each prefecture that has target cities in transport_share_targets.csv:
   1. Run ActivityGenerator once (shared across configs)
   2. Run TripGenerator_WebAPI_refactor 10 times (baseline + 9 LHS configs)

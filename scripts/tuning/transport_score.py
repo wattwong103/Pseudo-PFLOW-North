@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Score generated trip output against transport share targets.
 
+NOTE (v3.2 legacy format): This script reads the legacy 12-column trip CSVs
+reproducible from git tag `v3.2-last-12col` (commit `da4116d`), not the V3.3
+run-folder tables launched via `src/scripts/run_tables_pipeline.py`.
+
 Reads 12-column trip CSVs, computes trip-level mode shares using rep_mode,
 and compares against PT survey target shares. Outputs per-city scores
 and a weighted-SSE loss for the prefecture.

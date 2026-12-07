@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# LEGACY (v3.2): Runs the 12-column v3.2 steps, which work only from tag
+# v3.2-last-12col (commit da4116d). For V3.3, use src/scripts/run_tables_pipeline.py.
+# Set PPFLOW_V32_LEGACY=1 to run this script on tag v3.2-last-12col.
+#
 # Run mainline pipeline for a single prefecture at a given sampling rate.
 #
 # Usage:
@@ -10,6 +14,11 @@
 #
 # Requires: PFLOW_API_USER and PFLOW_API_PASS environment variables.
 # Output written to /tmp/pflow_staging/pref_<N>/
+
+if [ "${PPFLOW_V32_LEGACY:-}" != "1" ]; then
+    echo "ERROR: This script runs the 12-column v3.2 steps, which work only from tag v3.2-last-12col (commit da4116d). For V3.3, use src/scripts/run_tables_pipeline.py. Set PPFLOW_V32_LEGACY=1 to run anyway." >&2
+    exit 1
+fi
 
 set -euo pipefail
 

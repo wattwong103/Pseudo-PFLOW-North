@@ -37,6 +37,7 @@ from run_tables_pipeline import (  # noqa: E402
     is_credential_key,
     parse_properties_file,
     strip_url_userinfo,
+    verify_reused_files,
 )
 import tables_report  # noqa: E402
 from tables_schema import LAYOUT  # noqa: E402
@@ -416,6 +417,48 @@ def _merge_city_counts(
     return merged
 
 
+def _collect_handoff_hashes(run_dir: Path, run_number: int) -> dict[str, str]:
+    """Hash all step 1-3 hand-off files present in run_dir, refusing any symlinks."""
+    run_root_real = run_dir.resolve()
+    hashes: dict[str, str] = {}
+
+    def _hash_pref_tree(tree: Path) -> None:
+        if not tree.exists() and not _is_link(tree):
+            return
+        _check_path_chain_inside_run(tree, run_dir)
+        if not tree.is_dir():
+            raise ValueError(f"Expected directory in run folder: {tree}")
+        _require_inside_run_dir(tree, run_root_real)
+        for pref_dir in sorted(tree.iterdir(), key=lambda p: p.name):
+            _require_inside_run_dir(pref_dir, run_root_real)
+            if not pref_dir.is_dir():
+                continue
+            for fpath in sorted(pref_dir.iterdir(), key=lambda p: p.name):
+                _require_inside_run_dir(fpath, run_root_real)
+                if fpath.is_file() and fpath.name.endswith(".csv"):
+                    hashes[fpath.relative_to(run_dir).as_posix()] = _sha256(fpath)
+
+    _hash_pref_tree(run_dir / "population")
+    _hash_pref_tree(run_dir / "tables" / "households")
+    _hash_pref_tree(run_dir / "tables" / "persons")
+    _hash_pref_tree(run_dir / "days" / str(run_number) / "activities")
+
+    for rel_json in (
+        "facts/population_facts.json",
+        "facts/person_facts.json",
+        f"days/{run_number}/activity_counts.json",
+    ):
+        jpath = run_dir / Path(rel_json)
+        if jpath.exists() or _is_link(jpath):
+            _check_path_chain_inside_run(jpath, run_dir)
+            if not jpath.is_file():
+                raise ValueError(f"Expected regular file in run folder: {jpath}")
+            _require_inside_run_dir(jpath, run_root_real)
+            hashes[rel_json] = _sha256(jpath)
+
+    return dict(sorted(hashes.items()))
+
+
 def _verify_git_provenance(start_facts: dict, repo_override: Path | None) -> Path:
     if repo_override is None:
         raise ValueError("--repo is required to verify release provenance")
@@ -514,6 +557,8 @@ def build(
         raise FileNotFoundError(f"Missing {START_FILE} in {run_dir}")
     start_facts = json.loads(start_file.read_text(encoding="utf-8"))
     resolved_repo = _verify_git_provenance(start_facts, repo)
+    if "reused" in start_facts:
+        verify_reused_files(run_dir, start_facts)
 
     person_facts_path = run_dir / "facts" / "person_facts.json"
     _check_path_chain_inside_run(person_facts_path, run_dir)
@@ -554,6 +599,31 @@ def build(
     settings, limits, zero_transit_reasons = _build_settings(run_props)
     actual_inputs = collect_input_hashes(run_props, repo=resolved_repo)
     inputs = _verify_input_hashes(start_facts, actual_inputs)
+    handoff_sha256 = _collect_handoff_hashes(run_dir, run_number)
+    reused_clean: dict | None = None
+    if "reused" in start_facts:
+        raw_reused = start_facts["reused"]
+        if handoff_sha256 != raw_reused["files"]:
+            raise ValueError(
+                "Refusing release: hand-off files in run folder differ from reused.files in "
+                f"{START_FILE}"
+            )
+        raw_src_gen = raw_reused["generating_code"]
+        cleaned_src_repo = strip_url_userinfo(
+            str(raw_src_gen["repository"]),
+            allow_schemeless=True,
+        )
+        reused_clean = {
+            "files": dict(sorted(raw_reused["files"].items())),
+            "generating_code": {
+                "branch": raw_src_gen["branch"],
+                "clean": raw_src_gen["clean"],
+                "commit": raw_src_gen["commit"],
+                "repository": (
+                    cleaned_src_repo if cleaned_src_repo is not None else resolved_repo.name
+                ),
+            },
+        }
     disclosures = _load_disclosures(resolved_repo)
 
     dest_root.mkdir(parents=True, exist_ok=True)
@@ -598,6 +668,7 @@ def build(
             "counts": merged_counts,
             "disclosures": disclosures,
             "generating_code": gen_code_clean,
+            "handoff_sha256": handoff_sha256,
             "inputs": inputs,
             "java_version": start_facts.get("java_version", "unknown"),
             "layout": LAYOUT,
@@ -612,6 +683,8 @@ def build(
             "trip_step": trip_step,
             "zero_transit_reasons": zero_transit_reasons,
         }
+        if reused_clean is not None:
+            facts["reused"] = reused_clean
 
         _write_json(partial_dir / RUN_FACTS, facts)
         _write_manifest(partial_dir)

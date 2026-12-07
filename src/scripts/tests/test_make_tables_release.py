@@ -825,3 +825,69 @@ def test_input_hashes_bound_to_start_refuse_post_start_changes(tmp_path, monkeyp
             run_no_key, 1, "plain", dest, "v3.3-plain-20261207-inpnok-s50", repo=repo
         )
     assert not (dest / "v3.3-plain-20261207-inpnok-s50").exists()
+
+
+def test_release_and_report_only_preserve_and_verify_reused_provenance(tmp_path):
+    repo = _init_git_repo(tmp_path / "repo_reused_rel")
+    commit1 = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    src_run = _assemble_run_folder_from_example(tmp_path, repo, "src_full_run")
+
+    # Add the step 1 and step 3 hand-off files expected by --reuse-from:
+    pop_csv = src_run / "population" / "13" / f"population_{CITY}.csv"
+    pop_csv.parent.mkdir(parents=True, exist_ok=True)
+    pop_csv.write_text(
+        "person_id,household_id,gcode,slot,role,age_class,age,gender,labor,family_type,home_lon,home_lat\n"
+        f"{CITY}000000101,{CITY}_1,{CITY},1,head,70,70,2,23,16,139.7415420,35.6824790\n",
+        encoding="utf-8",
+    )
+    (src_run / "facts" / "population_facts.json").write_text(
+        json.dumps({"population_seed": 1, "rows_without_home_point": {CITY: 0}}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    act_dir = src_run / "days" / "1" / "activities" / "13"
+    act_dir.mkdir(parents=True, exist_ok=True)
+    (act_dir / f"activities_{CITY}.csv").write_text(
+        "person_id,seq,transition_s,purpose,lon,lat,place_kind,place_fallback\n"
+        f"{CITY}000000101,1,0,1,139.7415420,35.6824790,home,0\n",
+        encoding="utf-8",
+    )
+    (act_dir / f"daysin_{CITY}.csv").write_text(
+        "person_id,labor_today,dropped_activities\n"
+        f"{CITY}000000101,23,0\n",
+        encoding="utf-8",
+    )
+
+    # Advance repo to a second clean commit for the reused run.
+    (repo / "README.md").write_text("s3 task commit\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "s3 task"], cwd=repo, check=True, capture_output=True)
+    commit2 = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+    reused_run = tmp_path / "reused_run"
+    run_tables_pipeline.start(reused_run, repo, 1, 1, 0.5, "plain", reuse_from=src_run)
+    shutil.copytree(src_run / "days" / "1" / "plain", reused_run / "days" / "1" / "plain")
+
+    dest = tmp_path / "out_reused"
+    report_dir = make_tables_release.build(
+        reused_run, 1, "plain", dest, "v3.3-plain-20261207-reuse-s50", report_only=True, repo=repo
+    )
+    assert chk.check_release(report_dir, "engine") == []
+    rep_facts = json.loads((report_dir / "run_facts.json").read_text(encoding="utf-8"))
+    assert rep_facts["generating_code"]["commit"] == commit2
+    assert rep_facts["reused"]["generating_code"]["commit"] == commit1
+    assert rep_facts["handoff_sha256"] == rep_facts["reused"]["files"]
+
+    rel_dir = make_tables_release.build(
+        reused_run, 1, "plain", dest, "v3.3-plain-20261207-reuserel-s50", report_only=False, repo=repo
+    )
+    assert chk.check_release(rel_dir, "engine", same_people_as=report_dir) == []
+
+    # Tampering a reused file in reused_run before build is caught and refused.
+    (reused_run / "days" / "1" / "activities" / "13" / f"activities_{CITY}.csv").write_text(
+        "tampered\n", encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match=rf"activities_{CITY}\.csv"):
+        make_tables_release.build(
+            reused_run, 1, "plain", dest, "v3.3-plain-20261207-tampered-s50", report_only=True, repo=repo
+        )
+

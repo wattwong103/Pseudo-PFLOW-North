@@ -422,13 +422,44 @@ def collect_input_hashes(
     return dict(sorted(hashes.items()))
 
 
+_IO_REPARSE_TAG_MOUNT_POINT = 0xA0000003
+_PREF_DIR_RE = re.compile(r"[0-9]{2}")
+_POP_CSV_RE = re.compile(r"population_([0-9]{5})\.csv")
+_HH_CSV_RE = re.compile(r"households_([0-9]{5})\.csv")
+_PERSONS_CSV_RE = re.compile(r"persons_([0-9]{5})\.csv")
+_ACT_CSV_RE = re.compile(r"activities_([0-9]{5})\.csv")
+_DAYSIN_CSV_RE = re.compile(r"daysin_([0-9]{5})\.csv")
+
+EARLY_STEPS = ("population", "person_facts", "activities")
+EARLY_STEP_CLASSES = (
+    "pseudo.pre.PopulationGenerator",
+    "pseudo.pre.PersonFactsGenerator",
+    "pseudo.gen.ActivityGenerator",
+)
+_STEP1TO3_SETTING_EXACT_KEYS = frozenset({
+    "activity.time.interval",
+    "destination.min.distance",
+    "max.destination.search.distance",
+    "school.max.distance",
+    "senior.age.threshold",
+})
+_STEP1TO3_SETTING_PREFIX_RE = re.compile(r"^(?:car|bike|pref)\.[0-9]+$")
+
+
+def _is_step1to3_setting_key(key: str) -> bool:
+    return key in _STEP1TO3_SETTING_EXACT_KEYS or _STEP1TO3_SETTING_PREFIX_RE.fullmatch(key) is not None
+
+
 def _is_link(path: Path) -> bool:
-    if path.is_symlink():
+    if os.path.islink(path):
         return True
     isjunction = getattr(os.path, "isjunction", None)
     if isjunction is not None:
         return bool(isjunction(path))
-    return False
+    try:
+        return getattr(os.lstat(path), "st_reparse_tag", 0) == _IO_REPARSE_TAG_MOUNT_POINT
+    except OSError:
+        return False
 
 
 def fingerprint_classes(repo: Path) -> str:
@@ -596,7 +627,451 @@ def _build_start_facts(
     return facts
 
 
-def start(
+def _require_inside_dir(path: Path, root_real: Path, label: str = "run_dir") -> None:
+    if _is_link(path):
+        raise ValueError(f"Refusing symlink in {label}: {path}")
+    resolved = path.resolve()
+    try:
+        resolved.relative_to(root_real)
+    except ValueError:
+        raise ValueError(
+            f"Refusing path resolving outside {label} ({root_real}): {path} -> {resolved}"
+        ) from None
+
+
+def _check_path_chain_inside_dir(path: Path, root_dir: Path, label: str = "run_dir") -> None:
+    root_real = root_dir.resolve()
+    rel = path.relative_to(root_dir)
+    cur = root_dir
+    for part in rel.parts:
+        cur = cur / part
+        if not cur.exists() and not _is_link(cur):
+            return
+        _require_inside_dir(cur, root_real, label=label)
+
+
+def _scan_pref_csv_tree(
+    base_dir: Path,
+    tree_dir: Path,
+    patterns: dict[str, re.Pattern[str]],
+    label: str,
+) -> tuple[dict[str, set[str]], list[tuple[str, Path]]]:
+    _check_path_chain_inside_dir(tree_dir, base_dir, label=label)
+    if not tree_dir.exists():
+        raise FileNotFoundError(f"Missing expected directory in {label}: {tree_dir}")
+    if not tree_dir.is_dir():
+        raise ValueError(f"Expected directory in {label}: {tree_dir}")
+    base_real = base_dir.resolve()
+    _require_inside_dir(tree_dir, base_real, label=label)
+
+    cities_by_kind: dict[str, set[str]] = {k: set() for k in patterns}
+    found_files: list[tuple[str, Path]] = []
+
+    for pref_dir in sorted(tree_dir.iterdir(), key=lambda p: p.name):
+        _require_inside_dir(pref_dir, base_real, label=label)
+        if not pref_dir.is_dir() or not _PREF_DIR_RE.fullmatch(pref_dir.name):
+            raise ValueError(f"Unexpected entry in {tree_dir}: {pref_dir}")
+        for entry in sorted(pref_dir.iterdir(), key=lambda p: p.name):
+            _require_inside_dir(entry, base_real, label=label)
+            if not entry.is_file():
+                raise ValueError(f"Unexpected non-file entry in {pref_dir}: {entry}")
+            matched_kind: str | None = None
+            matched_gcode: str | None = None
+            for kind, pat in patterns.items():
+                m = pat.fullmatch(entry.name)
+                if m is not None:
+                    matched_kind = kind
+                    matched_gcode = m.group(1)
+                    break
+            if (
+                matched_kind is None
+                or matched_gcode is None
+                or matched_gcode[:2] != pref_dir.name
+            ):
+                raise ValueError(f"Unexpected file in {pref_dir}: {entry}")
+            cities_by_kind[matched_kind].add(matched_gcode)
+            found_files.append((entry.relative_to(base_dir).as_posix(), entry))
+
+    found_files.sort(key=lambda item: item[0])
+    return cities_by_kind, found_files
+
+
+def _validate_and_collect_reuse_from(
+    reuse_from: Path,
+    run_dir: Path,
+    population_seed: int,
+    run_number: int,
+    sampling_fraction: float,
+    prefecture: int | None,
+    current_facts: dict,
+    current_inputs: dict[str, str],
+    current_props: dict[str, str],
+) -> tuple[dict, list[tuple[str, bytes, str]]]:
+    """Validate reuse_from and return (sanitized_source_generating_code, [(rel, bytes, sha256), ...])."""
+    reuse_from = Path(reuse_from)
+    if _is_link(reuse_from):
+        raise ValueError(f"Refusing symlink at reuse_from: {reuse_from}")
+    if _is_link(run_dir):
+        raise ValueError(f"Refusing symlink at run_dir: {run_dir}")
+    check_not_forbidden_tree(reuse_from, "reuse_from")
+
+    real_run = resolve_real_ancestors(run_dir)
+    real_src = resolve_real_ancestors(reuse_from)
+    if real_run == real_src or real_src in real_run.parents or real_run in real_src.parents:
+        raise ValueError(
+            f"reuse_from ({reuse_from}) and run_dir ({run_dir}) must not be equal or overlap"
+        )
+    if not reuse_from.is_dir():
+        raise FileNotFoundError(f"reuse_from directory does not exist: {reuse_from}")
+    if run_dir.is_dir() and any(run_dir.iterdir()):
+        raise FileExistsError(
+            f"{run_dir} is not empty; refusing --reuse-from into a non-empty run directory"
+        )
+
+    if current_facts.get("generating_code", {}).get("clean") is not True:
+        raise ValueError(
+            "Refusing --reuse-from on a dirty working tree; commit or stash changes first"
+        )
+
+    src_start_path = reuse_from / START_FILE
+    _check_path_chain_inside_dir(src_start_path, reuse_from, label="reuse_from")
+    if not src_start_path.is_file():
+        raise FileNotFoundError(f"Missing {START_FILE} in reuse_from ({reuse_from})")
+    src_facts = json.loads(src_start_path.read_text(encoding="utf-8"))
+    if not isinstance(src_facts, dict):
+        raise ValueError(f"{src_start_path} must contain a JSON object")
+
+    src_gen = src_facts.get("generating_code")
+    if not isinstance(src_gen, dict):
+        raise ValueError(f"{src_start_path} is missing generating_code")
+    if src_gen.get("clean") is not True:
+        raise ValueError(
+            f"Refusing --reuse-from: {src_start_path} has generating_code.clean != true (dirty source tree)"
+        )
+    for req_key in ("branch", "commit", "repository"):
+        if not isinstance(src_gen.get(req_key), str) or not src_gen[req_key].strip():
+            raise ValueError(f"{src_start_path} generating_code is missing {req_key}")
+
+    origin_gen = src_gen
+    if "reused" in src_facts:
+        verify_reused_files(reuse_from, src_facts)
+        chained_gen = src_facts["reused"].get("generating_code")
+        if not isinstance(chained_gen, dict) or chained_gen.get("clean") is not True:
+            raise ValueError(
+                f"Refusing --reuse-from: {src_start_path} reused.generating_code is missing or not clean"
+            )
+        for req_key in ("branch", "commit", "repository"):
+            if not isinstance(chained_gen.get(req_key), str) or not chained_gen[req_key].strip():
+                raise ValueError(f"{src_start_path} reused.generating_code is missing {req_key}")
+        origin_gen = chained_gen
+
+    src_props_path = reuse_from / PIPELINE_PROPS_FILE
+    _check_path_chain_inside_dir(src_props_path, reuse_from, label="reuse_from")
+    if not src_props_path.is_file():
+        raise FileNotFoundError(f"Missing {PIPELINE_PROPS_FILE} in reuse_from ({reuse_from})")
+    rec_props_sha = src_facts.get("pipeline_properties_sha256")
+    if not isinstance(rec_props_sha, str) or not rec_props_sha:
+        raise ValueError(f"{src_start_path} is missing pipeline_properties_sha256")
+    act_props_sha = _sha256_file(src_props_path)
+    if act_props_sha != rec_props_sha:
+        raise ValueError(
+            f"Refusing --reuse-from: {src_props_path} sha256 ({act_props_sha}) "
+            f"differs from recorded pipeline_properties_sha256 ({rec_props_sha})"
+        )
+    src_props = parse_properties_file(src_props_path)
+    for key in sorted(set(src_props) | set(current_props)):
+        if not _is_step1to3_setting_key(key):
+            continue
+        s_raw = src_props.get(key)
+        c_raw = current_props.get(key)
+        s_norm = s_raw.strip() if s_raw is not None else None
+        c_norm = c_raw.strip() if c_raw is not None else None
+        if s_norm != c_norm:
+            raise ValueError(
+                f"Refusing --reuse-from: step 1-3 setting {key} differs between reuse_from "
+                f"({s_norm!r}) and current run ({c_norm!r})"
+            )
+
+    src_seed = src_facts.get("population_seed")
+    if isinstance(src_seed, bool) or not isinstance(src_seed, int) or src_seed != population_seed:
+        raise ValueError(
+            f"population_seed mismatch: current ({population_seed}) != reuse_from ({src_seed!r})"
+        )
+    src_rn = src_facts.get("run_number")
+    if isinstance(src_rn, bool) or not isinstance(src_rn, int) or src_rn != run_number:
+        raise ValueError(
+            f"run_number mismatch: current ({run_number}) != reuse_from ({src_rn!r})"
+        )
+    src_frac = src_facts.get("sampling_fraction")
+    if (
+        isinstance(src_frac, bool)
+        or not isinstance(src_frac, (int, float))
+        or not math.isfinite(float(src_frac))
+        or abs(float(src_frac) - float(sampling_fraction)) > 1e-12
+    ):
+        raise ValueError(
+            f"sampling_fraction mismatch: current ({sampling_fraction}) != reuse_from ({src_frac!r})"
+        )
+    src_pref = src_facts.get("prefecture")
+    if src_pref != prefecture:
+        raise ValueError(
+            f"prefecture mismatch: current ({prefecture!r}) != reuse_from ({src_pref!r})"
+        )
+    if src_facts.get("trip_step") not in ALLOWED_TRIP_STEPS:
+        raise ValueError(
+            f"Invalid trip_step in {src_start_path}: {src_facts.get('trip_step')!r}"
+        )
+
+    src_inputs = src_facts.get("input_sha256")
+    if not isinstance(src_inputs, dict) or not all(
+        isinstance(k, str) and isinstance(v, str) for k, v in src_inputs.items()
+    ):
+        raise ValueError(f"{src_start_path} is missing a valid input_sha256 mapping")
+    if current_inputs != src_inputs:
+        for key in sorted(set(src_inputs) | set(current_inputs)):
+            s_val = src_inputs.get(key)
+            c_val = current_inputs.get(key)
+            if s_val != c_val:
+                raise ValueError(
+                    f"Refusing --reuse-from: input file {key} differs between reuse_from "
+                    f"({s_val}) and current run ({c_val})"
+                )
+
+    src_real = reuse_from.resolve()
+    pop_map, pop_files = _scan_pref_csv_tree(
+        reuse_from, reuse_from / "population", {"pop": _POP_CSV_RE}, "reuse_from"
+    )
+    pop_cities = pop_map["pop"]
+    if not pop_cities:
+        raise ValueError(f"No population CSV files found in {reuse_from / 'population'}")
+
+    facts_dir = reuse_from / "facts"
+    _check_path_chain_inside_dir(facts_dir, reuse_from, label="reuse_from")
+    if not facts_dir.exists():
+        raise FileNotFoundError(f"Missing facts directory in reuse_from: {facts_dir}")
+    if not facts_dir.is_dir():
+        raise ValueError(f"Expected directory at {facts_dir}")
+    _require_inside_dir(facts_dir, src_real, label="reuse_from")
+
+    fact_entries: dict[str, Path] = {}
+    for entry in sorted(facts_dir.iterdir(), key=lambda p: p.name):
+        _require_inside_dir(entry, src_real, label="reuse_from")
+        if not entry.is_file():
+            raise ValueError(f"Unexpected non-file entry in {facts_dir}: {entry}")
+        fact_entries[entry.name] = entry
+    for req_fact in ("population_facts.json", "person_facts.json"):
+        if req_fact not in fact_entries:
+            raise FileNotFoundError(f"Missing facts/{req_fact} in reuse_from ({reuse_from})")
+    extra_facts = set(fact_entries) - {"population_facts.json", "person_facts.json"}
+    if extra_facts:
+        raise ValueError(f"Unexpected file(s) in {facts_dir}: {sorted(extra_facts)}")
+
+    pop_facts = json.loads(fact_entries["population_facts.json"].read_text(encoding="utf-8"))
+    if not isinstance(pop_facts, dict):
+        raise ValueError("facts/population_facts.json must contain a JSON object")
+    pf_pop_seed = pop_facts.get("population_seed")
+    if isinstance(pf_pop_seed, bool) or not isinstance(pf_pop_seed, int) or pf_pop_seed != population_seed:
+        raise ValueError(
+            f"population_seed mismatch in facts/population_facts.json ({pf_pop_seed!r} != {population_seed})"
+        )
+
+    person_facts = json.loads(fact_entries["person_facts.json"].read_text(encoding="utf-8"))
+    if not isinstance(person_facts, dict):
+        raise ValueError("facts/person_facts.json must contain a JSON object")
+    pf_seed = person_facts.get("population_seed")
+    if isinstance(pf_seed, bool) or not isinstance(pf_seed, int) or pf_seed != population_seed:
+        raise ValueError(
+            f"population_seed mismatch in facts/person_facts.json ({pf_seed!r} != {population_seed})"
+        )
+    pf_frac = person_facts.get("sampling_fraction")
+    if (
+        isinstance(pf_frac, bool)
+        or not isinstance(pf_frac, (int, float))
+        or abs(float(pf_frac) - float(sampling_fraction)) > 1e-12
+    ):
+        raise ValueError(
+            f"sampling_fraction mismatch in facts/person_facts.json ({pf_frac!r} != {sampling_fraction})"
+        )
+
+    hh_map, hh_files = _scan_pref_csv_tree(
+        reuse_from, reuse_from / "tables" / "households", {"hh": _HH_CSV_RE}, "reuse_from"
+    )
+    p_map, p_files = _scan_pref_csv_tree(
+        reuse_from, reuse_from / "tables" / "persons", {"persons": _PERSONS_CSV_RE}, "reuse_from"
+    )
+    hh_cities = hh_map["hh"]
+    p_cities = p_map["persons"]
+    if not p_cities:
+        raise ValueError(f"No persons CSV files found in {reuse_from / 'tables' / 'persons'}")
+    if hh_cities != p_cities:
+        raise ValueError(
+            f"Municipality mismatch between tables/households ({sorted(hh_cities)}) "
+            f"and tables/persons ({sorted(p_cities)}) in reuse_from"
+        )
+    if p_cities != pop_cities:
+        raise ValueError(
+            f"Municipality mismatch between tables/persons ({sorted(p_cities)}) "
+            f"and population/ ({sorted(pop_cities)}) in reuse_from"
+        )
+    pf_pop_groups = person_facts.get("population")
+    if not isinstance(pf_pop_groups, list):
+        raise ValueError("facts/person_facts.json field 'population' must be a JSON list")
+    pf_gcodes: set[str] = set()
+    for grp in pf_pop_groups:
+        if not isinstance(grp, dict) or not isinstance(grp.get("gcode"), str):
+            raise ValueError("Invalid group entry in facts/person_facts.json 'population'")
+        pf_gcodes.add(grp["gcode"])
+    if not pf_gcodes.issubset(p_cities):
+        raise ValueError(
+            f"Municipality in facts/person_facts.json missing from tables/persons in reuse_from: "
+            f"{sorted(pf_gcodes - p_cities)}"
+        )
+
+    target_cities = {
+        c for c in p_cities if prefecture is None or int(c[:2]) == prefecture
+    }
+    if not target_cities:
+        raise ValueError(
+            f"No persons files in reuse_from match prefecture {prefecture!r}"
+        )
+
+    day_dir = reuse_from / "days" / str(run_number)
+    act_map, act_files = _scan_pref_csv_tree(
+        reuse_from,
+        day_dir / "activities",
+        {"act": _ACT_CSV_RE, "daysin": _DAYSIN_CSV_RE},
+        "reuse_from",
+    )
+    if act_map["act"] != target_cities or act_map["daysin"] != target_cities:
+        raise ValueError(
+            f"Activity hand-off municipalities (activities={sorted(act_map['act'])}, "
+            f"daysin={sorted(act_map['daysin'])}) do not match target municipalities "
+            f"({sorted(target_cities)}) in reuse_from"
+        )
+
+    act_counts_path = day_dir / "activity_counts.json"
+    _check_path_chain_inside_dir(act_counts_path, reuse_from, label="reuse_from")
+    if not act_counts_path.is_file():
+        raise FileNotFoundError(f"Missing {act_counts_path} in reuse_from")
+    act_counts = json.loads(act_counts_path.read_text(encoding="utf-8"))
+    if not isinstance(act_counts, dict):
+        raise ValueError(f"{act_counts_path} must contain a JSON object")
+    for city in sorted(target_cities):
+        if city not in act_counts or not isinstance(act_counts[city], dict):
+            raise ValueError(
+                f"Municipality {city} missing or invalid in {act_counts_path}"
+            )
+
+    all_paths: list[tuple[str, Path]] = [
+        *pop_files,
+        ("facts/person_facts.json", fact_entries["person_facts.json"]),
+        ("facts/population_facts.json", fact_entries["population_facts.json"]),
+        *hh_files,
+        *p_files,
+        *act_files,
+        (act_counts_path.relative_to(reuse_from).as_posix(), act_counts_path),
+    ]
+    all_paths.sort(key=lambda item: item[0])
+
+    payloads: list[tuple[str, bytes, str]] = []
+    for rel, src_file in all_paths:
+        data = src_file.read_bytes()
+        sha = hashlib.sha256(data).hexdigest()
+        payloads.append((rel, data, sha))
+
+    cleaned_src_repo = strip_url_userinfo(
+        str(origin_gen["repository"]),
+        allow_schemeless=True,
+    )
+    src_gen_clean = {
+        "branch": origin_gen["branch"],
+        "clean": True,
+        "commit": origin_gen["commit"],
+        "repository": cleaned_src_repo if cleaned_src_repo is not None else src_real.name,
+    }
+    return src_gen_clean, payloads
+
+
+def verify_reused_files(run_dir: Path, start_facts: dict | None = None) -> None:
+    """Verify every file recorded in start_facts['reused']['files'] is intact and link-free."""
+    run_dir = Path(run_dir)
+    if _is_link(run_dir):
+        raise ValueError(f"Refusing symlink at run_dir: {run_dir}")
+    if start_facts is None:
+        start_path = run_dir / START_FILE
+        _check_path_chain_inside_dir(start_path, run_dir, label="run_dir")
+        start_facts = json.loads(start_path.read_text(encoding="utf-8"))
+    if not isinstance(start_facts, dict) or "reused" not in start_facts:
+        return
+
+    reused = start_facts["reused"]
+    if not isinstance(reused, dict):
+        raise ValueError(f"{START_FILE} field 'reused' must be a JSON object")
+    src_gen = reused.get("generating_code")
+    if not isinstance(src_gen, dict) or src_gen.get("clean") is not True:
+        raise ValueError(f"{START_FILE} field 'reused.generating_code' is missing or not clean")
+    recorded_files = reused.get("files")
+    if (
+        not isinstance(recorded_files, dict)
+        or not recorded_files
+        or not all(isinstance(k, str) and isinstance(v, str) for k, v in recorded_files.items())
+    ):
+        raise ValueError(f"{START_FILE} field 'reused.files' must be a non-empty string map")
+
+    for rel, expected_sha in sorted(recorded_files.items()):
+        p = Path(rel)
+        if p.is_absolute() or ".." in p.parts:
+            raise ValueError(f"Invalid relative path in reused.files: {rel!r}")
+        target = run_dir / p
+        _check_path_chain_inside_dir(target, run_dir, label="run_dir")
+        if not target.is_file():
+            raise FileNotFoundError(f"Reused file missing in {run_dir}: {rel}")
+        actual_sha = _sha256_file(target)
+        if actual_sha != expected_sha:
+            raise ValueError(
+                f"Reused file {rel} changed after start: "
+                f"sha256 ({actual_sha}) differs from start ({expected_sha})"
+            )
+
+    run_number = int(start_facts["run_number"])
+    _, pop_files = _scan_pref_csv_tree(
+        run_dir, run_dir / "population", {"pop": _POP_CSV_RE}, "run_dir"
+    )
+    _, hh_files = _scan_pref_csv_tree(
+        run_dir, run_dir / "tables" / "households", {"hh": _HH_CSV_RE}, "run_dir"
+    )
+    _, p_files = _scan_pref_csv_tree(
+        run_dir, run_dir / "tables" / "persons", {"persons": _PERSONS_CSV_RE}, "run_dir"
+    )
+    _, act_files = _scan_pref_csv_tree(
+        run_dir,
+        run_dir / "days" / str(run_number) / "activities",
+        {"act": _ACT_CSV_RE, "daysin": _DAYSIN_CSV_RE},
+        "run_dir",
+    )
+    facts_dir = run_dir / "facts"
+    _check_path_chain_inside_dir(facts_dir, run_dir, label="run_dir")
+    run_real = run_dir.resolve()
+    on_disk_rels = {
+        rel
+        for rel, _ in (*pop_files, *hh_files, *p_files, *act_files)
+    }
+    for entry in sorted(facts_dir.iterdir(), key=lambda item: item.name):
+        _require_inside_dir(entry, run_real, label="run_dir")
+        on_disk_rels.add(entry.relative_to(run_dir).as_posix())
+    act_counts_rel = f"days/{run_number}/activity_counts.json"
+    if (run_dir / act_counts_rel).exists() or _is_link(run_dir / act_counts_rel):
+        _check_path_chain_inside_dir(run_dir / act_counts_rel, run_dir, label="run_dir")
+        on_disk_rels.add(act_counts_rel)
+
+    unexpected = sorted(on_disk_rels - set(recorded_files))
+    if unexpected:
+        raise ValueError(
+            f"Unexpected unrecorded file(s) in reused step 1-3 directories: {unexpected}"
+        )
+
+
+def _start_impl(
     run_dir: Path,
     repo: Path,
     population_seed: int,
@@ -607,8 +1082,10 @@ def start(
     *,
     base_config: Path | None = None,
     overrides: dict[str, str] | None = None,
+    reuse_from: Path | None = None,
+    classpath: str | None = None,
+    java_bin: str | None = None,
 ) -> dict:
-    """Validate run_dir and repo, write pipeline.properties and run_facts.start.json, and return its dict."""
     _validate_start_args(population_seed, run_number, sampling_fraction, trip_step, prefecture)
 
     run_dir = Path(run_dir)
@@ -632,18 +1109,94 @@ def start(
         repo=repo,
         prefecture=prefecture,
     )
+    resolved_cp = resolve_classpath(repo, classpath)
     facts = _build_start_facts(
-        repo, population_seed, run_number, sampling_fraction, trip_step, prefecture
+        repo,
+        population_seed,
+        run_number,
+        sampling_fraction,
+        trip_step,
+        prefecture,
+        java_bin=java_bin,
     )
+    facts["classpath_jars"] = fingerprint_classpath_jars(resolved_cp)
     props_bytes = _serialize_properties(merged_props)
     input_sha256 = collect_input_hashes(merged_props, repo=repo)
 
+    reuse_payloads: list[tuple[str, bytes, str]] = []
+    if reuse_from is not None:
+        src_gen_clean, reuse_payloads = _validate_and_collect_reuse_from(
+            reuse_from,
+            run_dir,
+            population_seed,
+            run_number,
+            sampling_fraction,
+            prefecture,
+            facts,
+            input_sha256,
+            merged_props,
+        )
+        facts["reused"] = {
+            "files": {rel: sha for rel, _, sha in reuse_payloads},
+            "generating_code": src_gen_clean,
+        }
+
+    created_run_dir = not run_dir.exists()
+    completed = False
     run_dir.mkdir(parents=True, exist_ok=True)
-    facts["pipeline_properties_sha256"] = _write_private_exclusive(props_path, props_bytes)
-    facts["input_sha256"] = input_sha256
-    with open(start_path, "x", encoding="utf-8", newline="") as f:
-        f.write(json.dumps(facts, indent=2, sort_keys=True) + "\n")
-    return facts
+    try:
+        for rel, content, _ in reuse_payloads:
+            dst_file = run_dir / Path(rel)
+            dst_file.parent.mkdir(parents=True, exist_ok=True)
+            with open(dst_file, "xb") as out_f:
+                out_f.write(content)
+        if reuse_from is not None:
+            for marker_name in (
+                ".population.started",
+                ".person_facts.started",
+                f".activities_{run_number}.started",
+            ):
+                with open(run_dir / marker_name, "xb"):
+                    pass
+        facts["pipeline_properties_sha256"] = _write_private_exclusive(props_path, props_bytes)
+        facts["input_sha256"] = input_sha256
+        with open(start_path, "x", encoding="utf-8", newline="") as f:
+            f.write(json.dumps(facts, indent=2, sort_keys=True) + "\n")
+        completed = True
+        return facts
+    finally:
+        if not completed and created_run_dir and run_dir.exists():
+            shutil.rmtree(run_dir, ignore_errors=True)
+
+
+def start(
+    run_dir: Path,
+    repo: Path,
+    population_seed: int,
+    run_number: int,
+    sampling_fraction: float,
+    trip_step: str,
+    prefecture: int | None = None,
+    *,
+    base_config: Path | None = None,
+    overrides: dict[str, str] | None = None,
+    reuse_from: Path | None = None,
+    classpath: str | None = None,
+) -> dict:
+    """Validate run_dir and repo, write pipeline.properties and run_facts.start.json, and return its dict."""
+    return _start_impl(
+        run_dir,
+        repo,
+        population_seed,
+        run_number,
+        sampling_fraction,
+        trip_step,
+        prefecture,
+        base_config=base_config,
+        overrides=overrides,
+        reuse_from=reuse_from,
+        classpath=classpath,
+    )
 
 
 def parse_properties_file(path: Path) -> dict[str, str]:
@@ -980,12 +1533,54 @@ def resolve_classpath(repo: Path, explicit_classpath: str | None = None) -> str:
     return os.pathsep.join(cp_entries)
 
 
+def parse_steps(
+    raw_steps: str | None,
+    trip_step: str,
+    *,
+    reuse: bool = False,
+) -> tuple[str, ...]:
+    if trip_step not in ALLOWED_TRIP_STEPS:
+        raise ValueError(f"trip_step must be one of {ALLOWED_TRIP_STEPS}, got {trip_step!r}")
+    if raw_steps is None:
+        return (trip_step,) if reuse else (*EARLY_STEPS, trip_step)
+
+    tokens = [tok.strip() for tok in raw_steps.split(",")]
+    if not tokens or any(not tok for tok in tokens):
+        raise ValueError(f"--steps expects comma-separated step names, got {raw_steps!r}")
+
+    allowed = {*EARLY_STEPS, *ALLOWED_TRIP_STEPS, "trip"}
+    normalized: list[str] = []
+    for tok in tokens:
+        if tok not in allowed:
+            raise ValueError(f"Unknown step {tok!r} in --steps; expected {sorted(allowed)}")
+        step = trip_step if tok == "trip" else tok
+        if step in ALLOWED_TRIP_STEPS and step != trip_step:
+            raise ValueError(
+                f"Step {step!r} in --steps conflicts with --trip-step {trip_step!r}"
+            )
+        if step in normalized:
+            raise ValueError(f"Duplicate step {step!r} in --steps")
+        normalized.append(step)
+
+    if reuse:
+        forbidden = [s for s in normalized if s in EARLY_STEPS]
+        if forbidden:
+            raise ValueError(
+                f"--reuse-from cannot run step(s) {forbidden}: "
+                f"steps 1-3 are reused from the source run folder"
+            )
+    return tuple(normalized)
+
+
 def build_commands(
     java_bin: str,
     classpath: str,
     config_file: Path,
     trip_step: str,
     prefecture: int | None = None,
+    *,
+    reuse: bool = False,
+    steps: tuple[str, ...] | list[str] | None = None,
 ) -> list[list[str]]:
     cfg_arg = f"-Dconfig.file={Path(config_file).resolve().as_posix()}"
     pref_args = [str(prefecture)] if prefecture is not None else []
@@ -994,12 +1589,44 @@ def build_commands(
         if trip_step == "plain"
         else "pseudo.gen.TripGenerator_WebAPI_refactor"
     )
-    return [
-        [java_bin, cfg_arg, "-cp", classpath, "pseudo.pre.PopulationGenerator"],
-        [java_bin, cfg_arg, "-cp", classpath, "pseudo.pre.PersonFactsGenerator", *pref_args],
-        [java_bin, cfg_arg, "-cp", classpath, "pseudo.gen.ActivityGenerator", *pref_args],
-        [java_bin, cfg_arg, "-cp", classpath, trip_class, *pref_args],
-    ]
+    active_steps = (
+        tuple(steps)
+        if steps is not None
+        else ((trip_step,) if reuse else (*EARLY_STEPS, trip_step))
+    )
+    if reuse:
+        forbidden = [s for s in active_steps if s in EARLY_STEPS]
+        if forbidden:
+            raise ValueError(
+                f"reuse cannot build command(s) for step(s) {forbidden}: "
+                f"steps 1-3 are reused from the source run folder"
+            )
+    step_cmd_map: dict[str, list[str]] = {
+        "population": [java_bin, cfg_arg, "-cp", classpath, "pseudo.pre.PopulationGenerator"],
+        "person_facts": [
+            java_bin,
+            cfg_arg,
+            "-cp",
+            classpath,
+            "pseudo.pre.PersonFactsGenerator",
+            *pref_args,
+        ],
+        "activities": [
+            java_bin,
+            cfg_arg,
+            "-cp",
+            classpath,
+            "pseudo.gen.ActivityGenerator",
+            *pref_args,
+        ],
+        trip_step: [java_bin, cfg_arg, "-cp", classpath, trip_class, *pref_args],
+    }
+    cmds: list[list[str]] = []
+    for step in active_steps:
+        if step not in step_cmd_map:
+            raise ValueError(f"Invalid step {step!r} for trip_step={trip_step!r}")
+        cmds.append(step_cmd_map[step])
+    return cmds
 
 
 def _parse_set_pairs(pairs: list[str] | None) -> dict[str, str]:
@@ -1031,9 +1658,84 @@ def _run_java_step(cmd: list[str], cwd: Path) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, cwd=cwd, check=False)
 
 
+def run_steps(
+    run_dir: Path,
+    repo: Path,
+    cmds: list[list[str]],
+    *,
+    classpath: str,
+    start_facts: dict | None = None,
+) -> int:
+    """Execute Java step commands in order, verifying provenance and reused files before each step."""
+    run_dir = Path(run_dir)
+    repo = Path(repo)
+    props_path = run_dir / PIPELINE_PROPS_FILE
+    if start_facts is None:
+        start_path = run_dir / START_FILE
+        _check_path_chain_inside_dir(start_path, run_dir, label="run_dir")
+        start_facts = json.loads(start_path.read_text(encoding="utf-8"))
+
+    if "reused" in start_facts:
+        for cmd in cmds:
+            early_cls = next((arg for arg in cmd if arg in EARLY_STEP_CLASSES), None)
+            if early_cls is not None:
+                raise ValueError(
+                    f"Refusing to run {early_cls} on a reused run folder ({run_dir}); "
+                    f"steps 1-3 would overwrite copied hand-off files"
+                )
+
+    expected_classes = start_facts["classes_sha256"]
+    expected_props_sha = start_facts["pipeline_properties_sha256"]
+    expected_jars = start_facts.get("classpath_jars")
+    if not isinstance(expected_jars, list) or not all(
+        isinstance(item, dict)
+        and isinstance(item.get("name"), str)
+        and isinstance(item.get("sha256"), str)
+        for item in expected_jars
+    ):
+        raise ValueError(f"{START_FILE} is missing a valid classpath_jars list")
+
+    for cmd in cmds:
+        step_name = next(
+            (arg for arg in cmd if arg.startswith("pseudo.")),
+            cmd[4] if len(cmd) > 4 else shlex.join(cmd),
+        )
+        try:
+            current_classes = fingerprint_classes(repo)
+        except (ValueError, OSError) as exc:
+            raise ValueError(f"before step {step_name}: {exc}") from exc
+        if current_classes != expected_classes:
+            raise ValueError(
+                f"target/classes changed before step {step_name}: "
+                f"fingerprint ({current_classes}) differs from start ({expected_classes})"
+            )
+        try:
+            _verify_pipeline_properties_unchanged(props_path, expected_props_sha)
+        except (ValueError, OSError) as exc:
+            raise ValueError(f"before step {step_name}: {exc}") from exc
+        try:
+            current_jars = fingerprint_classpath_jars(classpath)
+        except (ValueError, OSError) as exc:
+            raise ValueError(f"before step {step_name}: {exc}") from exc
+        if current_jars != expected_jars:
+            detail = _describe_classpath_jars_diff(expected_jars, current_jars)
+            raise ValueError(
+                f"classpath jars changed before step {step_name}: {detail}"
+            )
+        if "reused" in start_facts:
+            try:
+                verify_reused_files(run_dir, start_facts)
+            except (ValueError, OSError) as exc:
+                raise ValueError(f"before step {step_name}: {exc}") from exc
+        res = _run_java_step(cmd, repo)
+        if res.returncode != 0:
+            return res.returncode
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Start a PPFLOW V3.3 run folder and print (or --run execute) the 4 steps."
+        description="Start a PPFLOW V3.3 run folder and print (or --run execute) the steps."
     )
     parser.add_argument("--run-dir", required=True, type=Path, help="target V3.3 run directory")
     parser.add_argument(
@@ -1058,14 +1760,33 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--classpath", type=str, default=None, help="explicit Java classpath")
     parser.add_argument(
+        "--reuse-from",
+        type=Path,
+        default=None,
+        help="existing V3.3 run folder whose step 1-3 outputs are copied and reused",
+    )
+    parser.add_argument(
+        "--steps",
+        type=str,
+        default=None,
+        help="optional comma-separated steps (defaults to trip_step alone with --reuse-from, else all 4)",
+    )
+    parser.add_argument(
         "--run",
         action="store_true",
-        help="execute the four Java steps in order after writing run_facts.start.json",
+        help="execute the selected Java steps in order after writing run_facts.start.json",
     )
     args = parser.parse_args(argv)
 
     try:
         overrides = _parse_set_pairs(args.overrides)
+        reuse = args.reuse_from is not None
+        active_steps = parse_steps(args.steps, args.trip_step, reuse=reuse)
+        run_dir = Path(args.run_dir)
+        repo = Path(args.repo)
+        props_path = run_dir / PIPELINE_PROPS_FILE
+
+        # Validate --config / --set / repo config layers and run_dir before resolving classpath.
         _validate_start_args(
             args.population_seed,
             args.run_number,
@@ -1073,18 +1794,8 @@ def main(argv: list[str] | None = None) -> int:
             args.trip_step,
             args.prefecture,
         )
-        run_dir = Path(args.run_dir)
-        repo = Path(args.repo)
         check_not_forbidden_tree(run_dir, "run_dir")
-
-        start_path = run_dir / START_FILE
-        props_path = run_dir / PIPELINE_PROPS_FILE
-        if start_path.exists() or start_path.is_symlink():
-            raise FileExistsError(f"{start_path} already exists; refusing second start in {run_dir}")
-        if props_path.exists() or props_path.is_symlink():
-            raise FileExistsError(f"{props_path} already exists; refusing second start in {run_dir}")
-
-        merged_props = _prepare_pipeline_properties(
+        _prepare_pipeline_properties(
             run_dir,
             args.population_seed,
             args.run_number,
@@ -1096,27 +1807,29 @@ def main(argv: list[str] | None = None) -> int:
         )
         classpath = resolve_classpath(repo, args.classpath)
         java_bin = _resolve_java_bin()
-        facts = _build_start_facts(
+        facts = _start_impl(
+            run_dir,
             repo,
             args.population_seed,
             args.run_number,
             args.sampling_fraction,
             args.trip_step,
             args.prefecture,
+            base_config=args.config,
+            overrides=overrides,
+            reuse_from=args.reuse_from,
+            classpath=classpath,
             java_bin=java_bin,
         )
-        facts["classpath_jars"] = fingerprint_classpath_jars(classpath)
-        props_bytes = _serialize_properties(merged_props)
-        input_sha256 = collect_input_hashes(merged_props, repo=repo)
-
-        # Validation succeeded: write pipeline.properties (full layered set) and start file last.
-        run_dir.mkdir(parents=True, exist_ok=True)
-        facts["pipeline_properties_sha256"] = _write_private_exclusive(props_path, props_bytes)
-        facts["input_sha256"] = input_sha256
-        with open(start_path, "x", encoding="utf-8", newline="") as f:
-            f.write(json.dumps(facts, indent=2, sort_keys=True) + "\n")
-
-        cmds = build_commands(java_bin, classpath, props_path, args.trip_step, args.prefecture)
+        cmds = build_commands(
+            java_bin,
+            classpath,
+            props_path,
+            args.trip_step,
+            args.prefecture,
+            reuse=reuse,
+            steps=active_steps,
+        )
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -1125,43 +1838,17 @@ def main(argv: list[str] | None = None) -> int:
         print(shlex.join(cmd))
 
     if args.run:
-        expected_classes = facts["classes_sha256"]
-        expected_props_sha = facts["pipeline_properties_sha256"]
-        expected_jars = facts["classpath_jars"]
-        for cmd in cmds:
-            step_name = cmd[4] if len(cmd) > 4 else shlex.join(cmd)
-            try:
-                current_classes = fingerprint_classes(repo)
-            except (ValueError, OSError) as exc:
-                print(f"error: before step {step_name}: {exc}", file=sys.stderr)
-                return 1
-            if current_classes != expected_classes:
-                print(
-                    f"error: target/classes changed before step {step_name}: "
-                    f"fingerprint ({current_classes}) differs from start ({expected_classes})",
-                    file=sys.stderr,
-                )
-                return 1
-            try:
-                _verify_pipeline_properties_unchanged(props_path, expected_props_sha)
-            except (ValueError, OSError) as exc:
-                print(f"error: before step {step_name}: {exc}", file=sys.stderr)
-                return 1
-            try:
-                current_jars = fingerprint_classpath_jars(classpath)
-            except (ValueError, OSError) as exc:
-                print(f"error: before step {step_name}: {exc}", file=sys.stderr)
-                return 1
-            if current_jars != expected_jars:
-                detail = _describe_classpath_jars_diff(expected_jars, current_jars)
-                print(
-                    f"error: classpath jars changed before step {step_name}: {detail}",
-                    file=sys.stderr,
-                )
-                return 1
-            res = _run_java_step(cmd, repo)
-            if res.returncode != 0:
-                return res.returncode
+        try:
+            return run_steps(
+                run_dir,
+                repo,
+                cmds,
+                classpath=classpath,
+                start_facts=facts,
+            )
+        except (ValueError, OSError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
     return 0
 
 

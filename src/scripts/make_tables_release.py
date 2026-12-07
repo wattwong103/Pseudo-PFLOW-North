@@ -276,7 +276,11 @@ def _build_settings(layered_props: dict[str, str]) -> tuple[dict, dict[str, int]
             zero_transit_reasons[key[len("zero.transit.reason.") :]] = val.strip()
         if key in path_keys:
             continue
-        resolved[key] = strip_url_userinfo(val)
+        cleaned = strip_url_userinfo(val)
+        if cleaned is None:
+            withheld.append(key)
+            continue
+        resolved[key] = cleaned
 
     canonical_resolved = json.dumps(resolved, sort_keys=True, separators=(",", ":")).encode("utf-8")
     settings = {
@@ -578,14 +582,15 @@ def build(
         rep = tables_report.report(partial_dir)
 
         check_nums = [str(i) for i in range(1, 9 if same_people_as is not None else 8)]
+        cleaned_repo = strip_url_userinfo(
+            str(start_facts["generating_code"]["repository"]),
+            allow_schemeless=True,
+        )
         gen_code_clean = {
             "branch": start_facts["generating_code"]["branch"],
             "clean": start_facts["generating_code"]["clean"],
             "commit": start_facts["generating_code"]["commit"],
-            "repository": strip_url_userinfo(
-                str(start_facts["generating_code"]["repository"]),
-                allow_schemeless=True,
-            ),
+            "repository": cleaned_repo if cleaned_repo is not None else resolved_repo.name,
         }
 
         facts: dict = {

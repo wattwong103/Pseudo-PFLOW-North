@@ -26,7 +26,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from urllib.parse import unquote_plus
+from urllib.parse import unquote, unquote_plus
 
 from merge_activity import WINDOWS_DEFAULT_PFLOW_HOME
 
@@ -218,7 +218,7 @@ def expand_pflow_home(raw: str) -> str:
 
 
 def _resolve_prop_path(raw: str, repo: Path | None = None) -> Path:
-    expanded = os.path.expanduser(expand_pflow_home(raw))
+    expanded = expand_pflow_home(raw)
     if not os.path.isabs(expanded) and repo is not None:
         return Path(repo).resolve() / expanded
     return Path(expanded)
@@ -235,11 +235,7 @@ def _check_path_settings(props: dict[str, str], repo: Path | None = None) -> Non
             raise ValueError(
                 f"Path setting {key} ({raw}) contains an unexpanded placeholder"
             )
-        expanded = os.path.expanduser(val)
-        if not os.path.isabs(expanded) and repo is not None:
-            target = Path(repo).resolve() / expanded
-        else:
-            target = Path(val)
+        target = _resolve_prop_path(raw, repo)
         check_not_forbidden_tree(target, label=key)
 
 
@@ -297,32 +293,58 @@ def is_credential_key(name: str) -> bool:
     return any(sub in lower for sub in CREDENTIAL_SUBSTRINGS)
 
 
-def _redact_query_string(query: str) -> str:
-    if not query:
-        return query
-    parts: list[str] = []
-    for part in query.split("&"):
-        if "=" in part:
-            k, _ = part.split("=", 1)
-            decoded_k = unquote_plus(k)
-            if is_credential_key(k) or is_credential_key(decoded_k):
-                parts.append(f"{k}=WITHHELD")
-            else:
-                parts.append(part)
-        else:
-            parts.append(part)
-    return "&".join(parts)
+_URL_PART_RE = re.compile(r"(?:\A//|(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://)[^\s]*")
+_USERINFO_AFTER_SLASHES_RE = re.compile(r"^[^/?#@\s]*@")
+_PARAM_START_RE = re.compile(r"[?;#]")
+_PARAM_SPLIT_RE = re.compile(r"([&;#?])")
 
 
-def strip_url_userinfo(url: str, *, allow_schemeless: bool = False) -> str:
-    """Remove embedded userinfo and credential query parameters from a URL."""
-    if "//" in url:
-        cleaned = re.sub(r"//[^/?#\s]*@", "//", url)
-        before_frag, hash_sep, frag = cleaned.partition("#")
-        base, q_sep, query = before_frag.partition("?")
-        if q_sep:
-            cleaned = f"{base}?{_redact_query_string(query)}{hash_sep}{frag}"
-        return cleaned
+def _redact_url_params(tail: str) -> str:
+    if not tail:
+        return tail
+    tokens = _PARAM_SPLIT_RE.split(tail)
+    for i in range(0, len(tokens), 2):
+        seg = tokens[i]
+        if "=" in seg:
+            k, _ = seg.split("=", 1)
+            if (
+                is_credential_key(k)
+                or is_credential_key(unquote(k))
+                or is_credential_key(unquote_plus(k))
+            ):
+                tokens[i] = f"{k}=WITHHELD"
+    return "".join(tokens)
+
+
+def _clean_url_part(part: str) -> str | None:
+    prefix, sep, after = part.partition("//")
+    after = _USERINFO_AFTER_SLASHES_RE.sub("", after, count=1)
+    cleaned = f"{prefix}{sep}{after}"
+    m = _PARAM_START_RE.search(cleaned)
+    if m is not None:
+        head = cleaned[: m.start() + 1]
+        tail = cleaned[m.start() + 1 :]
+        cleaned = f"{head}{_redact_url_params(tail)}"
+    if "@" in cleaned or "@" in unquote(cleaned):
+        return None
+    return cleaned
+
+
+def strip_url_userinfo(url: str, *, allow_schemeless: bool = False) -> str | None:
+    """Remove embedded userinfo and credential parameters from URL parts, or return None to withhold."""
+    matches = list(_URL_PART_RE.finditer(url))
+    if matches:
+        out: list[str] = []
+        last = 0
+        for m in matches:
+            out.append(url[last : m.start()])
+            cleaned_part = _clean_url_part(m.group(0))
+            if cleaned_part is None:
+                return None
+            out.append(cleaned_part)
+            last = m.end()
+        out.append(url[last:])
+        return "".join(out)
     if allow_schemeless:
         stripped = url.strip()
         if "@" in stripped:
@@ -380,20 +402,42 @@ def collect_input_hashes(
     return dict(sorted(hashes.items()))
 
 
+def _is_link(path: Path) -> bool:
+    if path.is_symlink():
+        return True
+    isjunction = getattr(os.path, "isjunction", None)
+    if isjunction is not None:
+        return bool(isjunction(path))
+    return False
+
+
 def fingerprint_classes(repo: Path) -> str:
     """Compute a sha256 fingerprint over target/classes (sorted relative paths and file bytes)."""
     classes_dir = Path(repo) / "target" / "classes"
+    if _is_link(classes_dir):
+        raise ValueError(f"Refusing symlink at {classes_dir}")
     if not classes_dir.is_dir():
         raise FileNotFoundError(
             f"Compiled classes directory not found at {classes_dir}; run 'mvn -o compile' first"
         )
+    found: list[tuple[str, Path]] = []
+    for root_str, dirnames, filenames in os.walk(classes_dir, followlinks=False):
+        root_path = Path(root_str)
+        dirnames.sort()
+        for dname in dirnames:
+            dpath = root_path / dname
+            if _is_link(dpath):
+                raise ValueError(f"Refusing symlink directory under target/classes: {dpath}")
+        for fname in sorted(filenames):
+            fpath = root_path / fname
+            if _is_link(fpath):
+                raise ValueError(f"Refusing symlink file under target/classes: {fpath}")
+            if fpath.is_file():
+                found.append((fpath.relative_to(classes_dir).as_posix(), fpath))
+    found.sort(key=lambda item: item[0])
+
     digest = hashlib.sha256()
-    files = sorted(
-        (p.relative_to(classes_dir).as_posix(), p)
-        for p in classes_dir.rglob("*")
-        if p.is_file()
-    )
-    for rel, path in files:
+    for rel, path in found:
         rel_bytes = rel.encode("utf-8")
         digest.update(f"{len(rel_bytes)}:".encode("ascii"))
         digest.update(rel_bytes)
@@ -416,11 +460,11 @@ def _detect_repository(repo: Path) -> str:
         check=False,
     )
     url = res.stdout.strip()
-    return (
-        strip_url_userinfo(url, allow_schemeless=True)
-        if res.returncode == 0 and url
-        else repo.resolve().name
-    )
+    if res.returncode == 0 and url:
+        cleaned = strip_url_userinfo(url, allow_schemeless=True)
+        if cleaned is not None:
+            return cleaned
+    return repo.resolve().name
 
 
 def _validate_start_args(
@@ -741,29 +785,7 @@ def write_pipeline_properties(
     return out_path
 
 
-def resolve_classpath(repo: Path, explicit_classpath: str | None = None) -> str:
-    repo = Path(repo).resolve()
-    classes_dir = repo / "target" / "classes"
-    if explicit_classpath:
-        expected_classes = os.path.realpath(classes_dir)
-        parts: list[str] = []
-        for p in explicit_classpath.split(os.pathsep):
-            if not p or Path(p).name == "bin":
-                continue
-            if p.lower().endswith(".jar") and not os.path.isdir(p):
-                parts.append(p)
-                continue
-            if os.path.realpath(p) != expected_classes:
-                raise ValueError(
-                    f"Refusing classpath entry ({p}): must be a .jar file or resolve to {classes_dir}"
-                )
-            parts.append(p)
-        return os.pathsep.join(parts)
-
-    if not classes_dir.is_dir():
-        raise FileNotFoundError(
-            f"Compiled classes directory not found at {classes_dir}; run 'mvn -o compile' first"
-        )
+def _ensure_deps_classpath_file(repo: Path) -> Path:
     deps_file = repo / "target" / "deps-classpath.txt"
     if not deps_file.is_file() and (repo / "pom.xml").is_file():
         mvn_bin = shutil.which("mvn") or "mvn"
@@ -778,6 +800,71 @@ def resolve_classpath(repo: Path, explicit_classpath: str | None = None) -> str:
             cwd=repo,
             check=True,
         )
+    return deps_file
+
+
+def resolve_classpath(repo: Path, explicit_classpath: str | None = None) -> str:
+    repo = Path(repo).resolve()
+    classes_dir = repo / "target" / "classes"
+    if explicit_classpath is not None:
+        if not classes_dir.is_dir():
+            raise FileNotFoundError(
+                f"Compiled classes directory not found at {classes_dir}; run 'mvn -o compile' first"
+            )
+        expected_classes = os.path.realpath(classes_dir)
+        raw_entries = [
+            p
+            for p in explicit_classpath.split(os.pathsep)
+            if p and Path(p).name != "bin"
+        ]
+        if not raw_entries:
+            raise ValueError(
+                f"Refusing classpath ({explicit_classpath!r}): "
+                f"first entry must resolve to {classes_dir}"
+            )
+
+        first_raw = raw_entries[0]
+        first_cand = Path(first_raw) if os.path.isabs(first_raw) else repo / first_raw
+        first_real = os.path.realpath(first_cand)
+        if first_real != expected_classes:
+            raise ValueError(
+                f"Refusing classpath entry ({first_raw}): "
+                f"first entry must resolve to {classes_dir}"
+            )
+
+        resolved_parts: list[str] = [first_real]
+        if len(raw_entries) > 1:
+            deps_file = _ensure_deps_classpath_file(repo)
+            allowed_deps: set[str] = set()
+            if deps_file.is_file():
+                deps_raw = deps_file.read_text(encoding="utf-8").strip()
+                if deps_raw:
+                    for item in deps_raw.split(os.pathsep):
+                        if not item or Path(item).name == "bin":
+                            continue
+                        dep_cand = Path(item) if os.path.isabs(item) else repo / item
+                        allowed_deps.add(os.path.realpath(dep_cand))
+
+            for raw_entry in raw_entries[1:]:
+                cand = Path(raw_entry) if os.path.isabs(raw_entry) else repo / raw_entry
+                real_entry = os.path.realpath(cand)
+                if (
+                    not real_entry.lower().endswith(".jar")
+                    or not os.path.isfile(real_entry)
+                    or real_entry not in allowed_deps
+                ):
+                    raise ValueError(
+                        f"Refusing classpath entry ({raw_entry}): "
+                        f"must be a regular .jar file listed in {deps_file}"
+                    )
+                resolved_parts.append(real_entry)
+        return os.pathsep.join(resolved_parts)
+
+    if not classes_dir.is_dir():
+        raise FileNotFoundError(
+            f"Compiled classes directory not found at {classes_dir}; run 'mvn -o compile' first"
+        )
+    deps_file = _ensure_deps_classpath_file(repo)
     cp_entries = [str(classes_dir)]
     if deps_file.is_file():
         deps_raw = deps_file.read_text(encoding="utf-8").strip()
@@ -821,6 +908,18 @@ def _parse_set_pairs(pairs: list[str] | None) -> dict[str, str]:
             raise ValueError(f"--set expects non-empty KEY, got {item!r}")
         out[k] = v
     return out
+
+
+def _verify_pipeline_properties_unchanged(props_path: Path, expected_sha: str) -> None:
+    if _is_link(props_path):
+        raise ValueError(f"Refusing symlink at {props_path}")
+    if not props_path.is_file():
+        raise FileNotFoundError(f"Missing {props_path}")
+    actual_sha = _sha256_file(props_path)
+    if actual_sha != expected_sha:
+        raise ValueError(
+            f"{props_path} changed: sha256 ({actual_sha}) differs from start ({expected_sha})"
+        )
 
 
 def _run_java_step(cmd: list[str], cwd: Path) -> subprocess.CompletedProcess:
@@ -921,11 +1020,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.run:
         expected_classes = facts["classes_sha256"]
+        expected_props_sha = facts["pipeline_properties_sha256"]
         for cmd in cmds:
             step_name = cmd[4] if len(cmd) > 4 else shlex.join(cmd)
             try:
                 current_classes = fingerprint_classes(repo)
-            except FileNotFoundError as exc:
+            except (ValueError, OSError) as exc:
                 print(f"error: before step {step_name}: {exc}", file=sys.stderr)
                 return 1
             if current_classes != expected_classes:
@@ -934,6 +1034,11 @@ def main(argv: list[str] | None = None) -> int:
                     f"fingerprint ({current_classes}) differs from start ({expected_classes})",
                     file=sys.stderr,
                 )
+                return 1
+            try:
+                _verify_pipeline_properties_unchanged(props_path, expected_props_sha)
+            except (ValueError, OSError) as exc:
+                print(f"error: before step {step_name}: {exc}", file=sys.stderr)
                 return 1
             res = _run_java_step(cmd, repo)
             if res.returncode != 0:

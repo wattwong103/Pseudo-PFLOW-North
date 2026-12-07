@@ -152,6 +152,10 @@ def test_fixture_end_to_end(tmp_path):
     clean_repo = _prepare_clean_metadata_repo(tmp_path / "clean_repo")
     repo_cp_entries = run_tables_pipeline.resolve_classpath(REPO_ROOT).split(os.pathsep)
     jar_entries = [p for p in repo_cp_entries if p.lower().endswith(".jar")]
+    if clean_repo != REPO_ROOT or not (clean_repo / "target" / "deps-classpath.txt").is_file():
+        (clean_repo / "target" / "deps-classpath.txt").write_text(
+            os.pathsep.join(jar_entries) + "\n", encoding="utf-8"
+        )
     classpath = os.pathsep.join([str(clean_repo / "target" / "classes"), *jar_entries])
 
     fixture_root = REPO_ROOT / "src" / "test" / "resources" / "fixture_v33"

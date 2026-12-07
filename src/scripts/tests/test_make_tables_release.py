@@ -270,6 +270,11 @@ def test_report_only_marks_the_folder_counts_findings_and_refuses_releases_dir(t
 
 def test_credentials_are_withheld(tmp_path):
     repo = _init_git_repo(tmp_path / "repo")
+    subprocess.run(
+        ["git", "remote", "add", "origin", "https://u:p#x@host/org/repo.git"],
+        cwd=repo,
+        check=True,
+    )
     secret_props = {
         "api.password": "p1",
         "route.user": "u1",
@@ -283,8 +288,15 @@ def test_credentials_are_withheld(tmp_path):
         "db.pwd": "p2",
         "db.jdbcUrl": "jdbc_val",
         "db.url": "jdbc:postgresql://u:p@host/db",
+        "db.semi.url": "jdbc:postgresql://h/db;password=x",
         "api.url": "https://u:p@host/x",
         "api.query": "https://h/x?access_token=x&a=1",
+        "api.frag.url": "https://h/x#access_token=x",
+        "api.semi.url": "https://h/x?a=1;token=x",
+        "api.slash.url": "https://u:pa/ss@host/x",
+        "api.hash.url": "https://u:p#x@host/x",
+        "api.encoded.url": "https://h/x?a=https%3A%2F%2Fu%3Ap%40h",
+        "nonurl.slashes": "C:/data//snap@2020",
         "colon.setting": "a:b@c",
         "harmless.setting": "kept_value",
     }
@@ -297,10 +309,21 @@ def test_credentials_are_withheld(tmp_path):
     )
 
     raw_text = (rel / "run_facts.json").read_text(encoding="utf-8")
-    for leaked in ("cred_val", "jdbc_val", "u:p@", "access_token=x"):
+    for leaked in (
+        "cred_val",
+        "jdbc_val",
+        "u:p@",
+        "pa/ss",
+        "p#x",
+        "u%3Ap%40h",
+        "access_token=x",
+        "token=x",
+        "password=x",
+    ):
         assert leaked not in raw_text
 
     facts = json.loads(raw_text)
+    assert facts["generating_code"]["repository"] == "repo"
     withheld = facts["settings"]["withheld"]
     for key_name in (
         "api.password",
@@ -314,13 +337,20 @@ def test_credentials_are_withheld(tmp_path):
         "api.credentialFile",
         "db.pwd",
         "db.jdbcUrl",
+        "api.slash.url",
+        "api.hash.url",
+        "api.encoded.url",
     ):
         assert key_name in withheld
         assert key_name not in facts["settings"]["resolved"]
     assert withheld == sorted(withheld)
     assert facts["settings"]["resolved"]["db.url"] == "jdbc:postgresql://host/db"
+    assert facts["settings"]["resolved"]["db.semi.url"] == "jdbc:postgresql://h/db;password=WITHHELD"
     assert facts["settings"]["resolved"]["api.url"] == "https://host/x"
     assert facts["settings"]["resolved"]["api.query"] == "https://h/x?access_token=WITHHELD&a=1"
+    assert facts["settings"]["resolved"]["api.frag.url"] == "https://h/x#access_token=WITHHELD"
+    assert facts["settings"]["resolved"]["api.semi.url"] == "https://h/x?a=1;token=WITHHELD"
+    assert facts["settings"]["resolved"]["nonurl.slashes"] == "C:/data//snap@2020"
     assert facts["settings"]["resolved"]["colon.setting"] == "a:b@c"
     assert facts["settings"]["resolved"]["harmless.setting"] == "kept_value"
     assert "pipeline_properties_sha256" not in facts

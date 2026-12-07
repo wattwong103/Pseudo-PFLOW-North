@@ -25,6 +25,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.opengis.referencing.FactoryException;
 
 import pseudo.acs.CensusODAccessor;
+import pseudo.acs.DataAccessor;
 import pseudo.acs.HolydayAccessor;
 import pseudo.acs.MNLParamAccessor;
 import pseudo.acs.MkChainAccessor;
@@ -253,7 +254,7 @@ public class ActivityFailuresTest {
 	@Test
 	public void all_zero_destination_weights_drop_the_activity_with_reason_zero_weights(@TempDir Path tmp)
 			throws IOException, FactoryException {
-		// Direct test: HOSPITAL (300) in a city with 0 hospitals has all-zero hospital capacities -> zero_weights.
+		// Direct test: HOSPITAL (300) in a city with 0 hospitals and building capacity 0 -> zero_weights.
 		Country country = new Country();
 		City city = new City(country, "13102", EPTCity.NO_BIG3, ECity.UNDER10,
 				10.0, 1000.0, 1000.0, new LonLat(139.7450000, 35.6760000));
@@ -265,7 +266,7 @@ public class ActivityFailuresTest {
 		}
 		gmesh.setEconomics(econ);
 		gmesh.addRetail(new Facility(1, 139.7460000, 35.6770000, "13102", 100.0));
-		gmesh.addFacility(new Facility(2, 139.7465000, 35.6775000, "13102", 200.0));
+		gmesh.addFacility(new Facility(2, 139.7465000, 35.6775000, "13102", 0.0));
 		city.addMesh(gmesh);
 
 		Map<Integer, Integer> schedule = Map.of(34, 300, 50, 100, 68, 1);
@@ -289,7 +290,8 @@ public class ActivityFailuresTest {
 		assertEquals(100, plan.activities().get(1).purpose());
 		assertEquals(1L, counts.failureCount("13102", "zero_weights"));
 
-		// Also verify over fixture runs 1..5 that 13102 records zero_weights / no_anchor without crashing.
+		// Also verify over fixture runs 1..5 that 13102 records structured failure counts (no_anchor) without crashing
+		// and does not drop hospital activities as zero_weights now that building fallback runs on the first pick.
 		RunFolder rf = ActivityStreamsTest.prepareRunThroughPersonFacts(tmp, "run_fixture_zw");
 		HolydayAccessor holyday = new HolydayAccessor(FIXTURE_CENSUS.resolve("pre_holiday_rate.csv").toString());
 		long totalZeroWeights = 0L;
@@ -301,8 +303,138 @@ public class ActivityFailuresTest {
 			totalZeroWeights += res.failureCounts().failureCount("13102", "zero_weights");
 			totalNoAnchor += res.failureCounts().failureCount("13102", "no_anchor");
 		}
-		assertTrue(totalZeroWeights >= 1L || totalNoAnchor >= 1L,
-				"fixture 13102 must record structured failure counts across 5 simulated days");
+		assertEquals(0L, totalZeroWeights,
+				"fixture 13102 must fall back to buildings for hospitals rather than recording zero_weights");
+		assertTrue(totalNoAnchor >= 1L,
+				"fixture 13102 must record no_anchor for preschool children across 5 simulated days");
+	}
+
+	@Test
+	public void city_without_hospital_falls_back_to_building_with_place_fallback_and_no_zero_weights(
+			@TempDir Path tmp) throws IOException, FactoryException {
+		// Fixture city 13102 has zero hospitals and positive-capacity buildings in city_tatemono.csv.
+		Country country = new Country();
+		DataAccessor.loadCityData(FIXTURE_PROC.resolve("city_boundary.csv").toString(), country);
+		DataAccessor.loadHospitalData(FIXTURE_PROC.resolve("city_hospital.csv").toString(), country);
+		DataAccessor.loadEconomicCensus(FIXTURE_PROC.resolve("mesh_ecensus.csv").toString(), country);
+		DataAccessor.loadZenrinTatemono(FIXTURE_PROC.resolve("city_tatemono.csv").toString(), country, 1);
+
+		// Keep only city 13102 in a single-city Country so the MNL city choice always picks 13102.
+		Country only13102 = new Country();
+		City orig13102 = country.getCity("13102");
+		City copy13102 = new City(only13102, "13102", orig13102.getPTType(), orig13102.getType(),
+				orig13102.getArea(), orig13102.getPopRatio(), orig13102.getOfficeRatio(),
+				new LonLat(orig13102.getLon(), orig13102.getLat()));
+		for (GMesh m : orig13102.getMeshes()) {
+			assertTrue(m.getHospitals().isEmpty(), "fixture 13102 must have no hospitals");
+			copy13102.addMesh(m);
+		}
+
+		Path mkFile = writeDeterministicMarkov(tmp.resolve("mk_hosp_fb.csv"), Map.of(34, 300, 68, 1));
+		Map<EMarkov, Map<EGender, MkChainAccessor>> mrkMap = Map.of(
+				EMarkov.NOLABOR_JUNIOR, Map.of(EGender.FEMALE, new MkChainAccessor(mkFile.toString())));
+		NonCommuterActivityGenerator gen = new NonCommuterActivityGenerator(
+				only13102, mrkMap, loadFixtureMnl());
+
+		long pid = PersonId.of("13102", 1, 2);
+		HouseholdRow hh = new HouseholdRow("13102_1", "13102", 139.7068000, 35.6548000, 3, 2, 0);
+		PersonRow person = new PersonRow(
+				pid, "13102_1", "13102", 35, 2, 35, "spouse", 23, 0, 0, null, null, null, 1.0);
+
+		FailureCounts counts = new FailureCounts();
+		PersonDayPlan plan = gen.assignV33(
+				List.of(new AbstractActivityGenerator.V33PersonInput(person, hh, 23)), counts).get(0);
+
+		assertEquals(0, plan.droppedActivities(), "hospital activity must fall back to a building, not drop");
+		assertEquals(3, plan.activities().size());
+		GeneratedActivity hosp = plan.activities().get(1);
+		assertEquals(300, hosp.purpose());
+		assertEquals("building", hosp.placeKind());
+		assertEquals(1, hosp.placeFallback());
+		assertEquals(1L, counts.noteCount("13102", "place_fallback"));
+		assertEquals(0L, counts.failureCount("13102", "zero_weights"));
+	}
+
+	@Test
+	public void same_city_home_on_mesh_centre_uses_distance_floor_and_never_gives_infinite_weight() {
+		double wZero = AbstractActivityGenerator.sameCityMeshWeight(100.0, 0.0, 250.0);
+		assertTrue(Double.isFinite(wZero));
+		assertEquals(100.0 / (250.0 * 250.0), wZero, 1e-15);
+
+		Country country = new Country();
+		City city = new City(country, "13901", EPTCity.BIG3, ECity.UPPER10, 10.0, 1000.0, 1000.0,
+				new LonLat(139.755, 35.680));
+
+		Mesh meshA = MeshUtils.createMesh(3, 139.755, 35.680);
+		Mesh meshB = MeshUtils.createMesh(3, 139.768, 35.680);
+		assertTrue(meshA.getCode().compareTo(meshB.getCode()) < 0,
+				"expected meshA (" + meshA.getCode() + ") < meshB (" + meshB.getCode() + ")");
+
+		List<Double> econA = new ArrayList<>(16);
+		List<Double> econB = new ArrayList<>(16);
+		for (int i = 0; i < 16; i++) {
+			econA.add(100.0);
+			econB.add(1000.0);
+		}
+		GMesh gA = new GMesh(meshA);
+		gA.setEconomics(econA);
+		gA.addFacility(new Facility(1, meshA.getCenter().getLon(), meshA.getCenter().getLat(), "13901", 100.0));
+		city.addMesh(gA);
+
+		GMesh gB = new GMesh(meshB);
+		gB.setEconomics(econB);
+		gB.addFacility(new Facility(2, meshB.getCenter().getLon(), meshB.getCenter().getLat(), "13901", 100.0));
+		city.addMesh(gB);
+
+		// Place origin EXACTLY on meshA's centre so Hubeny distance to meshA is 0.0 m.
+		GLonLat onCenter = new GLonLat(meshA.getCenter().getLon(), meshA.getCenter().getLat(), "13901");
+
+		// A draw near 1.0 must still reach meshB, proving meshA did not get infinite weight.
+		AbstractActivityGenerator.ChosenDestination pickedB = AbstractActivityGenerator.chooseDestination2Detailed(
+				onCenter, city, ETransition.OFFICE, EGender.MALE, 250.0, () -> 0.99);
+		assertNotNull(pickedB);
+		assertEquals(meshB.getCenter().getLon(), pickedB.point().getLon(), 1e-9);
+		assertEquals(meshB.getCenter().getLat(), pickedB.point().getLat(), 1e-9);
+
+		// And a draw near 0.0 picks meshA.
+		AbstractActivityGenerator.ChosenDestination pickedA = AbstractActivityGenerator.chooseDestination2Detailed(
+				onCenter, city, ETransition.OFFICE, EGender.MALE, 250.0, () -> 0.01);
+		assertNotNull(pickedA);
+		assertEquals(meshA.getCenter().getLon(), pickedA.point().getLon(), 1e-9);
+	}
+
+	@Test
+	public void five_arg_choice_free_destination_returns_origin_city_gcode() {
+		Country country = new Country();
+		new City(country, "13901", EPTCity.BIG3, ECity.UPPER10, 10.0, 1000.0, 1000.0,
+				new LonLat(139.750, 35.680));
+		City neighbor = new City(country, "13902", EPTCity.BIG3, ECity.UPPER10, 10.0, 1000.0, 1000.0,
+				new LonLat(139.755, 35.680));
+
+		GMesh gm = new GMesh(MeshUtils.createMesh(3, 139.755, 35.680));
+		List<Double> econ = new ArrayList<>(16);
+		for (int i = 0; i < 16; i++) {
+			econ.add(100.0);
+		}
+		gm.setEconomics(econ);
+		gm.addRetail(new Facility(1, 139.755, 35.680, "13902", 100.0));
+		gm.addFacility(new Facility(2, 139.756, 35.681, "13902", 200.0));
+		neighbor.addMesh(gm);
+
+		NonCommuterActivityGenerator gen = new NonCommuterActivityGenerator(country, Map.of(), null);
+		GLonLat origin = new GLonLat(139.750, 35.680, "13901");
+
+		// Direct retail match in neighbor city 13902 must return origin city's gcode "13901".
+		GLonLat shopLoc = gen.choiceFreeDestination(origin, ETransition.SHOPPING, EGender.MALE, 5000, () -> 0.0);
+		assertNotNull(shopLoc);
+		assertEquals("13901", shopLoc.getGcode());
+		assertEquals(139.755, shopLoc.getLon(), 1e-9);
+
+		// Building fallback path (HOSPITAL with no hospitals) must also return origin city's gcode "13901".
+		GLonLat fallbackLoc = gen.choiceFreeDestination(origin, ETransition.HOSPITAL, EGender.MALE, 5000, () -> 0.0);
+		assertNotNull(fallbackLoc);
+		assertEquals("13901", fallbackLoc.getGcode());
+		assertEquals(139.756, fallbackLoc.getLon(), 1e-9);
 	}
 
 	@Test

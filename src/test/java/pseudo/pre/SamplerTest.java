@@ -155,6 +155,32 @@ public class SamplerTest {
 	}
 
 	@Test
+	public void keeps_the_n_smallest_draws() {
+		PopulationRow p1 = makePerson("13101", 1, 1, 21);
+		PopulationRow p2 = makePerson("13101", 2, 1, 21);
+		PopulationRow p3 = makePerson("13101", 3, 1, 21);
+		PopulationRow p4 = makePerson("13101", 4, 1, 21);
+		PopulationRow p5 = makePerson("13101", 5, 1, 21);
+
+		java.util.Map<Long, Double> draws = new java.util.HashMap<>();
+		draws.put(p1.personId, 0.80);
+		draws.put(p2.personId, 0.20);
+		draws.put(p3.personId, 0.90);
+		draws.put(p4.personId, 0.10);
+		draws.put(p5.personId, 0.50);
+
+		// round(5 * 0.4) = 2 kept -> must keep p4 (0.10) and p2 (0.20), NOT p3 (0.90) and p1 (0.80).
+		SampleResult res = Sampler.sample(
+				Arrays.asList(p1, p2, p3, p4, p5),
+				0.4,
+				Sampler.DEFAULT_SIMULATED_LABORS,
+				draws::get);
+
+		List<Long> keptIds = res.kept().stream().map(r -> r.personId).collect(Collectors.toList());
+		assertEquals(Arrays.asList(p2.personId, p4.personId), keptIds);
+	}
+
+	@Test
 	public void unsimulated_groups_are_listed_and_keep_nobody() {
 		List<PopulationRow> rows = Arrays.asList(
 				makePerson("13102", 1, 1, 21),

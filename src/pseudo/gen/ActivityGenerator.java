@@ -1,6 +1,7 @@
 package pseudo.gen;
 
 import java.io.IOException;
+import java.io.PrintStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -8,6 +9,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -480,9 +482,19 @@ public class ActivityGenerator {
 		return generate(run, prop, runNumber, holydayAcs, ref, inputDir, prefFilter);
 	}
 
+	static void warnExtraArgsIfAny(String[] args, PrintStream err) {
+		if (args != null && args.length > 1) {
+			err.println("ActivityGenerator: ignoring extra command-line argument(s) "
+					+ Arrays.toString(Arrays.copyOfRange(args, 1, args.length))
+					+ "; the V3.3 activity step takes every person from tables/persons. "
+					+ "The 12-column output is reproducible from tag v3.2-last-12col (commit da4116d).");
+		}
+	}
+
 	public static void main(String[] args) throws IOException, FactoryException {
 		long starttime = System.currentTimeMillis();
 		int prefFilter = (args != null && args.length >= 1) ? Integer.parseInt(args[0]) : -1;
+		warnExtraArgsIfAny(args, System.err);
 		Properties prop = ConfigLoader.load(ActivityGenerator.class, prefFilter);
 		RunResult result = runFromProperties(prop, prefFilter);
 		int totalPersons = result.plansByCity().values().stream().mapToInt(List::size).sum();

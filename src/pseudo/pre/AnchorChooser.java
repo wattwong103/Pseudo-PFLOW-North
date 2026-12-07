@@ -13,7 +13,6 @@ import jp.ac.ut.csis.pflow.geom2.DistanceUtils;
 
 import pseudo.acs.CensusODAccessor;
 import pseudo.acs.CensusODAccessor.EType;
-import pseudo.acs.MNLParamAccessor;
 import pseudo.acs.PopulationAccessor.PopulationRow;
 import pseudo.acs.SchoolRefAccessor;
 import pseudo.core.Draw;
@@ -41,13 +40,12 @@ public final class AnchorChooser {
 
 	private final Country japan;
 	private final CensusODAccessor odAcs;
-	private final MNLParamAccessor mnlAcs;
 	private final SchoolRefAccessor schRefAcs;
 	private final double schoolMaxDistance;
 	private final double minDistance;
 
 	public AnchorChooser(Country japan, CensusODAccessor odAcs, SchoolRefAccessor schRefAcs) {
-		this(japan, odAcs, null, schRefAcs, DEFAULT_SCHOOL_MAX_DISTANCE);
+		this(japan, odAcs, schRefAcs, DEFAULT_SCHOOL_MAX_DISTANCE, AbstractActivityGenerator.DEFAULT_MIN_DISTANCE);
 	}
 
 	public AnchorChooser(
@@ -55,7 +53,7 @@ public final class AnchorChooser {
 			CensusODAccessor odAcs,
 			SchoolRefAccessor schRefAcs,
 			double schoolMaxDistance) {
-		this(japan, odAcs, null, schRefAcs, schoolMaxDistance);
+		this(japan, odAcs, schRefAcs, schoolMaxDistance, AbstractActivityGenerator.DEFAULT_MIN_DISTANCE);
 	}
 
 	public AnchorChooser(
@@ -63,39 +61,18 @@ public final class AnchorChooser {
 			CensusODAccessor odAcs,
 			SchoolRefAccessor schRefAcs,
 			Properties prop) {
-		this(japan, odAcs, null, schRefAcs, parseSchoolMaxDistance(prop));
-	}
-
-	public AnchorChooser(
-			Country japan,
-			CensusODAccessor odAcs,
-			MNLParamAccessor mnlAcs,
-			SchoolRefAccessor schRefAcs,
-			Properties prop) {
-		this(japan, odAcs, mnlAcs, schRefAcs,
+		this(japan, odAcs, schRefAcs,
 				parseSchoolMaxDistance(prop), AbstractActivityGenerator.parseMinDistance(prop));
 	}
 
 	public AnchorChooser(
 			Country japan,
 			CensusODAccessor odAcs,
-			MNLParamAccessor mnlAcs,
-			SchoolRefAccessor schRefAcs,
-			double schoolMaxDistance) {
-		this(japan, odAcs, mnlAcs, schRefAcs,
-				schoolMaxDistance, AbstractActivityGenerator.DEFAULT_MIN_DISTANCE);
-	}
-
-	public AnchorChooser(
-			Country japan,
-			CensusODAccessor odAcs,
-			MNLParamAccessor mnlAcs,
 			SchoolRefAccessor schRefAcs,
 			double schoolMaxDistance,
 			double minDistance) {
 		this.japan = Objects.requireNonNull(japan, "japan");
 		this.odAcs = Objects.requireNonNull(odAcs, "odAcs");
-		this.mnlAcs = mnlAcs;
 		this.schRefAcs = schRefAcs;
 		if (!Double.isFinite(schoolMaxDistance) || schoolMaxDistance < 0.0) {
 			throw new IllegalArgumentException(
@@ -109,12 +86,36 @@ public final class AnchorChooser {
 		this.minDistance = minDistance;
 	}
 
-	public MNLParamAccessor mnlAccessor() {
-		return mnlAcs;
-	}
-
 	public double schoolMaxDistance() {
 		return schoolMaxDistance;
+	}
+
+	public double minDistance() {
+		return minDistance;
+	}
+
+	public static final class SchoolDraw {
+		private final GLonLat point;
+		private final String reason;
+
+		private SchoolDraw(GLonLat point, String reason) {
+			this.point = point;
+			this.reason = reason;
+		}
+
+		public static SchoolDraw found(GLonLat point) {
+			return new SchoolDraw(Objects.requireNonNull(point, "point"), null);
+		}
+
+		public static SchoolDraw empty(String reason) {
+			if (reason == null || reason.trim().isEmpty()) {
+				throw new IllegalArgumentException("reason must be non-empty");
+			}
+			return new SchoolDraw(null, reason);
+		}
+
+		public GLonLat point() { return point; }
+		public String reason() { return reason; }
 	}
 
 	public static final class Anchor {
@@ -246,8 +247,7 @@ public final class AnchorChooser {
 	}
 
 	/**
-	 * Shared workplace draw used by {@link #choose} (catching {@link Roulette.NoWeight} into structured reasons)
-	 * and exposed via {@link #choiceOffice} for legacy {@code CommuterActivityGenerator}.
+	 * Thin caller of {@link #chooseWorkAnchor} for legacy {@code CommuterActivityGenerator}.
 	 */
 	public static GLonLat choiceOffice(
 			Country japan,
@@ -255,31 +255,7 @@ public final class AnchorChooser {
 			GLonLat home,
 			EGender gender,
 			DoubleSupplier rng) {
-		City city = japan.getCity(home.getGcode());
-		if (city == null) {
-			return null;
-		}
-		CensusOD censusOD = odAcs.get(EType.COMMUTER, city.getId());
-		if (censusOD == null) {
-			return null;
-		}
-		List<Double> capacities = censusOD.getCapacities(gender);
-		if (capacities == null || capacities.isEmpty()) {
-			return null;
-		}
-		int choice = Roulette.choice(capacities, rng.getAsDouble());
-		if (censusOD.isHome(choice)) {
-			return home;
-		}
-		String cityName = censusOD.getDestination(gender, choice);
-		City dcity = japan.getCity(cityName);
-		if (dcity == null) {
-			return null;
-		}
-		if (!city.getId().equals(dcity.getId())) {
-			return AbstractActivityGenerator.choiceDestination(dcity, ETransition.OFFICE, gender, rng);
-		}
-		return AbstractActivityGenerator.choiceDestination2(home, dcity, ETransition.OFFICE, gender, rng);
+		return chooseWorkAnchor(japan, odAcs, home, gender, rng).point();
 	}
 
 	static Anchor chooseWorkAnchor(
@@ -300,7 +276,7 @@ public final class AnchorChooser {
 			DoubleSupplier rng) {
 		City city = japan.getCity(home.getGcode());
 		if (city == null) {
-			return Anchor.empty("no_commuting_row");
+			return Anchor.empty("home_city_not_loaded");
 		}
 		CensusOD censusOD = odAcs.get(EType.COMMUTER, city.getId());
 		if (censusOD == null) {
@@ -314,7 +290,7 @@ public final class AnchorChooser {
 		try {
 			choice = Roulette.choice(capacities, rng.getAsDouble());
 		} catch (Roulette.NoWeight e) {
-			return Anchor.empty("no_commuting_row");
+			return Anchor.empty("zero_weights");
 		}
 		if (censusOD.isHome(choice)) {
 			return Anchor.work(new GLonLat(home.getLon(), home.getLat(), home.getGcode()));
@@ -322,7 +298,7 @@ public final class AnchorChooser {
 		String cityName = censusOD.getDestination(gender, choice);
 		City dcity = japan.getCity(cityName);
 		if (dcity == null) {
-			return Anchor.empty("no_work_destination");
+			return Anchor.empty("destination_city_not_loaded");
 		}
 		GLonLat office;
 		try {
@@ -333,10 +309,10 @@ public final class AnchorChooser {
 						home, dcity, ETransition.OFFICE, gender, minDistance, rng);
 			}
 		} catch (Roulette.NoWeight e) {
-			return Anchor.empty("no_work_destination");
+			return Anchor.empty("zero_weights");
 		}
 		if (office == null) {
-			return Anchor.empty("no_work_destination");
+			return Anchor.empty("zero_weights");
 		}
 		return Anchor.work(office);
 	}
@@ -345,7 +321,7 @@ public final class AnchorChooser {
 	 * Shared school draw for pre-school and post-secondary students, called by both
 	 * {@link #choose} (with {@code origin = home}, register A11) and {@code StudentActivityGenerator}.
 	 */
-	public static GLonLat choiceStudentDrawnSchool(
+	public static SchoolDraw choiceStudentDrawnSchool(
 			Country japan,
 			CensusODAccessor odAcs,
 			GLonLat origin,
@@ -354,42 +330,47 @@ public final class AnchorChooser {
 			DoubleSupplier rng) {
 		City city = japan.getCity(origin.getGcode());
 		if (city == null) {
-			return null;
+			return SchoolDraw.empty("home_city_not_loaded");
 		}
 		if (labor == ELabor.PRE_SCHOOL) {
 			List<Facility> schools = sortedSchools(city, ELabor.PRE_SCHOOL);
 			if (schools.isEmpty()) {
-				return null;
+				return SchoolDraw.empty("no_preschool_in_city");
 			}
 			int idx = drawBoundedIndex(rng.getAsDouble(), schools.size());
 			Facility chosen = schools.get(idx);
-			return new GLonLat(chosen.getLon(), chosen.getLat(), chosen.getGcode());
+			return SchoolDraw.found(new GLonLat(chosen.getLon(), chosen.getLat(), chosen.getGcode()));
 		}
 		CensusOD censusOD = odAcs.get(EType.STUDENT, city.getId());
 		if (censusOD == null) {
-			return null;
+			return SchoolDraw.empty("no_student_row");
 		}
 		Set<String> names = censusOD.getDestinationNames(gender);
 		if (names == null || names.isEmpty()) {
-			return null;
+			return SchoolDraw.empty("no_student_row");
 		}
 		List<String> selectedNames = citiesWithSchools(japan, labor, names);
 		if (selectedNames.isEmpty()) {
-			return null;
+			return SchoolDraw.empty("no_school_of_level_in_destinations");
 		}
 		List<Double> capacities = censusOD.getCapacities(gender, selectedNames);
 		if (capacities == null || capacities.isEmpty()) {
-			return null;
+			return SchoolDraw.empty("no_student_row");
 		}
-		int cityIdx = Roulette.choice(capacities, rng.getAsDouble());
+		int cityIdx;
+		try {
+			cityIdx = Roulette.choice(capacities, rng.getAsDouble());
+		} catch (Roulette.NoWeight e) {
+			return SchoolDraw.empty("zero_weights");
+		}
 		City dcity = japan.getCity(selectedNames.get(cityIdx));
 		List<Facility> schools = sortedSchools(dcity, labor);
 		if (schools.isEmpty()) {
-			return null;
+			return SchoolDraw.empty("no_school_of_level_in_destinations");
 		}
 		int schoolIdx = drawBoundedIndex(rng.getAsDouble(), schools.size());
 		Facility chosen = schools.get(schoolIdx);
-		return new GLonLat(chosen.getLon(), chosen.getLat(), chosen.getGcode());
+		return SchoolDraw.found(new GLonLat(chosen.getLon(), chosen.getLat(), chosen.getGcode()));
 	}
 
 	public static List<String> citiesWithSchools(Country japan, ELabor labor, Set<String> names) {
@@ -410,11 +391,11 @@ public final class AnchorChooser {
 	}
 
 	private static Anchor choosePreSchoolAnchor(Country japan, GLonLat home, DoubleSupplier rng) {
-		GLonLat school = choiceStudentDrawnSchool(japan, null, home, EGender.MALE, ELabor.PRE_SCHOOL, rng);
-		if (school == null) {
-			return Anchor.empty("no_preschool_in_city");
+		SchoolDraw drawn = choiceStudentDrawnSchool(japan, null, home, EGender.MALE, ELabor.PRE_SCHOOL, rng);
+		if (drawn.point() == null) {
+			return Anchor.empty(drawn.reason());
 		}
-		return Anchor.school(school, false);
+		return Anchor.school(drawn.point(), false);
 	}
 
 	private static Anchor chooseHigherSchoolAnchor(
@@ -424,16 +405,11 @@ public final class AnchorChooser {
 			EGender gender,
 			ELabor labor,
 			DoubleSupplier rng) {
-		GLonLat school;
-		try {
-			school = choiceStudentDrawnSchool(japan, odAcs, home, gender, labor, rng);
-		} catch (Roulette.NoWeight e) {
-			return Anchor.empty("no_school_of_level_in_city");
+		SchoolDraw drawn = choiceStudentDrawnSchool(japan, odAcs, home, gender, labor, rng);
+		if (drawn.point() == null) {
+			return Anchor.empty(drawn.reason());
 		}
-		if (school == null) {
-			return Anchor.empty("no_school_of_level_in_city");
-		}
-		return Anchor.school(school, false);
+		return Anchor.school(drawn.point(), false);
 	}
 
 	private static Anchor chooseCompulsorySchoolAnchor(
@@ -448,6 +424,9 @@ public final class AnchorChooser {
 			return Anchor.school(new GLonLat(refSchool.getLon(), refSchool.getLat(), refSchool.getGcode()), false);
 		}
 		City city = japan.getCity(home.getGcode());
+		if (city == null) {
+			return Anchor.empty("home_city_not_loaded");
+		}
 		List<Facility> schools = sortedSchools(city, labor);
 		if (schools.isEmpty()) {
 			return Anchor.empty("no_school_of_level_in_city");

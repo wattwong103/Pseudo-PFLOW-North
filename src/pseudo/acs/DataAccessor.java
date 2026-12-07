@@ -281,10 +281,11 @@ public class DataAccessor {
             	
             	if (counter++ % scale == 0) {
 	            	City city = japan.getCity(gcode);
-	            	if (city != null && city.hasMesh(mcode)) {
-	            		GMesh gmesh = city.getMesh(mcode);
+	            	if (city != null) {
+	            		GMesh gmesh = city.hasMesh(mcode) ? city.getMesh(mcode) : new GMesh(mesh);
 	            		Facility fac = new Facility(0, lon, lat, gcode, capacity);
 	            		gmesh.addFacility(fac);
+	            		city.addMesh(gmesh);
 	            	}
             	}
             }

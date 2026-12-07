@@ -294,11 +294,14 @@ public abstract class AbstractActivityGenerator {
 		double sum = 0.0;
 		for (Double w : weights) {
 			if (w == null || !Double.isFinite(w) || w < 0.0) {
-				return false;
+				throw new Roulette.NoWeight("invalid weight: " + w);
 			}
 			sum += w;
 		}
-		return Double.isFinite(sum) && sum > 0.0;
+		if (!Double.isFinite(sum)) {
+			throw new Roulette.NoWeight("total weight overflowed: " + sum);
+		}
+		return sum > 0.0;
 	}
 
 	private static Facility pickBuildingFallback(
@@ -376,7 +379,7 @@ public abstract class AbstractActivityGenerator {
 			if (filteredMeshes.isEmpty()) {
 				break;
 			}
-			if (!excludedMeshes.isEmpty() && !hasPositiveFiniteTotal(filteredCapacities)) {
+			if (!hasPositiveFiniteTotal(filteredCapacities)) {
 				break;
 			}
 
@@ -477,7 +480,7 @@ public abstract class AbstractActivityGenerator {
 			if (filteredMeshes.isEmpty()) {
 				break;
 			}
-			if (!excludedMeshes.isEmpty() && !hasPositiveFiniteTotal(probs)) {
+			if (!hasPositiveFiniteTotal(probs)) {
 				break;
 			}
 
@@ -626,7 +629,7 @@ public abstract class AbstractActivityGenerator {
 			if (filteredMeshes.isEmpty()) {
 				break;
 			}
-			if (!excludedMeshes.isEmpty() && !hasPositiveFiniteTotal(filteredCapacities)) {
+			if (!hasPositiveFiniteTotal(filteredCapacities)) {
 				break;
 			}
 
@@ -642,7 +645,7 @@ public abstract class AbstractActivityGenerator {
 					}
 					int facilityChoice = Roulette.choice(facilityCapacities, rng.getAsDouble());
 					Facility fac = facilities.get(facilityChoice);
-					return new GLonLat(fac, fac.getGcode());
+					return new GLonLat(fac, city.getId());
 				} else {
 					excludedMeshes.add(filteredIndices.get(choice));
 				}
@@ -651,7 +654,7 @@ public abstract class AbstractActivityGenerator {
 
 		Facility fallbackFac = pickBuildingFallback(meshes, meshCapacities, rng);
 		if (fallbackFac != null) {
-			return new GLonLat(fallbackFac, fallbackFac.getGcode());
+			return new GLonLat(fallbackFac, city.getId());
 		}
 		return null;
 	}

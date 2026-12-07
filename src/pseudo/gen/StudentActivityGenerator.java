@@ -333,7 +333,7 @@ public class StudentActivityGenerator extends AbstractActivityGenerator {
 				return household.getSecondarySchool();
 			}
 			return AnchorChooser.choiceStudentDrawnSchool(
-					japan, odAcs, gloc, person.getGender(), labor, s::nextDouble);
+					japan, odAcs, gloc, person.getGender(), labor, s::nextDouble).point();
 		}
 			
 		private int createActivity(HouseHold household, Person person, Stream s) {

@@ -910,7 +910,8 @@ def resolve_classpath(repo: Path, explicit_classpath: str | None = None) -> str:
         if deps_raw:
             for item in deps_raw.split(os.pathsep):
                 if item and Path(item).name != "bin":
-                    cp_entries.append(item)
+                    dep_cand = Path(item) if os.path.isabs(item) else repo / item
+                    cp_entries.append(os.path.realpath(dep_cand))
     return os.pathsep.join(cp_entries)
 
 

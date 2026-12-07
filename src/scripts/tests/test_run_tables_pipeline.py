@@ -928,3 +928,70 @@ def test_fingerprint_classes_raises_on_unreadable_subdir(tmp_path):
             run_tables_pipeline.fingerprint_classes(repo)
     finally:
         locked.chmod(0o700)
+
+
+def test_default_classpath_resolves_relative_deps_against_repo_not_cwd(tmp_path, monkeypatch):
+    repo = _init_git_repo(tmp_path / "repo_rel_dep")
+    repo_jar = repo / "lib" / "dep-rel.jar"
+    repo_jar.parent.mkdir(parents=True, exist_ok=True)
+    repo_jar_bytes = b"repo-relative-dep-bytes"
+    repo_jar.write_bytes(repo_jar_bytes)
+    (repo / "target" / "deps-classpath.txt").write_text("lib/dep-rel.jar\n", encoding="utf-8")
+
+    decoy_cwd = tmp_path / "decoy_cwd"
+    decoy_jar = decoy_cwd / "lib" / "dep-rel.jar"
+    decoy_jar.parent.mkdir(parents=True, exist_ok=True)
+    decoy_jar_bytes = b"decoy-cwd-dep-bytes"
+    decoy_jar.write_bytes(decoy_jar_bytes)
+
+    monkeypatch.chdir(decoy_cwd)
+
+    cp = run_tables_pipeline.resolve_classpath(repo)
+    parts = cp.split(os.pathsep)
+    assert len(parts) == 2
+    assert os.path.realpath(parts[0]) == os.path.realpath(repo / "target" / "classes")
+    assert parts[1] == os.path.realpath(repo_jar)
+    assert os.path.realpath(parts[1]) == os.path.realpath(repo_jar)
+    assert os.path.realpath(parts[1]) != os.path.realpath(decoy_jar)
+
+    run_dir = tmp_path / "run_rel_dep"
+    rc = run_tables_pipeline.main([
+        "--run-dir", str(run_dir),
+        "--repo", str(repo),
+        "--population-seed", "1",
+        "--run-number", "1",
+        "--sampling-fraction", "0.5",
+        "--trip-step", "plain",
+    ])
+    assert rc == 0
+    saved = json.loads((run_dir / run_tables_pipeline.START_FILE).read_text(encoding="utf-8"))
+    expected_sha = hashlib.sha256(repo_jar_bytes).hexdigest()
+    decoy_sha = hashlib.sha256(decoy_jar_bytes).hexdigest()
+    assert expected_sha != decoy_sha
+    assert saved["classpath_jars"] == [
+        {
+            "name": "dep-rel.jar",
+            "sha256": expected_sha,
+        }
+    ]
+
+
+def test_default_classpath_resolves_symlinked_absolute_deps_entry_to_realpath(tmp_path):
+    repo = _init_git_repo(tmp_path / "repo_sym_dep")
+    real_jar = tmp_path / "real-store" / "actual-dep.jar"
+    real_jar.parent.mkdir(parents=True, exist_ok=True)
+    real_jar.write_bytes(b"symlinked-dep-bytes")
+
+    link_jar = tmp_path / "alias-dep.jar"
+    link_jar.symlink_to(real_jar)
+
+    deps_text = os.pathsep.join(["", "bin", str(link_jar)]) + "\n"
+    (repo / "target" / "deps-classpath.txt").write_text(deps_text, encoding="utf-8")
+
+    cp = run_tables_pipeline.resolve_classpath(repo)
+    parts = cp.split(os.pathsep)
+    assert len(parts) == 2
+    assert os.path.realpath(parts[0]) == os.path.realpath(repo / "target" / "classes")
+    assert parts[1] == os.path.realpath(real_jar)
+    assert os.path.realpath(parts[1]) == os.path.realpath(real_jar)
+    assert "alias-dep.jar" not in parts[1]

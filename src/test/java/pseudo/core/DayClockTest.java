@@ -95,6 +95,9 @@ public class DayClockTest {
 		p.setProperty("max.walk.distance", "3000.0");
 		p.setProperty("max.station.search.distance", "5000.0");
 		p.setProperty("driving.age", "18");
+		p.setProperty("motorbike.age", "16");
+		p.setProperty("cycling.age", "6");
+		p.setProperty("train.service.start", "18000");
 		p.setProperty("max.time", "108000");
 		return p;
 	}
@@ -312,13 +315,13 @@ public class DayClockTest {
 						new PersonDayInput(PID, 21, 0, List.of(
 								new ActivityRow(PID, 1, 0L, 1, 139.7400000, 35.6800000, "home", 0),
 								new ActivityRow(PID, 2, 85200L, 2, 139.7500000, 35.6800000, "work", 0),
-								new ActivityRow(PID, 3, 85800L, 100, 139.7800000, 35.7000000, "shop", 0),
-								new ActivityRow(PID, 4, 86000L, 100, 139.7900000, 35.7100000, "shop", 0),
+								new ActivityRow(PID, 3, 85800L, 100, 139.7720000, 35.6800000, "shop", 0),
+								new ActivityRow(PID, 4, 86000L, 100, 139.7750000, 35.6800000, "shop", 0),
 								new ActivityRow(PID, 5, 86300L, 1, 139.7400000, 35.6800000, "home", 0))),
 						new PersonDayInput(PID_CAR, 21, 2, List.of(
 								new ActivityRow(PID_CAR, 1, 0L, 1, 139.7400000, 35.6800000, "home", 0),
 								new ActivityRow(PID_CAR, 2, 85200L, 2, 139.7500000, 35.6800000, "work", 0),
-								new ActivityRow(PID_CAR, 3, 85800L, 100, 139.7800000, 35.7000000, "shop", 0)))));
+								new ActivityRow(PID_CAR, 3, 85800L, 100, 139.7720000, 35.6800000, "shop", 0)))));
 
 		TripGenerator.PlainRunResult runRes =
 				TripGenerator.generatePlain(rf, p, 1L, country, walkOnly, -1);

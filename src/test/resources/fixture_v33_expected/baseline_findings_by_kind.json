@@ -1,12 +1,8 @@
 {
   "by_check": {
-    "5": 39,
     "6": 3
   },
   "by_kind": {
-    "5:bicycle_below_cycling_age": 26,
-    "5:motorbike_below_motorbike_age": 10,
-    "5:walk_over_max_walk_m": 3,
     "6:failure_reason_without_limit": 3
   }
 }

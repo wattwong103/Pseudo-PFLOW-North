@@ -82,9 +82,9 @@ public class ModeMenuTest {
 		List<Double> zeroCarHousehold = ModeMenu.allowed(raw, person(12, 0, 0), household(3, 0), Collections.emptySet());
 		assertEquals(0.0, zeroCarHousehold.get(ModeOption.CAR_PASSENGER.ordinal()), 1e-12);
 
-		// Non-owner in household with 1 car member (1 - 0 = 1) -> passenger share kept
+		// Non-owner age 12 in household with 1 car member (1 - 0 = 1) -> CAR_DRIVER (0.30) and MOTORBIKE (0.05) closed, passenger share 0.25 / 0.65
 		List<Double> nonOwnerWithCarMember = ModeMenu.allowed(raw, person(12, 0, 0), household(3, 1), Collections.emptySet());
-		assertEquals(0.25 / 0.70, nonOwnerWithCarMember.get(ModeOption.CAR_PASSENGER.ordinal()), 1e-12);
+		assertEquals(0.25 / 0.65, nonOwnerWithCarMember.get(ModeOption.CAR_PASSENGER.ordinal()), 1e-12);
 
 		// Car owner in household with 2 car members (2 - 1 = 1) -> both driver and passenger kept
 		List<Double> twoCarHousehold = ModeMenu.allowed(raw, person(40, 1, 0), household(3, 2), Collections.emptySet());
@@ -152,10 +152,10 @@ public class ModeMenuTest {
 	}
 
 	@Test
-	public void empty_menu_in_plain_step_emits_walk_with_menu_empty_walk_and_rail_redraws_when_station_leg_closed(
+	public void empty_menu_in_plain_step_drops_non_home_activity_with_no_usable_mode_and_rail_redraws_when_station_leg_closed(
 			@TempDir Path tmp) throws IOException {
 		String header = "h0,city,gender,age,dist,purpose,c6,c7,c8,c9,c10,c11,rail,car_total,bus,driver,pass,moto,bike,walk\n";
-		// Case 1: Only CAR_DRIVER has weight (1.0), person has carAccess=0 -> menu_empty_walk
+		// Case 1: Only CAR_DRIVER has weight (1.0), person has carAccess=0 -> non-home activity dropped (no_usable_mode)
 		Path driverOnlyCsv = tmp.resolve("driver_only.csv");
 		StringBuilder sb1 = new StringBuilder(header);
 		for (int dist = 2; dist <= 13; dist++) {
@@ -172,6 +172,10 @@ public class ModeMenuTest {
 		p1.setProperty("run.number", "1");
 		p1.setProperty("numThreads", "1");
 		p1.setProperty("speed.bus", "11.0");
+		p1.setProperty("motorbike.age", "16");
+		p1.setProperty("cycling.age", "6");
+		p1.setProperty("max.walk.distance", "3000.0");
+		p1.setProperty("train.service.start", "18000");
 		p1.setProperty("max.time", "108000");
 		RunFolder rf1 = RunFolder.open(p1);
 		long pid = 13101000000101L;
@@ -193,11 +197,15 @@ public class ModeMenuTest {
 						new ActivityRow(pid, 2, 32400L, 400, 139.7500000, 35.6800000, "building", 0),
 						new ActivityRow(pid, 3, 64800L, 1, 139.7400000, 35.6800000, "home", 0)))));
 
-		TripGenerator.generatePlain(rf1, p1, 1L, c1, new ModeAccessor(driverOnlyCsv.toString()), -1);
+		TripGenerator.PlainRunResult res1 =
+				TripGenerator.generatePlain(rf1, p1, 1L, c1, new ModeAccessor(driverOnlyCsv.toString()), -1);
 		List<String> trips1 = Files.readAllLines(rf1.plainTablesDir(1L).resolve("trips/13/trips_13101.csv"));
-		assertEquals("1", trips1.get(1).split(",", -1)[6]); // fallback to walk (mode 1)
+		assertEquals(1, trips1.size()); // header only; building dropped and home merged
+		List<String> days1 = Files.readAllLines(rf1.plainTablesDir(1L).resolve("days/13/days_13101.csv"));
+		assertEquals("1", days1.get(1).split(",", -1)[3]); // dropped_activities == 1
+		assertEquals(1L, res1.failureCounts().failureCount("13101", "no_usable_mode"));
 		String counts1 = Files.readString(rf1.plainTripCountsFile(1L), StandardCharsets.UTF_8);
-		assertTrue(counts1.contains("\"menu_empty_walk\": 1"), "Expected menu_empty_walk=1, got:\n" + counts1);
+		assertTrue(!counts1.contains("menu_empty_walk"), "menu_empty_walk must be removed, got:\n" + counts1);
 
 		// Case 2: Main trip (~3.5km, dist>=8) has rail=0.9, bus=0.1; access (<200m, dist=2) has only driver=1.0.
 		// Non-driver cannot reach station -> RAIL closes and main mode redraws BUS (mode 5)!
@@ -220,6 +228,10 @@ public class ModeMenuTest {
 		p2.setProperty("run.number", "1");
 		p2.setProperty("numThreads", "1");
 		p2.setProperty("speed.bus", "11.0");
+		p2.setProperty("motorbike.age", "16");
+		p2.setProperty("cycling.age", "6");
+		p2.setProperty("max.walk.distance", "3000.0");
+		p2.setProperty("train.service.start", "18000");
 		p2.setProperty("max.time", "108000");
 		RunFolder rf2 = RunFolder.open(p2);
 

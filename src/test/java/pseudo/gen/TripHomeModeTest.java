@@ -88,6 +88,9 @@ public class TripHomeModeTest {
 		p.setProperty("max.station.search.distance", "5000.0");
 		p.setProperty("max.walk.distance", "3000.0");
 		p.setProperty("driving.age", "18");
+		p.setProperty("motorbike.age", "16");
+		p.setProperty("cycling.age", "6");
+		p.setProperty("train.service.start", "18000");
 		p.setProperty("max.time", "108000");
 		return p;
 	}
@@ -163,7 +166,7 @@ public class TripHomeModeTest {
 		List<ActivityRow> acts = List.of(
 				new ActivityRow(PID, 1, 0L, 1, 139.7400000, 35.6800000, "home", 0),
 				new ActivityRow(PID, 2, 28000L, 100, 139.7480000, 35.6800000, "shop", 0),
-				new ActivityRow(PID, 3, 32000L, 100, 139.7880000, 35.6800000, "shop", 0),
+				new ActivityRow(PID, 3, 32000L, 100, 139.7700000, 35.6800000, "shop", 0),
 				new ActivityRow(PID, 4, 38000L, 2, 139.7400000, 35.6800000, "home", 0),
 				new ActivityRow(PID, 5, 60000L, 100, 139.7800000, 35.6800000, "shop", 0),
 				new ActivityRow(PID, 6, 70000L, 1, 139.7400000, 35.6800000, "home", 0));
@@ -206,15 +209,15 @@ public class TripHomeModeTest {
 			if (purp == 1 && dist >= 10) {
 				return new double[]{0.5, 0, 0.5, 0, 0, 0, 0.5};
 			}
-			if (purp == 1 && dist >= 6) {
-				return new double[]{0, 0, 0, 0, 0, 0, 1.0}; // RAIL out to work
+			if (purp == 1 && dist >= 8) {
+				return new double[]{0, 0, 0, 0, 0, 0, 1.0}; // RAIL out to work (~4.5 km, dist 9)
 			}
-			return new double[]{1, 0, 0, 0, 0, 0, 0}; // WALK for station legs and lunch
+			return new double[]{1, 0, 0, 0, 0, 0, 0}; // WALK for <= 3 km station legs and lunch
 		});
 
 		Network stations = new Network(true, false);
 		stations.addNode(new Node("ST_HOME", 139.7410000, 35.6800000));
-		stations.addNode(new Node("ST_WORK", 139.7890000, 35.6800000));
+		stations.addNode(new Node("ST_WORK", 139.7580000, 35.6800000));
 
 		HouseholdRow hh = new HouseholdRow("13101_1", GCODE, 139.7400000, 35.6800000, 16, 1, 1);
 		PersonRow person = new PersonRow(PID, "13101_1", GCODE, 35, 1, 35, "head", 21, 1, 1,
@@ -223,16 +226,17 @@ public class TripHomeModeTest {
 		List<ActivityRow> acts = List.of(
 				new ActivityRow(PID, 1, 0L, 1, 139.7400000, 35.6800000, "home", 0),
 				new ActivityRow(PID, 2, 32400L, 2, 139.7900000, 35.6800000, "work", 0),
-				new ActivityRow(PID, 3, 45000L, 200, 139.8200000, 35.7400000, "restaurant", 0),
+				new ActivityRow(PID, 3, 45000L, 200, 139.8180000, 35.6800000, "restaurant", 0),
 				new ActivityRow(PID, 4, 68400L, 1, 139.7400000, 35.6800000, "home", 0));
 
 		RunFolder rf = runOnePerson(tmp, "t2_no_car", modes, stations, hh, person, 21, acts);
 		List<String[]> trips = readCsvRows(rf.plainTablesDir(1L).resolve("trips/13/trips_13101.csv"));
 		assertEquals(3, trips.size());
 		assertNotEquals("3", trips.get(0)[6]);
-		assertEquals("1", trips.get(1)[6]); // walk at lunch
+		assertEquals("1", trips.get(1)[6]); // walk at lunch (<= 3000 m)
 		assertNotEquals("3", trips.get(2)[6]); // trip home is NOT car!
-		assertEquals("1", trips.get(2)[6]);
+		assertEquals("4", trips.get(2)[6]); // TripHomeFallback picks highest-ranked mode of round (RAIL > WALK)
+		assertEquals("1", trips.get(2)[10]); // fallback = 1
 	}
 
 	@Test
@@ -254,14 +258,14 @@ public class TripHomeModeTest {
 
 		Network stations = new Network(true, false);
 		stations.addNode(new Node("ST_HOME", 139.7410000, 35.6800000));
-		stations.addNode(new Node("ST_DEST", 139.7890000, 35.6800000));
+		stations.addNode(new Node("ST_DEST", 139.7640000, 35.6800000));
 
 		HouseholdRow hh = new HouseholdRow("13101_1", GCODE, 139.7400000, 35.6800000, 16, 1, 0);
 		PersonRow worker = new PersonRow(PID, "13101_1", GCODE, 35, 1, 35, "head", 21, 0, 0,
-				"work", 139.7900000, 35.6800000, GCODE, 1.0);
+				"work", 139.7650000, 35.6800000, GCODE, 1.0);
 		List<ActivityRow> acts = List.of(
 				new ActivityRow(PID, 1, 0L, 1, 139.7400000, 35.6800000, "home", 0),
-				new ActivityRow(PID, 2, 36000L, 100, 139.7900000, 35.6800000, "shop", 0),
+				new ActivityRow(PID, 2, 36000L, 100, 139.7650000, 35.6800000, "shop", 0),
 				new ActivityRow(PID, 3, 60000L, 1, 139.7400000, 35.6800000, "home", 0));
 
 		// Worker (laborToday=21): SHOP out uses purp 5 (WALK), trip HOME uses purp 1 OFFICE (BUS)
@@ -695,11 +699,11 @@ public class TripHomeModeTest {
 		assertEquals("139.7410000", legs.get(5)[5]); // last leg departs ST_HOME
 		assertEquals("2", legs.get(5)[3]); // BICYCLE
 
-		// Also verify parked_vehicle_no_rail when the last away stop shares ST_HOME:
+		// Also verify trip_home_fallback when the last away stop shares ST_HOME (~227 m from ST_HOME, dist 3):
 		List<ActivityRow> sameStActs = List.of(
 				new ActivityRow(PID, 1, 0L, 1, 139.7400000, 35.6800000, "home", 0),
 				new ActivityRow(PID, 2, 36000L, 100, 139.7900000, 35.6800000, "shop", 0),
-				new ActivityRow(PID, 3, 50000L, 200, 139.7415000, 35.6800000, "restaurant", 0),
+				new ActivityRow(PID, 3, 50000L, 200, 139.7435000, 35.6800000, "restaurant", 0),
 				new ActivityRow(PID, 4, 60000L, 1, 139.7400000, 35.6800000, "home", 0));
 		RunFolder rfNoRail = runOnePerson(tmp, "bike_same_st_fallback", modes, stations, hh, person, 21, sameStActs);
 		List<String[]> noRailTrips = readCsvRows(rfNoRail.plainTablesDir(1L).resolve("trips/13/trips_13101.csv"));
@@ -707,8 +711,8 @@ public class TripHomeModeTest {
 		assertEquals("1", noRailTrips.get(2)[10]); // fallback = 1
 		assertEquals("1", noRailTrips.get(2)[11]); // n_legs = 1
 		String counts = Files.readString(rfNoRail.plainTripCountsFile(1L), StandardCharsets.UTF_8);
-		assertTrue(counts.contains("\"parked_vehicle_no_rail\": 1"), counts);
-		assertTrue(counts.contains("\"parked_vehicle_no_rail_same_station\": 1"), counts);
+		assertTrue(counts.contains("\"trip_home_fallback\": 1"), counts);
+		assertTrue(!counts.contains("parked_vehicle_no_rail"), counts);
 	}
 
 	@Test

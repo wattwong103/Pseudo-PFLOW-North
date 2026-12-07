@@ -1,0 +1,432 @@
+package pseudo.core;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.Properties;
+import java.util.function.BiFunction;
+import java.util.stream.Collectors;
+
+import jp.ac.ut.csis.pflow.geom2.LonLat;
+import jp.ac.ut.csis.pflow.routing4.res.Network;
+import jp.ac.ut.csis.pflow.routing4.res.Node;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import pseudo.acs.ActivityHandoffAccessor;
+import pseudo.acs.ActivityHandoffAccessor.ActivityRow;
+import pseudo.acs.ActivityHandoffAccessor.PersonDayInput;
+import pseudo.acs.ModeAccessor;
+import pseudo.acs.PersonsTableAccessor;
+import pseudo.acs.PersonsTableAccessor.HouseholdRow;
+import pseudo.acs.PersonsTableAccessor.PersonRow;
+import pseudo.gen.TripGenerator;
+import pseudo.res.City;
+import pseudo.res.Country;
+import pseudo.res.ECity;
+import pseudo.res.EPTCity;
+
+public class ModeMenuLimitsTest {
+
+	private static final String GCODE = "13101";
+	private static final long PID = 13101000000101L;
+	private static final long PID_CAR = 13101000000201L;
+
+	private static PersonRow person(long pid, String hhId, int age, int carAccess, int bicycle) {
+		return new PersonRow(
+				pid, hhId, GCODE,
+				age, 1, (age / 5) * 5, "head", 21,
+				carAccess, bicycle,
+				"work", 139.8000000, 35.6800000, GCODE, 1.0);
+	}
+
+	private static HouseholdRow household(String hhId, int members, int carMembers) {
+		return new HouseholdRow(hhId, GCODE, 139.7400000, 35.6800000, 16, members, carMembers);
+	}
+
+	private static ModeMenu.Limits defaultLimits() {
+		return new ModeMenu.Limits(18, 16, 6, 3000.0, 18000L);
+	}
+
+	private static Properties plainProps(Path runDir) {
+		Properties p = new Properties();
+		p.setProperty("v33.run.dir", runDir.toAbsolutePath().toString());
+		p.setProperty("run.number", "1");
+		p.setProperty("numThreads", "1");
+		p.setProperty("speed.bus", "11.0");
+		p.setProperty("max.station.search.distance", "5000.0");
+		p.setProperty("driving.age", "18");
+		p.setProperty("motorbike.age", "16");
+		p.setProperty("cycling.age", "6");
+		p.setProperty("max.walk.distance", "3000.0");
+		p.setProperty("train.service.start", "18000");
+		p.setProperty("max.time", "108000");
+		return p;
+	}
+
+	private static ModeAccessor buildModeTable(
+			Path csvPath,
+			BiFunction<Integer, Integer, double[]> byDistAndPurpose) throws IOException {
+		StringBuilder sb = new StringBuilder();
+		sb.append("h0,city,gender,age,dist,purpose,c6,c7,c8,c9,c10,c11,rail,car_total,bus,driver,passenger,motorbike,bicycle,walk\n");
+		for (int city : new int[]{1, 2}) {
+			for (int gender : new int[]{1, 2}) {
+				for (int age : new int[]{1, 2, 3, 4}) {
+					for (int dist = 2; dist <= 13; dist++) {
+						for (int purp : new int[]{1, 2, 5}) {
+							double[] w = byDistAndPurpose.apply(dist, purp);
+							double walk = w[0], bike = w[1], driver = w[2], pass = w[3],
+									moto = w[4], bus = w[5], rail = w[6];
+							double carTot = bus + driver + pass + moto;
+							sb.append("1,").append(city).append(',').append(gender).append(',').append(age)
+									.append(',').append(dist).append(',').append(purp)
+									.append(",0,0,0,0,0,0,")
+									.append(rail).append(',').append(carTot).append(',').append(bus).append(',')
+									.append(driver).append(',').append(pass).append(',').append(moto).append(',')
+									.append(bike).append(',').append(walk).append('\n');
+						}
+					}
+				}
+			}
+		}
+		Files.writeString(csvPath, sb.toString(), StandardCharsets.UTF_8);
+		return new ModeAccessor(csvPath.toString());
+	}
+
+	private static List<String[]> readCsvRows(Path csv) throws IOException {
+		List<String> lines = Files.readAllLines(csv, StandardCharsets.UTF_8);
+		return lines.subList(1, lines.size()).stream()
+				.map(line -> line.split(",", -1))
+				.collect(Collectors.toList());
+	}
+
+	@Test
+	public void a_fifteen_year_old_has_no_motorbike(@TempDir Path tmp) throws IOException {
+		// Order: WALK, BICYCLE, CAR_DRIVER, CAR_PASSENGER, MOTORBIKE, BUS, RAIL
+		List<Double> raw = Arrays.asList(0.20, 0.20, 0.0, 0.0, 0.40, 0.10, 0.10);
+		HouseholdRow hh = household("13101_1", 2, 0);
+		ModeMenu.Limits lim = defaultLimits();
+
+		List<Double> age15 = ModeMenu.allowed(
+				raw, person(PID, "13101_1", 15, 0, 1), hh, Collections.emptySet(), lim, 1000.0, 30000L);
+		assertEquals(0.0, age15.get(ModeOption.MOTORBIKE.ordinal()), 1e-12);
+
+		List<Double> age16 = ModeMenu.allowed(
+				raw, person(PID, "13101_1", 16, 0, 1), hh, Collections.emptySet(), lim, 1000.0, 30000L);
+		assertTrue(age16.get(ModeOption.MOTORBIKE.ordinal()) > 0.0);
+
+		// Also verify missing/invalid Task 8 limit settings stop TripGenerator.generatePlain
+		ModeAccessor walkOnly = buildModeTable(tmp.resolve("w.csv"), (d, p) -> new double[]{1, 0, 0, 0, 0, 0, 0});
+		Path runDir = tmp.resolve("run_missing_limits");
+		Files.createDirectories(runDir.resolve("days/1/activities/13"));
+		Files.writeString(runDir.resolve("run_facts.start.json"), "{\"clean\":true}\n", StandardCharsets.UTF_8);
+		Files.writeString(runDir.resolve("days/1/activities/13/activities_13101.csv"),
+				"person_id,seq,transition_s,purpose,lon,lat,place_kind,place_fallback\n", StandardCharsets.UTF_8);
+		Files.writeString(runDir.resolve("days/1/activities/13/daysin_13101.csv"),
+				"person_id,labor_today,dropped_activities\n", StandardCharsets.UTF_8);
+
+		for (String requiredKey : new String[]{"motorbike.age", "cycling.age", "max.walk.distance", "train.service.start"}) {
+			Properties missing = plainProps(runDir);
+			missing.remove(requiredKey);
+			RunFolder rf = RunFolder.open(missing);
+			RuntimeException ex = assertThrows(RuntimeException.class,
+					() -> TripGenerator.generatePlain(rf, missing, 1L, new Country(), walkOnly, -1));
+			assertTrue(ex.getMessage() != null && ex.getMessage().contains(requiredKey),
+					"Expected missing " + requiredKey + " error to name key, got: " + ex.getMessage());
+		}
+	}
+
+	@Test
+	public void cycling_below_the_cycling_age_is_closed_even_with_the_flag(@TempDir Path tmp) throws IOException {
+		List<Double> raw = Arrays.asList(0.25, 0.50, 0.0, 0.0, 0.0, 0.25, 0.0);
+		HouseholdRow hh = household("13101_1", 3, 0);
+		ModeMenu.Limits lim = defaultLimits();
+
+		// Age 5 WITH bicycle flag 1 -> BICYCLE closed!
+		List<Double> age5WithFlag = ModeMenu.allowed(
+				raw, person(PID, "13101_1", 5, 0, 1), hh, Collections.emptySet(), lim, 800.0, 30000L);
+		assertEquals(0.0, age5WithFlag.get(ModeOption.BICYCLE.ordinal()), 1e-12);
+
+		// Age 6 (even with bicycle flag 0, since Task 8 limits choice by age, not persons.bicycle) -> BICYCLE open!
+		List<Double> age6NoFlag = ModeMenu.allowed(
+				raw, person(PID, "13101_1", 6, 0, 0), hh, Collections.emptySet(), lim, 800.0, 30000L);
+		assertEquals(0.50, age6NoFlag.get(ModeOption.BICYCLE.ordinal()), 1e-12);
+
+		// Verify station leg enforcement for age 5 on rail trip: BICYCLE=0.9, WALK=0.1 at home station -> must WALK!
+		ModeAccessor modes = buildModeTable(tmp.resolve("m_age5_leg.csv"), (dist, purp) -> {
+			if (dist <= 4) return new double[]{0.1, 0.9, 0, 0, 0, 0, 0};
+			return new double[]{0, 0, 0, 0, 0, 0, 1};
+		});
+		Path runDir = tmp.resolve("run_age5");
+		Files.createDirectories(runDir);
+		Files.writeString(runDir.resolve("run_facts.start.json"), "{\"clean\":true}\n", StandardCharsets.UTF_8);
+		Properties p = plainProps(runDir);
+		RunFolder rf = RunFolder.open(p);
+		Country country = new Country();
+		new City(country, GCODE, EPTCity.BIG3, ECity.UPPER50, 10.0, 0.5, 0.5, new LonLat(139.74, 35.68));
+		Network st = new Network(true, false);
+		st.addNode(new Node("ST_HOME", 139.7410000, 35.6800000));
+		st.addNode(new Node("ST_DEST", 139.7890000, 35.6800000));
+		country.setStation(st);
+
+		PersonsTableAccessor.writeHouseholds(rf.householdsFile(GCODE), List.of(hh));
+		PersonsTableAccessor.writePersons(rf.personsFile(GCODE), List.of(
+				new PersonRow(PID, "13101_1", GCODE, 5, 1, 0, "child", 11, 0, 1,
+						"school", 139.7900000, 35.6800000, GCODE, 1.0)));
+		ActivityHandoffAccessor.write(
+				rf.activitiesFile(1L, GCODE),
+				rf.daysInFile(1L, GCODE),
+				List.of(new PersonDayInput(PID, 11, 0, List.of(
+						new ActivityRow(PID, 1, 0L, 1, 139.7400000, 35.6800000, "home", 0),
+						new ActivityRow(PID, 2, 32400L, 3, 139.7900000, 35.6800000, "school", 0),
+						new ActivityRow(PID, 3, 54000L, 1, 139.7400000, 35.6800000, "home", 0)))));
+
+		TripGenerator.generatePlain(rf, p, 1L, country, modes, -1);
+		List<String[]> legs = readCsvRows(rf.plainTablesDir(1L).resolve("legs/13/legs_13101.csv"));
+		assertEquals(6, legs.size());
+		for (String[] leg : legs) {
+			assertFalse("2".equals(leg[3]), "5-year-old must not ride a bicycle on any leg");
+		}
+	}
+
+	@Test
+	public void a_walk_over_the_cap_is_closed_on_any_trip(@TempDir Path tmp) throws IOException {
+		List<Double> raw = Arrays.asList(0.80, 0.0, 0.0, 0.0, 0.0, 0.20, 0.0);
+		HouseholdRow hh = household("13101_1", 1, 0);
+		ModeMenu.Limits lim = defaultLimits();
+
+		// At 3000.0 m -> WALK open
+		List<Double> atCap = ModeMenu.allowed(
+				raw, person(PID, "13101_1", 30, 0, 0), hh, Collections.emptySet(), lim, 3000.0, 30000L);
+		assertEquals(0.80, atCap.get(ModeOption.WALK.ordinal()), 1e-12);
+
+		// Over 3000.0 m (3000.1 m) -> WALK closed, BUS gets 1.0
+		List<Double> overCap = ModeMenu.allowed(
+				raw, person(PID, "13101_1", 30, 0, 0), hh, Collections.emptySet(), lim, 3000.1, 30000L);
+		assertEquals(0.0, overCap.get(ModeOption.WALK.ordinal()), 1e-12);
+		assertEquals(1.0, overCap.get(ModeOption.BUS.ordinal()), 1e-12);
+
+		// End-to-end: outbound, intermediate, and return-home trips > 3 km (~4.5 km) with WALK=0.9, BUS=0.1
+		// all choose BUS (mode 5), never WALK!
+		ModeAccessor modes = buildModeTable(tmp.resolve("m_walk_cap.csv"),
+				(dist, purp) -> new double[]{0.9, 0, 0, 0, 0, 0.1, 0});
+		Path runDir = tmp.resolve("run_walk_cap");
+		Files.createDirectories(runDir);
+		Files.writeString(runDir.resolve("run_facts.start.json"), "{\"clean\":true}\n", StandardCharsets.UTF_8);
+		Properties p = plainProps(runDir);
+		RunFolder rf = RunFolder.open(p);
+		Country country = new Country();
+		new City(country, GCODE, EPTCity.BIG3, ECity.UPPER50, 10.0, 0.5, 0.5, new LonLat(139.74, 35.68));
+		country.setStation(new Network(true, false));
+
+		PersonsTableAccessor.writeHouseholds(rf.householdsFile(GCODE), List.of(hh));
+		PersonsTableAccessor.writePersons(rf.personsFile(GCODE), List.of(
+				person(PID, "13101_1", 30, 0, 0)));
+		ActivityHandoffAccessor.write(
+				rf.activitiesFile(1L, GCODE),
+				rf.daysInFile(1L, GCODE),
+				List.of(new PersonDayInput(PID, 21, 0, List.of(
+						new ActivityRow(PID, 1, 0L, 1, 139.7400000, 35.6800000, "home", 0),
+						new ActivityRow(PID, 2, 32400L, 2, 139.7900000, 35.6800000, "work", 0),
+						new ActivityRow(PID, 3, 50000L, 100, 139.7900000, 35.7200000, "shop", 0),
+						new ActivityRow(PID, 4, 68400L, 1, 139.7400000, 35.6800000, "home", 0)))));
+
+		TripGenerator.generatePlain(rf, p, 1L, country, modes, -1);
+		List<String[]> trips = readCsvRows(rf.plainTablesDir(1L).resolve("trips/13/trips_13101.csv"));
+		assertEquals(3, trips.size());
+		for (String[] t : trips) {
+			assertEquals("5", t[6], "Every >3 km trip must pick BUS (5), never WALK (1)");
+		}
+	}
+
+	@Test
+	public void rail_is_closed_before_the_first_train_and_open_at_it(@TempDir Path tmp) throws IOException {
+		List<Double> raw = Arrays.asList(0.0, 0.0, 0.0, 0.0, 0.0, 0.20, 0.80);
+		HouseholdRow hh = household("13101_1", 1, 0);
+		ModeMenu.Limits lim = defaultLimits();
+
+		// At 17999 (< 18000) -> RAIL closed, BUS=1.0
+		List<Double> beforeFirst = ModeMenu.allowed(
+				raw, person(PID, "13101_1", 30, 0, 0), hh, Collections.emptySet(), lim, 4500.0, 17999L);
+		assertEquals(0.0, beforeFirst.get(ModeOption.RAIL.ordinal()), 1e-12);
+		assertEquals(1.0, beforeFirst.get(ModeOption.BUS.ordinal()), 1e-12);
+
+		// At 18000 (== train.service.start) -> RAIL open (0.80)
+		List<Double> atFirst = ModeMenu.allowed(
+				raw, person(PID, "13101_1", 30, 0, 0), hh, Collections.emptySet(), lim, 4500.0, 18000L);
+		assertEquals(0.80, atFirst.get(ModeOption.RAIL.ordinal()), 1e-12);
+
+		// Verify "The departure tested is the final one" end-to-end in TripGenerator:
+		// ST_HOME at home (0s access), ST_WORK at work (0s egress), ~4.53 km rail (~509s at 32 km/h = 8.8889 m/s).
+		// Person 1 (PID): leaves Home -> Work with transition_s = 18300 => planned & final dep = 18300 - 509 = 17791 < 18000 => RAIL closed -> BUS!
+		// Person 2 (PID_CAR): first makes a short move arriving at 18000, then leaves for Work with transition_s = 18300:
+		// planned dep = 17791, BUT final settled dep = max(18000, 17791) = 18000 >= 18000 => RAIL open -> TRAIN (mode 4) departing at 18000!
+		ModeAccessor modes = buildModeTable(tmp.resolve("m_rail_hr.csv"), (dist, purp) -> {
+			if (dist <= 4) return new double[]{1, 0, 0, 0, 0, 0, 0}; // WALK for short trip
+			return new double[]{0, 0, 0, 0, 0, 0.01, 0.99}; // RAIL=0.99, BUS=0.01
+		});
+		Path runDir = tmp.resolve("run_rail_hr");
+		Files.createDirectories(runDir);
+		Files.writeString(runDir.resolve("run_facts.start.json"), "{\"clean\":true}\n", StandardCharsets.UTF_8);
+		Properties p = plainProps(runDir);
+		RunFolder rf = RunFolder.open(p);
+		Country country = new Country();
+		new City(country, GCODE, EPTCity.BIG3, ECity.UPPER50, 10.0, 0.5, 0.5, new LonLat(139.74, 35.68));
+		Network st = new Network(true, false);
+		st.addNode(new Node("ST_HOME", 139.7400000, 35.6800000));
+		st.addNode(new Node("ST_MID", 139.7410000, 35.6800000));
+		st.addNode(new Node("ST_WORK", 139.7900000, 35.6800000));
+		country.setStation(st);
+
+		PersonsTableAccessor.writeHouseholds(rf.householdsFile(GCODE), List.of(
+				household("13101_1", 1, 0),
+				household("13101_2", 1, 0)));
+		PersonsTableAccessor.writePersons(rf.personsFile(GCODE), List.of(
+				person(PID, "13101_1", 30, 0, 0),
+				person(PID_CAR, "13101_2", 30, 0, 0)));
+		ActivityHandoffAccessor.write(
+				rf.activitiesFile(1L, GCODE),
+				rf.daysInFile(1L, GCODE),
+				List.of(
+						new PersonDayInput(PID, 21, 0, List.of(
+								new ActivityRow(PID, 1, 0L, 1, 139.7400000, 35.6800000, "home", 0),
+								new ActivityRow(PID, 2, 18300L, 2, 139.7900000, 35.6800000, "work", 0))),
+						new PersonDayInput(PID_CAR, 21, 0, List.of(
+								new ActivityRow(PID_CAR, 1, 0L, 1, 139.7400000, 35.6800000, "home", 0),
+								new ActivityRow(PID_CAR, 2, 18000L, 100, 139.7410000, 35.6800000, "shop", 0),
+								new ActivityRow(PID_CAR, 3, 18300L, 2, 139.7900000, 35.6800000, "work", 0)))));
+
+		TripGenerator.generatePlain(rf, p, 1L, country, modes, -1);
+		List<String[]> trips = readCsvRows(rf.plainTablesDir(1L).resolve("trips/13/trips_13101.csv"));
+		// PID: final dep < 18000 -> RAIL closed -> BUS (5)
+		assertEquals("5", trips.get(0)[6]);
+		// PID_CAR: trip 1 WALK arriving at 18000; trip 2 final dep = 18000 >= 18000 -> RAIL open -> TRAIN (4)!
+		assertEquals("1", trips.get(1)[6]);
+		assertEquals("4", trips.get(2)[6]);
+		assertEquals("18000", trips.get(2)[4]);
+	}
+
+	@Test
+	public void an_empty_menu_drops_the_activity_and_counts_by_car_access(@TempDir Path tmp) throws IOException {
+		// Cell offers ONLY WALK, BICYCLE, CAR_PASSENGER, RAIL (0 BUS, 0 CAR_DRIVER, 0 MOTORBIKE).
+		// PID (age 4 < cycling.age 6, car_access 0, car_members 0): destination 4.5 km (> 3000 m), no stations.
+		// PID_CAR (age 4? No, adult age 35 with car_access 1, sole household member so car_members=1 -> passenger closed,
+		// and cell has 0 CAR_DRIVER, 0 BICYCLE, 0 MOTORBIKE, 0 BUS, WALK=0.5, CAR_PASSENGER=0.5):
+		// Both PID (car_access=0) and PID_CAR (car_access=1) hit empty menu on 2 non-home activities ->
+		// dropped_activities = 2 each, no_usable_mode deduplicated to 1 person each split by car_access (1 / 1),
+		// and menu_empty_walk is completely absent!
+		ModeAccessor modes = buildModeTable(tmp.resolve("m_empty.csv"),
+				(dist, purp) -> new double[]{0.5, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0});
+		Path runDir = tmp.resolve("run_empty_drop");
+		Files.createDirectories(runDir);
+		Files.writeString(runDir.resolve("run_facts.start.json"), "{\"clean\":true}\n", StandardCharsets.UTF_8);
+		Properties p = plainProps(runDir);
+		RunFolder rf = RunFolder.open(p);
+		Country country = new Country();
+		new City(country, GCODE, EPTCity.BIG3, ECity.UPPER50, 10.0, 0.5, 0.5, new LonLat(139.74, 35.68));
+		country.setStation(new Network(true, false));
+
+		PersonsTableAccessor.writeHouseholds(rf.householdsFile(GCODE), List.of(
+				household("13101_1", 1, 0),
+				household("13101_2", 1, 1)));
+		PersonsTableAccessor.writePersons(rf.personsFile(GCODE), List.of(
+				new PersonRow(PID, "13101_1", GCODE, 4, 1, 0, "child", 11, 0, 0,
+						"school", 139.7900000, 35.6800000, GCODE, 1.0),
+				person(PID_CAR, "13101_2", 35, 1, 0)));
+		ActivityHandoffAccessor.write(
+				rf.activitiesFile(1L, GCODE),
+				rf.daysInFile(1L, GCODE),
+				List.of(
+						new PersonDayInput(PID, 11, 0, List.of(
+								new ActivityRow(PID, 1, 0L, 1, 139.7400000, 35.6800000, "home", 0),
+								new ActivityRow(PID, 2, 32400L, 100, 139.7900000, 35.6800000, "shop", 0),
+								new ActivityRow(PID, 3, 45000L, 200, 139.8000000, 35.6900000, "restaurant", 0),
+								new ActivityRow(PID, 4, 60000L, 1, 139.7400000, 35.6800000, "home", 0))),
+						new PersonDayInput(PID_CAR, 21, 1, List.of(
+								new ActivityRow(PID_CAR, 1, 0L, 1, 139.7400000, 35.6800000, "home", 0),
+								new ActivityRow(PID_CAR, 2, 32400L, 100, 139.7900000, 35.6800000, "shop", 0),
+								new ActivityRow(PID_CAR, 3, 45000L, 200, 139.8000000, 35.6900000, "restaurant", 0),
+								new ActivityRow(PID_CAR, 4, 60000L, 1, 139.7400000, 35.6800000, "home", 0)))));
+
+		TripGenerator.PlainRunResult res = TripGenerator.generatePlain(rf, p, 1L, country, modes, -1);
+		assertEquals(2L, res.failureCounts().failureCount(GCODE, "no_usable_mode"));
+		assertEquals(1L, res.failureCounts().failureCountByCarAccess(GCODE, "no_usable_mode", false));
+		assertEquals(1L, res.failureCounts().failureCountByCarAccess(GCODE, "no_usable_mode", true));
+		assertEquals(0L, res.failureCounts().noteCount(GCODE, "menu_empty_walk"));
+
+		String countsJson = Files.readString(rf.plainTripCountsFile(1L), StandardCharsets.UTF_8);
+		assertFalse(countsJson.contains("menu_empty_walk"));
+
+		List<String[]> days = readCsvRows(rf.plainTablesDir(1L).resolve("days/13/days_13101.csv"));
+		assertEquals("2", days.get(0)[3]); // 0 + 2 dropped
+		assertEquals("3", days.get(1)[3]); // 1 + 2 dropped
+		assertTrue(readCsvRows(rf.plainTablesDir(1L).resolve("trips/13/trips_13101.csv")).isEmpty());
+	}
+
+	@Test
+	public void the_person_still_gets_home_after_a_dropped_activity(@TempDir Path tmp) throws IOException {
+		// Review Focus #1: A 4-year-old with no car, no bicycle, under cycling age (4 < 6):
+		// 1. Walks from Home (139.7400, 35.6800) to Nearby Park (139.7500, 35.6800, ~907 m <= 3000 m).
+		// 2. Next activity is Far Destination (139.8000, 35.6800, ~4.53 km > 3000 m, no station within reach,
+		//    mode table offers WALK=0.4, BICYCLE=0.3, CAR_DRIVER=0.2, RAIL=0.1, BUS=0.0):
+		//    Every mode is closed! Activity is dropped and counted under no_usable_mode with car_access=0.
+		// 3. Next activity is Home (139.7400, 35.6800): chained directly from Nearby Park (~907 m <= 3000 m),
+		//    so the person walks home cleanly with no trip to nowhere!
+		ModeAccessor modes = buildModeTable(tmp.resolve("m_focus1.csv"),
+				(dist, purp) -> new double[]{0.4, 0.3, 0.2, 0.0, 0.0, 0.0, 0.1});
+		Path runDir = tmp.resolve("run_focus1");
+		Files.createDirectories(runDir);
+		Files.writeString(runDir.resolve("run_facts.start.json"), "{\"clean\":true}\n", StandardCharsets.UTF_8);
+		Properties p = plainProps(runDir);
+		RunFolder rf = RunFolder.open(p);
+		Country country = new Country();
+		new City(country, GCODE, EPTCity.BIG3, ECity.UPPER50, 10.0, 0.5, 0.5, new LonLat(139.74, 35.68));
+		country.setStation(new Network(true, false));
+
+		PersonsTableAccessor.writeHouseholds(rf.householdsFile(GCODE), List.of(household("13101_1", 2, 0)));
+		PersonsTableAccessor.writePersons(rf.personsFile(GCODE), List.of(
+				new PersonRow(PID, "13101_1", GCODE, 4, 2, 0, "child", 11, 0, 0,
+						"school", 139.7500000, 35.6800000, GCODE, 1.0)));
+		ActivityHandoffAccessor.write(
+				rf.activitiesFile(1L, GCODE),
+				rf.daysInFile(1L, GCODE),
+				List.of(new PersonDayInput(PID, 11, 0, List.of(
+						new ActivityRow(PID, 1, 0L, 1, 139.7400000, 35.6800000, "home", 0),
+						new ActivityRow(PID, 2, 32400L, 3, 139.7500000, 35.6800000, "school", 0),
+						new ActivityRow(PID, 3, 46800L, 100, 139.8000000, 35.6800000, "shop", 0),
+						new ActivityRow(PID, 4, 57600L, 1, 139.7400000, 35.6800000, "home", 0)))));
+
+		TripGenerator.PlainRunResult res = TripGenerator.generatePlain(rf, p, 1L, country, modes, -1);
+		assertEquals(1L, res.failureCounts().failureCount(GCODE, "no_usable_mode"));
+		assertEquals(1L, res.failureCounts().failureCountByCarAccess(GCODE, "no_usable_mode", false));
+		assertEquals(0L, res.failureCounts().failureCountByCarAccess(GCODE, "no_usable_mode", true));
+		assertEquals(0L, res.cities().get(GCODE).personsEndingAwayFromHome());
+
+		List<String[]> stays = readCsvRows(rf.plainTablesDir(1L).resolve("stays/13/stays_13101.csv"));
+		assertEquals(3, stays.size());
+		assertEquals("home", stays.get(0)[5]);
+		assertEquals("school", stays.get(1)[5]);
+		assertEquals("home", stays.get(2)[5]);
+		assertEquals("86400", stays.get(2)[8]);
+
+		List<String[]> trips = readCsvRows(rf.plainTablesDir(1L).resolve("trips/13/trips_13101.csv"));
+		assertEquals(2, trips.size());
+		assertEquals("1", trips.get(0)[6]); // WALK out
+		assertEquals("1", trips.get(1)[6]); // WALK home
+		assertEquals("0", trips.get(1)[10]); // fallback == 0 (normal walk home!)
+
+		List<String[]> legs = readCsvRows(rf.plainTablesDir(1L).resolve("legs/13/legs_13101.csv"));
+		assertEquals(2, legs.size());
+		assertEquals("139.7500000", legs.get(1)[5]);
+		assertEquals("139.7400000", legs.get(1)[7]);
+	}
+}

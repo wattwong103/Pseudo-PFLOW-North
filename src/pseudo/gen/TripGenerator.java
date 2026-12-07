@@ -55,6 +55,7 @@ import pseudo.core.Stay;
 import pseudo.core.Stream;
 import pseudo.core.Streams;
 import pseudo.core.TablesWriter;
+import pseudo.core.TripHomeFallback;
 import pseudo.core.TripRow;
 import pseudo.core.VehicleRule;
 import pseudo.res.Activity;
@@ -84,7 +85,7 @@ public class TripGenerator {
 
 	private final double MAX_WALK_DISTANCE;
 	private final double MAX_SEARCH_STATAION_DISTANCE;
-	private final int drivingAge;
+	private final ModeMenu.Limits limits;
 	private final long maxTimeS;
 
 
@@ -101,7 +102,7 @@ public class TripGenerator {
 				? Double.parseDouble(prop.getProperty("max.walk.distance", "3000")) : 3000;
 		this.MAX_SEARCH_STATAION_DISTANCE = prop != null
 				? Double.parseDouble(prop.getProperty("max.station.search.distance", "5000")) : 5000;
-		this.drivingAge = ModeMenu.resolveDrivingAge(prop);
+		this.limits = prop != null ? ModeMenu.resolveLimits(prop) : ModeMenu.Limits.defaults();
 		this.maxTimeS = prop != null ? DayClock.resolveMaxTimeS(prop) : DayClock.DEFAULT_MAX_TIME_S;
 	}	
 	
@@ -474,22 +475,25 @@ public class TripGenerator {
 		}
 	}
 
-	private ModeOption pickMenuOrEmptyWalk(
-			List<Double> rawShares,
-			PersonRow person,
-			HouseholdRow household,
-			Set<ModeOption> closed,
-			Stream stream,
-			String gcode,
-			FailureCounts failureCounts) {
-		final List<Double> allowed;
-		try {
-			allowed = ModeMenu.allowed(rawShares, person, household, closed, drivingAge);
-		} catch (Roulette.NoWeight empty) {
-			failureCounts.note(gcode, "menu_empty_walk", 1L);
-			return ModeOption.WALK;
-		}
-		return modeAcs.getOption(Roulette.choice(allowed, stream.nextDouble()));
+	private static TripRow buildTripHomeFallback(
+			List<Stay> keptStays,
+			List<TripRow> keptTrips,
+			int curPurpose,
+			GLonLat curPoint,
+			String curPlaceKind,
+			int curPlaceFallback,
+			long curStartS,
+			ActivityRow next,
+			GLonLat dll,
+			Properties prop) {
+		Stay fromStay = new Stay(curPurpose, curPoint, curPlaceKind, curPlaceFallback, curStartS, curStartS);
+		Stay homeStay = new Stay(
+				next.purpose(), dll, next.placeKind(), next.placeFallback(),
+				next.transitionS(), next.transitionS());
+		List<Stay> staysThroughFrom = new ArrayList<>(keptStays.size() + 1);
+		staysThroughFrom.addAll(keptStays);
+		staysThroughFrom.add(fromStay);
+		return TripHomeFallback.make(staysThroughFrom, keptTrips, fromStay, homeStay, next.transitionS(), prop);
 	}
 
 	PersonDay buildPlainPersonDay(
@@ -611,8 +615,7 @@ public class TripGenerator {
 				ModeOption roundMainTook = null;
 				ModeOption roundRailAccTook = null;
 				Node roundRailStation = null;
-				boolean noteParkedNoRail = false;
-				boolean noteParkedNoRailSameStation = false;
+				boolean noteTripHomeFallback = false;
 
 				if (fixedOpt != null) {
 					long dur = DayClock.legDuration(
@@ -630,58 +633,76 @@ public class TripGenerator {
 					boolean accOnStation = false;
 					double accDist = 0.0;
 					List<Double> accAllowed = null;
+					GLonLat st1 = null;
+					GLonLat st2 = null;
+					long dur2 = 0L;
+					long dur3 = 0L;
 					boolean railAvailable = station1 != null && !sameStation;
 					if (railAvailable) {
-						accOnStation = DayClock.sameFormattedPoint(
-								oll.getLon(), oll.getLat(), station1.getLon(), station1.getLat());
-						if (!accOnStation) {
+						st1 = new GLonLat(station1.getLon(), station1.getLat(), gcode);
+						st2 = new GLonLat(homeStation.getLon(), homeStation.getLat(), gcode);
+						accOnStation = DayClock.sameFormattedPoint(oll, st1);
+						double railDist = DistanceUtils.distance(station1, homeStation);
+						dur2 = DayClock.legDuration(
+								st1, st2, (long) (railDist / Speed.get(ModeOption.RAIL.transport(), prop)));
+						boolean egrOnStation = DayClock.sameFormattedPoint(st2, dll);
+						double egrDist = egrOnStation ? 0.0 : DistanceUtils.distance(homeStation, dll);
+						dur3 = DayClock.legDuration(
+								st2, dll, egrOnStation ? 0L : (long) (egrDist / Speed.get(parkedOpt.transport(), prop)));
+						long minRailDur = (accOnStation ? 0L : 1L) + dur2 + dur3;
+						long maxPossibleDepS = Math.max(minTimeS, Math.max(0L, next.transitionS() - minRailDur));
+						if (maxPossibleDepS < limits.trainServiceStartS()) {
+							railAvailable = false;
+						} else if (!accOnStation) {
 							accDist = DistanceUtils.distance(oll, station1);
 							List<Double> accRaw = lookupModeShares(
 									cityType, gender, tPurpose, age, accDist, gcode, failureCounts);
 							Set<ModeOption> farClosed = VehicleRule.closedForEnd(
 									VehicleRule.FAR_END_OPTIONS, Collections.emptySet());
 							try {
-								accAllowed = ModeMenu.allowed(accRaw, person, household, farClosed, drivingAge);
+								accAllowed = ModeMenu.allowed(
+										accRaw, person, household, farClosed, limits, accDist, null);
 							} catch (Roulette.NoWeight noFarAccess) {
 								railAvailable = false;
 							}
 						}
 					}
 
+					ModeOption chosenAccOpt = null;
+					long dur1 = 0L;
 					if (railAvailable) {
-						ModeOption accOpt = accOnStation
+						chosenAccOpt = accOnStation
 								? ModeOption.WALK
 								: modeAcs.getOption(Roulette.choice(accAllowed, stream.nextDouble()));
-						GLonLat st1 = new GLonLat(station1.getLon(), station1.getLat(), gcode);
-						GLonLat st2 = new GLonLat(homeStation.getLon(), homeStation.getLat(), gcode);
-						long dur1 = DayClock.legDuration(
-								oll, st1, accOnStation ? 0L : (long) (accDist / Speed.get(accOpt.transport(), prop)));
-						double railDist = DistanceUtils.distance(station1, homeStation);
-						long dur2 = DayClock.legDuration(
-								st1, st2, (long) (railDist / Speed.get(ModeOption.RAIL.transport(), prop)));
-						boolean egrOnStation = DayClock.sameFormattedPoint(st2, dll);
-						double egrDist = egrOnStation ? 0.0 : DistanceUtils.distance(homeStation, dll);
-						long dur3 = DayClock.legDuration(
-								st2, dll, egrOnStation ? 0L : (long) (egrDist / Speed.get(parkedOpt.transport(), prop)));
+						dur1 = DayClock.legDuration(
+								oll, st1, accOnStation ? 0L : (long) (accDist / Speed.get(chosenAccOpt.transport(), prop)));
+						long candidateRailDur = dur1 + dur2 + dur3;
+						long finalRailDepS = Math.max(minTimeS, Math.max(0L, next.transitionS() - candidateRailDur));
+						if (finalRailDepS < limits.trainServiceStartS()) {
+							railAvailable = false;
+						}
+					}
 
+					if (railAvailable) {
 						chosenMode = ETransport.TRAIN.getId();
 						chosenCarRole = null;
 						chosenFallback = 0;
 						travelTime = dur1 + dur2 + dur3;
 						legSpecs = List.of(
-								new LegSpec(accOpt.mainMode(), accOpt.carRole(), oll, st1, dur1),
+								new LegSpec(chosenAccOpt.mainMode(), chosenAccOpt.carRole(), oll, st1, dur1),
 								new LegSpec(ETransport.TRAIN.getId(), null, st1, st2, dur2),
 								new LegSpec(parkedOpt.mainMode(), parkedOpt.carRole(), st2, dll, dur3));
 					} else {
-						noteParkedNoRail = true;
-						noteParkedNoRailSameStation = sameStation;
-						long dur = DayClock.legDuration(
-								oll, dll, (long) (distance / Speed.get(ModeOption.RAIL.transport(), prop)));
-						chosenMode = ETransport.TRAIN.getId();
-						chosenCarRole = null;
+						TripRow fb = buildTripHomeFallback(
+								keptStays, keptTrips, curPurpose, curPoint, curPlaceKind, curPlaceFallback,
+								curStartS, next, dll, prop);
+						long fbDur = fb.arrS() - fb.depS();
+						noteTripHomeFallback = true;
+						chosenMode = fb.mode();
+						chosenCarRole = fb.carRole();
 						chosenFallback = 1;
-						travelTime = dur;
-						legSpecs = List.of(new LegSpec(ETransport.TRAIN.getId(), null, oll, dll, dur));
+						travelTime = fbDur;
+						legSpecs = List.of(new LegSpec(fb.mode(), fb.carRole(), oll, dll, fbDur));
 					}
 				} else {
 					Node station1 = nearestStation(station, oll.getLon(), oll.getLat(), MAX_SEARCH_STATAION_DISTANCE);
@@ -690,19 +711,47 @@ public class TripGenerator {
 							cityType, gender, tPurpose, age, distance, gcode, failureCounts);
 					Set<ModeOption> mainClosed = EnumSet.noneOf(ModeOption.class);
 					mainClosed.addAll(vehicleClosed);
-					if (station1 == null || station2 == null || station1.getNodeID().equals(station2.getNodeID())) {
-						mainClosed.add(ModeOption.RAIL);
-					}
-					ModeOption nextOption = pickMenuOrEmptyWalk(
-							mainRawShares, person, household, mainClosed, stream, gcode, failureCounts);
 
+					boolean stationsDiffer = station1 != null
+							&& station2 != null
+							&& !station1.getNodeID().equals(station2.getNodeID());
+					GLonLat st1 = null;
+					GLonLat st2 = null;
 					boolean accOnStation = false;
 					boolean egrOnStation = false;
-					List<Double> accAllowed = null;
-					List<Double> egrAllowed = null;
-					double accDist = 0.0;
-					double egrDist = 0.0;
-					if (nextOption == ModeOption.RAIL) {
+					long dur2 = 0L;
+					Long railDepHint = null;
+					if (!stationsDiffer) {
+						mainClosed.add(ModeOption.RAIL);
+					} else {
+						st1 = new GLonLat(station1.getLon(), station1.getLat(), gcode);
+						st2 = new GLonLat(station2.getLon(), station2.getLat(), gcode);
+						accOnStation = DayClock.sameFormattedPoint(oll, st1);
+						egrOnStation = DayClock.sameFormattedPoint(st2, dll);
+						double railDist = DistanceUtils.distance(station1, station2);
+						dur2 = DayClock.legDuration(
+								st1, st2, (long) (railDist / Speed.get(ModeOption.RAIL.transport(), prop)));
+						long minRailDur = (accOnStation ? 0L : 1L) + dur2 + (egrOnStation ? 0L : 1L);
+						railDepHint = Long.valueOf(
+								Math.max(minTimeS, Math.max(0L, next.transitionS() - minRailDur)));
+					}
+
+					ModeOption nextOption = null;
+					ModeOption chosenAccOpt = null;
+					ModeOption chosenEgrOpt = null;
+					long dur1 = 0L;
+					long dur3 = 0L;
+					boolean emptyMenu = false;
+
+					try {
+						List<Double> mainAllowed = ModeMenu.allowed(
+								mainRawShares, person, household, mainClosed, limits, distance, railDepHint);
+						nextOption = modeAcs.getOption(Roulette.choice(mainAllowed, stream.nextDouble()));
+					} catch (Roulette.NoWeight noMainOption) {
+						emptyMenu = true;
+					}
+
+					if (!emptyMenu && nextOption == ModeOption.RAIL) {
 						Set<ModeOption> accEndOptions = leavesHome
 								? VehicleRule.HOME_END_OPTIONS
 								: VehicleRule.FAR_END_OPTIONS;
@@ -712,16 +761,8 @@ public class TripGenerator {
 						Set<ModeOption> accClosed = VehicleRule.closedForEnd(accEndOptions, vehicleClosed);
 						Set<ModeOption> egrClosed = VehicleRule.closedForEnd(egrEndOptions, vehicleClosed);
 
-						accOnStation = DayClock.sameFormattedPoint(
-								oll.getLon(), oll.getLat(), station1.getLon(), station1.getLat());
-						egrOnStation = DayClock.sameFormattedPoint(
-								station2.getLon(), station2.getLat(), dll.getLon(), dll.getLat());
-						if (!accOnStation) {
-							accDist = DistanceUtils.distance(oll, station1);
-						}
-						if (!egrOnStation) {
-							egrDist = DistanceUtils.distance(station2, dll);
-						}
+						double accDist = accOnStation ? 0.0 : DistanceUtils.distance(oll, station1);
+						double egrDist = egrOnStation ? 0.0 : DistanceUtils.distance(station2, dll);
 						List<Double> accRaw = accOnStation
 								? null
 								: lookupModeShares(cityType, gender, tPurpose, age, accDist, gcode, failureCounts);
@@ -729,20 +770,65 @@ public class TripGenerator {
 								? null
 								: lookupModeShares(cityType, gender, tPurpose, age, egrDist, gcode, failureCounts);
 						try {
-							if (!accOnStation) {
-								accAllowed = ModeMenu.allowed(accRaw, person, household, accClosed, drivingAge);
+							List<Double> accAllowed = accOnStation
+									? null
+									: ModeMenu.allowed(accRaw, person, household, accClosed, limits, accDist, null);
+							List<Double> egrAllowed = egrOnStation
+									? null
+									: ModeMenu.allowed(egrRaw, person, household, egrClosed, limits, egrDist, null);
+
+							chosenAccOpt = accOnStation
+									? ModeOption.WALK
+									: modeAcs.getOption(Roulette.choice(accAllowed, stream.nextDouble()));
+							dur1 = DayClock.legDuration(
+									oll, st1, accOnStation
+											? 0L
+											: (long) (accDist / Speed.get(chosenAccOpt.transport(), prop)));
+
+							chosenEgrOpt = egrOnStation
+									? ModeOption.WALK
+									: modeAcs.getOption(Roulette.choice(egrAllowed, stream.nextDouble()));
+							dur3 = DayClock.legDuration(
+									st2, dll, egrOnStation
+											? 0L
+											: (long) (egrDist / Speed.get(chosenEgrOpt.transport(), prop)));
+
+							long candidateRailDur = dur1 + dur2 + dur3;
+							long finalRailDepS = Math.max(
+									minTimeS, Math.max(0L, next.transitionS() - candidateRailDur));
+							if (finalRailDepS < limits.trainServiceStartS()) {
+								throw new Roulette.NoWeight("Rail final departure before train.service.start");
 							}
-							if (!egrOnStation) {
-								egrAllowed = ModeMenu.allowed(egrRaw, person, household, egrClosed, drivingAge);
-							}
-						} catch (Roulette.NoWeight noStationLeg) {
+						} catch (Roulette.NoWeight railUnavailable) {
 							mainClosed.add(ModeOption.RAIL);
-							nextOption = pickMenuOrEmptyWalk(
-									mainRawShares, person, household, mainClosed, stream, gcode, failureCounts);
+							try {
+								List<Double> fallbackMainAllowed = ModeMenu.allowed(
+										mainRawShares, person, household, mainClosed, limits, distance, null);
+								nextOption = modeAcs.getOption(
+										Roulette.choice(fallbackMainAllowed, stream.nextDouble()));
+							} catch (Roulette.NoWeight noRemainingOption) {
+								emptyMenu = true;
+							}
 						}
 					}
 
-					if (nextOption != ModeOption.RAIL) {
+					if (emptyMenu) {
+						if (!reachesHome) {
+							droppedCount++;
+							failureCounts.add(gcode, "no_usable_mode", person.personId, person.carAccess == 1);
+							continue;
+						}
+						TripRow fb = buildTripHomeFallback(
+								keptStays, keptTrips, curPurpose, curPoint, curPlaceKind, curPlaceFallback,
+								curStartS, next, dll, prop);
+						long fbDur = fb.arrS() - fb.depS();
+						noteTripHomeFallback = true;
+						chosenMode = fb.mode();
+						chosenCarRole = fb.carRole();
+						chosenFallback = 1;
+						travelTime = fbDur;
+						legSpecs = List.of(new LegSpec(fb.mode(), fb.carRole(), oll, dll, fbDur));
+					} else if (nextOption != ModeOption.RAIL) {
 						roundMainTook = nextOption;
 						long dur = DayClock.legDuration(
 								oll, dll, (long) (distance / Speed.get(nextOption.transport(), prop)));
@@ -752,36 +838,20 @@ public class TripGenerator {
 						travelTime = dur;
 						legSpecs = List.of(new LegSpec(chosenMode, chosenCarRole, oll, dll, dur));
 					} else {
-						ModeOption accOpt = accOnStation
-								? ModeOption.WALK
-								: modeAcs.getOption(Roulette.choice(accAllowed, stream.nextDouble()));
 						if (leavesHome) {
-							roundRailAccTook = accOpt;
+							roundRailAccTook = chosenAccOpt;
 							roundRailStation = station1;
 						} else {
 							roundMainTook = ModeOption.RAIL;
 						}
-						GLonLat st1 = new GLonLat(station1.getLon(), station1.getLat(), gcode);
-						GLonLat st2 = new GLonLat(station2.getLon(), station2.getLat(), gcode);
-						long dur1 = DayClock.legDuration(
-								oll, st1, accOnStation ? 0L : (long) (accDist / Speed.get(accOpt.transport(), prop)));
-						double railDist = DistanceUtils.distance(station1, station2);
-						long dur2 = DayClock.legDuration(
-								st1, st2, (long) (railDist / Speed.get(ModeOption.RAIL.transport(), prop)));
-						ModeOption egrOpt = egrOnStation
-								? ModeOption.WALK
-								: modeAcs.getOption(Roulette.choice(egrAllowed, stream.nextDouble()));
-						long dur3 = DayClock.legDuration(
-								st2, dll, egrOnStation ? 0L : (long) (egrDist / Speed.get(egrOpt.transport(), prop)));
-
 						chosenMode = ETransport.TRAIN.getId();
 						chosenCarRole = null;
 						chosenFallback = 0;
 						travelTime = dur1 + dur2 + dur3;
 						legSpecs = List.of(
-								new LegSpec(accOpt.mainMode(), accOpt.carRole(), oll, st1, dur1),
+								new LegSpec(chosenAccOpt.mainMode(), chosenAccOpt.carRole(), oll, st1, dur1),
 								new LegSpec(ETransport.TRAIN.getId(), null, st1, st2, dur2),
-								new LegSpec(egrOpt.mainMode(), egrOpt.carRole(), st2, dll, dur3));
+								new LegSpec(chosenEgrOpt.mainMode(), chosenEgrOpt.carRole(), st2, dll, dur3));
 					}
 				}
 
@@ -812,11 +882,8 @@ public class TripGenerator {
 				if (depS > plannedDep) {
 					movedLaterCount++;
 				}
-				if (noteParkedNoRail) {
-					failureCounts.note(gcode, "parked_vehicle_no_rail", 1L);
-					if (noteParkedNoRailSameStation) {
-						failureCounts.note(gcode, "parked_vehicle_no_rail_same_station", 1L);
-					}
+				if (noteTripHomeFallback) {
+					failureCounts.note(gcode, "trip_home_fallback", 1L);
 				}
 				if (startsRound) {
 					vehicleRule.leaveHome();
@@ -947,7 +1014,7 @@ public class TripGenerator {
 			throw new IllegalArgumentException("run.number must be >= 0, got " + runNumber);
 		}
 		Speed.get(ETransport.BUS, prop);
-		ModeMenu.resolveDrivingAge(prop);
+		ModeMenu.resolveLimits(prop);
 		DayClock.resolveMaxTimeS(prop);
 		validateTargetActivitiesFiles(run, runNumber, -1);
 		if (Files.exists(run.dir().resolve(".plain_" + runNumber + ".started"))) {
@@ -974,7 +1041,7 @@ public class TripGenerator {
 		Objects.requireNonNull(japan, "japan");
 		Objects.requireNonNull(modeAcs, "modeAcs");
 		Speed.get(ETransport.BUS, prop);
-		ModeMenu.resolveDrivingAge(prop);
+		ModeMenu.resolveLimits(prop);
 		DayClock.resolveMaxTimeS(prop);
 		return generatePlain(
 				run, prop, runNumber, japan, modeAcs, prefFilter,
@@ -998,7 +1065,7 @@ public class TripGenerator {
 			throw new IllegalArgumentException("run.number must be >= 0, got " + runNumber);
 		}
 		Speed.get(ETransport.BUS, prop);
-		ModeMenu.resolveDrivingAge(prop);
+		ModeMenu.resolveLimits(prop);
 		DayClock.resolveMaxTimeS(prop);
 
 		List<Path> targetFiles = validateTargetActivitiesFiles(run, runNumber, prefFilter);
@@ -1236,7 +1303,7 @@ public class TripGenerator {
 			throw new IllegalStateException("run.number must be >= 0: " + runNumber);
 		}
 		Speed.get(ETransport.BUS, prop);
-		ModeMenu.resolveDrivingAge(prop);
+		ModeMenu.resolveLimits(prop);
 		DayClock.resolveMaxTimeS(prop);
 		validateTargetActivitiesFiles(run, runNumber, prefFilter);
 		if (Files.exists(run.dir().resolve(".plain_" + runNumber + ".started"))) {

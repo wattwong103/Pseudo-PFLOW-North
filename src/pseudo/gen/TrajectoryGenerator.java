@@ -29,9 +29,9 @@ import jp.ac.ut.csis.pflow.routing4.res.Link;
 import jp.ac.ut.csis.pflow.routing4.res.Network;
 import jp.ac.ut.csis.pflow.routing4.res.Node;
 import jp.ac.ut.csis.pflow.routing4.res.Route;
-import network.DrmLoader;
 import network.RailLoader;
 import pseudo.acs.PersonAccessor;
+import pseudo.core.RoadNetworks;
 import pseudo.res.ETransport;
 import pseudo.res.Person;
 import pseudo.res.SPoint;
@@ -300,10 +300,10 @@ public class TrajectoryGenerator {
 			File prefDir = new File(outputDir, String.valueOf(i));
 			System.out.println("Start prefecture:"+i+prefDir.mkdirs());
 			// load road network
-			String roadFile = String.format("%sdrm_%02d.tsv", roaddir, i);
-			Network road = DrmLoader.load(roadFile);
+			List<String> roadPrefs = RoadNetworks.neighbours(String.valueOf(i), prop);
+			Network road = RoadNetworks.load(Paths.get(roaddir), roadPrefs);
 			//System.out.println("prefecture: " + i);
-			System.out.println(roadFile + " with links #: " + road.linkCount());
+			System.out.println(roaddir + " prefs " + roadPrefs + " with links #: " + road.linkCount());
 			
 			Map<String, List<File>> map = new TreeMap<>();
 

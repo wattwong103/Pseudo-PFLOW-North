@@ -53,6 +53,8 @@ import pseudo.core.ModeOption;
 import pseudo.core.PersonDay;
 import pseudo.core.PointFormat;
 import pseudo.core.RailNetwork;
+import pseudo.core.RoadNetworks;
+import pseudo.core.RoadRouteIndex;
 import pseudo.core.RunFolder;
 import pseudo.core.Stay;
 import pseudo.core.Stream;
@@ -93,6 +95,8 @@ public class TripGenerator {
 	private final BusStops busStops;
 	private final double maxBusStopSearchDistance;
 	private final RailNetwork railNetwork;
+	private final RoadRouteIndex roadRoutes;
+	private final double roadSearchDistanceM;
 
 
 	public TripGenerator(Country japan, ModeAccessor modeAcs) {
@@ -100,7 +104,7 @@ public class TripGenerator {
 	}
 
 	public TripGenerator(Country japan, ModeAccessor modeAcs, Properties prop) {
-		this(japan, modeAcs, prop, null, null);
+		this(japan, modeAcs, prop, null, null, null);
 	}
 
 	public TripGenerator(
@@ -109,6 +113,16 @@ public class TripGenerator {
 			Properties prop,
 			BusStops busStops,
 			RailNetwork railNetwork) {
+		this(japan, modeAcs, prop, busStops, railNetwork, null);
+	}
+
+	public TripGenerator(
+			Country japan,
+			ModeAccessor modeAcs,
+			Properties prop,
+			BusStops busStops,
+			RailNetwork railNetwork,
+			RoadRouteIndex roadRoutes) {
 		super();
 		this.japan = japan;
 		this.modeAcs = modeAcs;
@@ -126,6 +140,11 @@ public class TripGenerator {
 			this.maxBusStopSearchDistance = BusStops.DEFAULT_MAX_SEARCH_DISTANCE_M;
 		}
 		this.railNetwork = railNetwork;
+		if (prop != null) {
+			RoadRouteIndex.resolveRoadTimeEnabled(prop);
+		}
+		this.roadRoutes = roadRoutes;
+		this.roadSearchDistanceM = RoadRouteIndex.resolveSearchDistanceM(prop);
 	}	
 	
 	protected double getRandom() {
@@ -634,16 +653,29 @@ public class TripGenerator {
 				final int chosenFallback;
 				final long travelTime;
 				final List<LegSpec> legSpecs;
+				Double chosenRouteM = null;
 				ModeOption roundMainTook = null;
 				ModeOption roundRailAccTook = null;
 				Node roundRailStation = null;
 				boolean noteTripHomeFallback = false;
 				boolean noteRailNoNetworkRoute = false;
 				boolean noteBusClosed = false;
+				boolean noteRoadNoRoute = false;
 
 				if (fixedOpt != null) {
+					double effectiveDist = distance;
+					if (roadRoutes != null) {
+						Double routed = roadRoutes.routeDistanceM(
+								oll.getLon(), oll.getLat(), dll.getLon(), dll.getLat(), roadSearchDistanceM);
+						if (routed != null) {
+							chosenRouteM = routed;
+							effectiveDist = routed.doubleValue();
+						} else {
+							noteRoadNoRoute = true;
+						}
+					}
 					long dur = DayClock.legDuration(
-							oll, dll, (long) (distance / Speed.get(fixedOpt.transport(), prop)));
+							oll, dll, (long) (effectiveDist / Speed.get(fixedOpt.transport(), prop)));
 					chosenMode = fixedOpt.mainMode();
 					chosenCarRole = fixedOpt.carRole();
 					chosenFallback = 0;
@@ -922,8 +954,20 @@ public class TripGenerator {
 								new LegSpec(ETransport.WALK.getId(), null, busStop2, dll, durWalk2));
 					} else if (nextOption != ModeOption.RAIL) {
 						roundMainTook = nextOption;
+						double effectiveDist = distance;
+						boolean isRoadMode = nextOption != ModeOption.BUS;
+						if (roadRoutes != null && isRoadMode) {
+							Double routed = roadRoutes.routeDistanceM(
+									oll.getLon(), oll.getLat(), dll.getLon(), dll.getLat(), roadSearchDistanceM);
+							if (routed != null) {
+								chosenRouteM = routed;
+								effectiveDist = routed.doubleValue();
+							} else {
+								noteRoadNoRoute = true;
+							}
+						}
 						long dur = DayClock.legDuration(
-								oll, dll, (long) (distance / Speed.get(nextOption.transport(), prop)));
+								oll, dll, (long) (effectiveDist / Speed.get(nextOption.transport(), prop)));
 						chosenMode = nextOption.mainMode();
 						chosenCarRole = nextOption.carRole();
 						chosenFallback = 0;
@@ -984,6 +1028,9 @@ public class TripGenerator {
 				if (noteBusClosed) {
 					failureCounts.note(gcode, "bus_closed", 1L);
 				}
+				if (noteRoadNoRoute) {
+					failureCounts.note(gcode, "road_no_route", 1L);
+				}
 				if (startsRound) {
 					vehicleRule.leaveHome();
 					inRound = true;
@@ -1013,7 +1060,7 @@ public class TripGenerator {
 				int toSeq = fromSeq + 1;
 				keptTrips.add(new TripRow(
 						fromSeq, toSeq, depS, arrS, chosenMode, chosenCarRole,
-						distance, null, chosenFallback, stampedLegs));
+						distance, chosenRouteM, chosenFallback, stampedLegs));
 
 				curPurpose = next.purpose();
 				curPoint = dll;
@@ -1159,6 +1206,8 @@ public class TripGenerator {
 		ModeMenu.resolveLimits(prop);
 		DayClock.resolveMaxTimeS(prop);
 		BusStops.resolveMaxSearchDistanceM(prop);
+		boolean roadTimeEnabled = RoadRouteIndex.resolveRoadTimeEnabled(prop);
+		RoadRouteIndex.resolveSearchDistanceM(prop);
 		List<Path> targetFiles = validateTargetActivitiesFiles(run, runNumber, prefFilter);
 		if (Files.exists(run.dir().resolve(".plain_" + runNumber + ".started"))) {
 			run.claimPlain(runNumber);
@@ -1168,15 +1217,25 @@ public class TripGenerator {
 		Path busStopDir = resolveBusStopDir(prop, inputDir);
 		Path networkDir = resolveNetworkDir(prop, inputDir);
 
-		BusStops busStops = BusStops.load(busStopDir, targetPrefectures(targetFiles));
+		List<String> targetPrefs = targetPrefectures(targetFiles);
+		BusStops busStops = BusStops.load(busStopDir, targetPrefs);
 		RailNetwork railNetwork = RailNetwork.load(networkDir.resolve("railnetwork.tsv"));
+		RoadRouteIndex roadRoutes = null;
+		if (roadTimeEnabled) {
+			Set<String> roadPrefs = new LinkedHashSet<>();
+			for (String pref : targetPrefs) {
+				roadPrefs.addAll(RoadNetworks.neighbours(pref, prop));
+			}
+			roadRoutes = RoadRouteIndex.of(RoadNetworks.load(networkDir, new ArrayList<>(roadPrefs)));
+		}
 
 		Country country = new Country();
 		DataAccessor.loadCityData(inputDir.resolve("city_boundary.csv").toString(), country);
 		Network station = DataAccessor.loadLocationData(inputDir.resolve("base_station.csv").toString());
 		country.setStation(station);
 		ModeAccessor modeAccessor = new ModeAccessor(inputDir.resolve("act_transport.csv").toString());
-		TripGenerator generator = new TripGenerator(country, modeAccessor, prop, busStops, railNetwork);
+		TripGenerator generator = new TripGenerator(
+				country, modeAccessor, prop, busStops, railNetwork, roadRoutes);
 		return generatePlain(run, prop, runNumber, country, modeAccessor, prefFilter, generator);
 	}
 

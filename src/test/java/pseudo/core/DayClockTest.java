@@ -232,7 +232,9 @@ public class DayClockTest {
 		PersonDay day = new PersonDay(PID, 21, 0, List.of(s1, s2, s3), List.of(t1, t2));
 		DayClock.ClockResult res = DayClock.settle(day, MAX_TIME_S);
 
-		assertEquals(2, res.movedLater()); // t1 moved -500 -> 0; t2 moved 800 -> 1000
+		// t2 moved 800 -> 1000 by t1's arrival: counted. t1 -500 -> 0 is the dep_s >= 0 rule, not a move
+		// (design 6.2 counts the moves made where a trip would overrun; S3 fix round, job C item 6; was 2).
+		assertEquals(1, res.movedLater());
 		assertEquals(0L, day.stays().get(0).startS());
 		assertEquals(0L, day.stays().get(0).endS());
 		assertEquals(0L, day.trips().get(0).depS());
@@ -374,30 +376,53 @@ public class DayClockTest {
 	}
 
 	@Test
-	public void only_the_last_trip_may_pass_midnight() {
-		// Case A: Non-home trip arriving at 87000 (> 86400) before a trip home is dropped,
-		// while the subsequent trip home arriving at 88800 is the last trip and is kept!
-		Stay s1 = new Stay(1, HOME, "home", 0, 0L, 70000L);
-		Stay s2 = new Stay(2, WORK, "work", 0, 72000L, 85500L);
-		Stay s3 = new Stay(100, SHOP, "shop", 0, 87000L, 87000L);
-		Stay s4 = new Stay(1, HOME, "home", 0, 88800L, 88800L);
+	public void only_the_last_trip_may_pass_midnight(@TempDir Path tmp) throws IOException {
+		// Case A, through TripGenerator (S3 fix round, job C item 5; replaces a direct DayClock.settle case whose
+		// expected 88800 came from the dropped stay's stale Shop -> Home duration). Home -> Work arrives at 85900;
+		// Work -> Shop is pushed to depart at 85900 and would arrive after 86400, so Shop is dropped; the trip home
+		// is built from Work, pushed to depart at 85900, and keeps its true arrival after midnight.
+		ModeAccessor driverOnly = writeUniformModeTable(tmp.resolve("drv_midnight.csv"), 0, 0, 1.0, 0, 0, 0, 0);
+		Path runDir = tmp.resolve("run_last_trip_midnight");
+		Files.createDirectories(runDir);
+		Files.writeString(runDir.resolve("run_facts.start.json"), "{\"clean\":true}\n", StandardCharsets.UTF_8);
+		Properties p = plainProps(runDir);
+		RunFolder rf = RunFolder.open(p);
+		Country country = new Country();
+		new City(country, GCODE, EPTCity.BIG3, ECity.UPPER50, 10.0, 0.5, 0.5, new LonLat(139.74, 35.68));
+		country.setStation(new Network(true, false));
+		GLonLat shopFar = new GLonLat(139.8500000, 35.7200000, GCODE);
+		double carMps = pseudo.res.Speed.get(pseudo.res.ETransport.CAR, p);
+		long tWorkShop = (long) (jp.ac.ut.csis.pflow.geom2.DistanceUtils.distance(WORK, shopFar) / carMps);
+		long tWorkHome = (long) (jp.ac.ut.csis.pflow.geom2.DistanceUtils.distance(WORK, HOME) / carMps);
+		assertTrue(85900L + tWorkShop > 86400L, "Work -> Shop must miss midnight");
+		assertTrue(86300L - tWorkHome < 85900L && 85900L + tWorkHome > 86400L,
+				"the trip home must be pushed to 85900 and pass midnight");
 
-		TripRow t1 = new TripRow(1, 2, 70000L, 72000L, 3, "driver", 3600.0, null, 0,
-				List.of(new LegRow(3, "driver", HOME, WORK, 70000L, 72000L)));
-		TripRow t2 = new TripRow(2, 3, 85500L, 87000L, 3, "driver", 3000.0, null, 0,
-				List.of(new LegRow(3, "driver", WORK, SHOP, 85500L, 87000L)));
-		TripRow t3 = new TripRow(3, 4, 85800L, 88800L, 3, "driver", 3600.0, null, 0,
-				List.of(new LegRow(3, "driver", SHOP, HOME, 85800L, 88800L)));
+		PersonsTableAccessor.writeHouseholds(rf.householdsFile(GCODE), List.of(
+				new HouseholdRow("13101_1", GCODE, 139.7400000, 35.6800000, 16, 1, 1)));
+		PersonsTableAccessor.writePersons(rf.personsFile(GCODE), List.of(
+				new PersonRow(PID, "13101_1", GCODE, 35, 1, 35, "head", 21, 1, 0,
+						"work", 139.7800000, 35.6800000, GCODE, 1.0)));
+		ActivityHandoffAccessor.write(
+				rf.activitiesFile(1L, GCODE),
+				rf.daysInFile(1L, GCODE),
+				List.of(new PersonDayInput(PID, 21, 0, List.of(
+						new ActivityRow(PID, 1, 0L, 1, 139.7400000, 35.6800000, "home", 0),
+						new ActivityRow(PID, 2, 85900L, 2, 139.7800000, 35.6800000, "work", 0),
+						new ActivityRow(PID, 3, 86000L, 100, 139.8500000, 35.7200000, "shop", 0),
+						new ActivityRow(PID, 4, 86300L, 1, 139.7400000, 35.6800000, "home", 0)))));
 
-		PersonDay day = new PersonDay(PID, 21, 0, List.of(s1, s2, s3, s4), List.of(t1, t2, t3));
-		DayClock.ClockResult res = DayClock.settle(day, MAX_TIME_S);
-
-		assertEquals(1, res.droppedActivities());
-		assertEquals(2, day.trips().size());
-		assertTrue(day.trips().get(0).arrS() <= 86400L);
-		assertEquals(88800L, day.trips().get(1).arrS());
-		// Verify leg continuity from Work -> Home after dropping Shop
-		assertEquals(PointFormat.lonLat(WORK.getLon()), PointFormat.lonLat(day.trips().get(1).legs().get(0).from().getLon()));
+		TripGenerator.PlainRunResult runRes = TripGenerator.generatePlain(rf, p, 1L, country, driverOnly, -1);
+		assertEquals(1L, runRes.failureCounts().failureCount(GCODE, "not_in_time"));
+		List<String[]> trips = readCsvRows(rf.plainTablesDir(1L).resolve("trips/13/trips_13101.csv"));
+		assertEquals(2, trips.size());
+		assertEquals("85900", trips.get(0)[5]); // Home -> Work, inside the day
+		assertEquals("85900", trips.get(1)[4]); // Work -> Home departs at the arrival at Work
+		assertEquals(Long.toString(85900L + tWorkHome), trips.get(1)[5]); // its own Work -> Home time
+		List<String[]> legs = readCsvRows(rf.plainTablesDir(1L).resolve("legs/13/legs_13101.csv"));
+		assertEquals("139.7800000", legs.get(1)[5]); // the trip home leaves from Work
+		List<String[]> days = readCsvRows(rf.plainTablesDir(1L).resolve("days/13/days_13101.csv"));
+		assertEquals("1", days.get(0)[3]); // Shop dropped
 
 		// Case B: If an earlier return home already arrived after midnight (87000), any later outing + return home
 		// is dropped / merged so NO stay or trip before the final one passes 86400!
@@ -425,6 +450,30 @@ public class DayClockTest {
 		assertTrue(dayB.stays().get(1).endS() <= 86400L);
 		assertEquals(87000L, dayB.stays().get(2).startS());
 		assertEquals(87000L, dayB.stays().get(2).endS());
+	}
+
+	/**
+	 * S3 fix round, job C item 5: after DayClock drops a stay, the next trip's legs and duration belong to the
+	 * dropped stay (Shop -> Home here), so settle refuses to re-time it from Work instead of using them.
+	 * The plain trip generator builds that trip afresh from the last kept stay and never hands settle such a day.
+	 */
+	@Test
+	public void settle_refuses_to_re_time_a_trip_from_a_stay_it_dropped() {
+		Stay s1 = new Stay(1, HOME, "home", 0, 0L, 70000L);
+		Stay s2 = new Stay(2, WORK, "work", 0, 72000L, 85500L);
+		Stay s3 = new Stay(100, SHOP, "shop", 0, 87000L, 87000L);
+		Stay s4 = new Stay(1, HOME, "home", 0, 88800L, 88800L);
+		TripRow t1 = new TripRow(1, 2, 70000L, 72000L, 3, "driver", 3600.0, null, 0,
+				List.of(new LegRow(3, "driver", HOME, WORK, 70000L, 72000L)));
+		TripRow t2 = new TripRow(2, 3, 85500L, 87000L, 3, "driver", 3000.0, null, 0,
+				List.of(new LegRow(3, "driver", WORK, SHOP, 85500L, 87000L)));
+		TripRow t3 = new TripRow(3, 4, 85800L, 88800L, 3, "driver", 3600.0, null, 0,
+				List.of(new LegRow(3, "driver", SHOP, HOME, 85800L, 88800L)));
+
+		PersonDay day = new PersonDay(PID, 21, 0, List.of(s1, s2, s3, s4), List.of(t1, t2, t3));
+		IllegalStateException ex = assertThrows(IllegalStateException.class, () -> DayClock.settle(day, MAX_TIME_S));
+		assertTrue(ex.getMessage().contains(Long.toString(PID)) && ex.getMessage().contains("dropped"),
+				"Expected the refusal to name the person and the dropped stay, got: " + ex.getMessage());
 	}
 
 	@Test
@@ -594,5 +643,95 @@ public class DayClockTest {
 			}
 		}
 		assertTrue(totalTrips > 0);
+	}
+
+	/**
+	 * S3 fix round, job C item 6. moved_later follows design 6.2: "Where a trip would overrun the next departure,
+	 * times are only ever moved later, never earlier; a stay may shrink to zero; how many were moved is counted."
+	 * It counts written trips whose departure the previous arrival pushed later. The separate rule dep_s >= 0
+	 * (a first trip whose planned departure is negative starts at 0) is not a move, and a stay at the same point
+	 * with no trip of its own has no departure to move.
+	 */
+	@Test
+	public void moved_later_counts_trips_pushed_by_the_previous_arrival_not_a_clamp_to_zero(@TempDir Path tmp)
+			throws IOException {
+		ModeAccessor driverOnly = writeUniformModeTable(tmp.resolve("drv_moved.csv"), 0, 0, 1.0, 0, 0, 0, 0);
+		Path runDir = tmp.resolve("run_moved_later");
+		Files.createDirectories(runDir);
+		Files.writeString(runDir.resolve("run_facts.start.json"), "{\"clean\":true}\n", StandardCharsets.UTF_8);
+		Properties p = plainProps(runDir);
+		RunFolder rf = RunFolder.open(p);
+		Country country = new Country();
+		new City(country, GCODE, EPTCity.BIG3, ECity.UPPER50, 10.0, 0.5, 0.5, new LonLat(139.74, 35.68));
+		country.setStation(new Network(true, false));
+
+		GLonLat home = new GLonLat(139.7400000, 35.6800000, GCODE);
+		GLonLat a = new GLonLat(139.7500000, 35.6800000, GCODE);
+		GLonLat b = new GLonLat(139.7600000, 35.6800000, GCODE);
+		double carMps = pseudo.res.Speed.get(pseudo.res.ETransport.CAR, p);
+		long tHA = (long) (jp.ac.ut.csis.pflow.geom2.DistanceUtils.distance(home, a) / carMps);
+		long tAB = (long) (jp.ac.ut.csis.pflow.geom2.DistanceUtils.distance(a, b) / carMps);
+		assertTrue(tHA > 100L && tAB > 120L, "the moves below need car times above 100 s and 120 s");
+
+		long pClamp = PID;
+		long pOverrun = PID_CAR;
+		long pSamePoint = 13101000000301L;
+		PersonsTableAccessor.writeHouseholds(rf.householdsFile(GCODE), List.of(
+				new HouseholdRow("13101_1", GCODE, 139.7400000, 35.6800000, 16, 1, 1),
+				new HouseholdRow("13101_2", GCODE, 139.7400000, 35.6800000, 16, 1, 1),
+				new HouseholdRow("13101_3", GCODE, 139.7400000, 35.6800000, 16, 1, 1)));
+		PersonsTableAccessor.writePersons(rf.personsFile(GCODE), List.of(
+				new PersonRow(pClamp, "13101_1", GCODE, 35, 1, 35, "head", 21, 1, 0,
+						"work", 139.7500000, 35.6800000, GCODE, 1.0),
+				new PersonRow(pOverrun, "13101_2", GCODE, 35, 1, 35, "head", 21, 1, 0,
+						"work", 139.7500000, 35.6800000, GCODE, 1.0),
+				new PersonRow(pSamePoint, "13101_3", GCODE, 35, 1, 35, "head", 21, 1, 0,
+						"work", 139.7500000, 35.6800000, GCODE, 1.0)));
+		ActivityHandoffAccessor.write(
+				rf.activitiesFile(1L, GCODE),
+				rf.daysInFile(1L, GCODE),
+				List.of(
+						// Planned departure 100 - tHA < 0: starts at 0 under dep_s >= 0; not a move.
+						new PersonDayInput(pClamp, 21, 0, List.of(
+								new ActivityRow(pClamp, 1, 0L, 1, 139.7400000, 35.6800000, "home", 0),
+								new ActivityRow(pClamp, 2, 100L, 100, 139.7500000, 35.6800000, "shop", 0),
+								new ActivityRow(pClamp, 3, 60000L, 1, 139.7400000, 35.6800000, "home", 0))),
+						// A -> B planned at 30100 - tAB, before the arrival at A (30000): moved later, counted.
+						new PersonDayInput(pOverrun, 21, 0, List.of(
+								new ActivityRow(pOverrun, 1, 0L, 1, 139.7400000, 35.6800000, "home", 0),
+								new ActivityRow(pOverrun, 2, 30000L, 100, 139.7500000, 35.6800000, "shop", 0),
+								new ActivityRow(pOverrun, 3, 30100L, 200, 139.7600000, 35.6800000, "restaurant", 0),
+								new ActivityRow(pOverrun, 4, 60000L, 1, 139.7400000, 35.6800000, "home", 0))),
+						// As above, then a stay at B's point with another purpose (no trip) whose start 30120 is
+						// pushed to the arrival at B: the trip is counted once, the stay shift is not a departure.
+						new PersonDayInput(pSamePoint, 21, 0, List.of(
+								new ActivityRow(pSamePoint, 1, 0L, 1, 139.7400000, 35.6800000, "home", 0),
+								new ActivityRow(pSamePoint, 2, 30000L, 100, 139.7500000, 35.6800000, "shop", 0),
+								new ActivityRow(pSamePoint, 3, 30100L, 200, 139.7600000, 35.6800000, "restaurant", 0),
+								new ActivityRow(pSamePoint, 4, 30120L, 100, 139.7600000, 35.6800000, "shop", 0),
+								new ActivityRow(pSamePoint, 5, 60000L, 1, 139.7400000, 35.6800000, "home", 0)))));
+
+		TripGenerator.PlainRunResult res = TripGenerator.generatePlain(rf, p, 1L, country, driverOnly, -1);
+		assertEquals(2L, res.failureCounts().noteCount(GCODE, "moved_later"),
+				"one moved trip each for the overrun and the same-point person; none for the clamp to 0");
+
+		List<String[]> trips = readCsvRows(rf.plainTablesDir(1L).resolve("trips/13/trips_13101.csv"));
+		List<String[]> clamp = trips.stream().filter(r -> r[0].equals(Long.toString(pClamp)))
+				.collect(Collectors.toList());
+		assertEquals("0", clamp.get(0)[4]);
+		assertEquals(Long.toString(tHA), clamp.get(0)[5]);
+		for (long pid : new long[]{pOverrun, pSamePoint}) {
+			List<String[]> rows = trips.stream().filter(r -> r[0].equals(Long.toString(pid)))
+					.collect(Collectors.toList());
+			assertEquals(Long.toString(30000L - tHA), rows.get(0)[4]);
+			assertEquals("30000", rows.get(0)[5]);
+			assertEquals("30000", rows.get(1)[4], "A -> B departs at the arrival at A, not at 30100 - tAB");
+			assertEquals(Long.toString(30000L + tAB), rows.get(1)[5]);
+		}
+		List<String[]> stays = readCsvRows(rf.plainTablesDir(1L).resolve("stays/13/stays_13101.csv"));
+		List<String[]> samePointStays = stays.stream().filter(r -> r[0].equals(Long.toString(pSamePoint)))
+				.collect(Collectors.toList());
+		assertEquals(Long.toString(30000L + tAB), samePointStays.get(2)[8], "the restaurant stay shrinks to zero");
+		assertEquals(Long.toString(30000L + tAB), samePointStays.get(3)[7], "the shop stay at B starts at the arrival");
 	}
 }

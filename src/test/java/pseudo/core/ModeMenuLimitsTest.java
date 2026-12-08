@@ -429,4 +429,115 @@ public class ModeMenuLimitsTest {
 		assertEquals("139.7500000", legs.get(1)[5]);
 		assertEquals("139.7400000", legs.get(1)[7]);
 	}
+
+	// S3 fix round, job C item 2: driving.age is a required setting like motorbike.age and the others.
+	@Test
+	public void driving_age_is_required_and_a_bad_value_stops_the_run(@TempDir Path tmp) throws IOException {
+		for (String bad : new String[]{null, "", "   ", "-1", "abc"}) {
+			Properties p = plainProps(tmp.resolve("unused"));
+			if (bad == null) {
+				p.remove("driving.age");
+			} else {
+				p.setProperty("driving.age", bad);
+			}
+			RuntimeException ex = assertThrows(RuntimeException.class, () -> ModeMenu.resolveLimits(p),
+					"driving.age=" + bad + " must stop the run");
+			assertTrue(ex.getMessage() != null && ex.getMessage().contains("driving.age"),
+					"Expected the error for driving.age=" + bad + " to name the key, got: " + ex.getMessage());
+		}
+
+		// A missing driving.age also stops TripGenerator.generatePlain before any day is built.
+		ModeAccessor walkOnly = buildModeTable(tmp.resolve("w.csv"), (d, p) -> new double[]{1, 0, 0, 0, 0, 0, 0});
+		Path runDir = tmp.resolve("run_missing_driving_age");
+		Files.createDirectories(runDir.resolve("days/1/activities/13"));
+		Files.writeString(runDir.resolve("run_facts.start.json"), "{\"clean\":true}\n", StandardCharsets.UTF_8);
+		Files.writeString(runDir.resolve("days/1/activities/13/activities_13101.csv"),
+				"person_id,seq,transition_s,purpose,lon,lat,place_kind,place_fallback\n", StandardCharsets.UTF_8);
+		Files.writeString(runDir.resolve("days/1/activities/13/daysin_13101.csv"),
+				"person_id,labor_today,dropped_activities\n", StandardCharsets.UTF_8);
+		Properties missing = plainProps(runDir);
+		missing.remove("driving.age");
+		RunFolder rf = RunFolder.open(missing);
+		RuntimeException ex = assertThrows(RuntimeException.class,
+				() -> TripGenerator.generatePlain(rf, missing, 1L, new Country(), walkOnly, -1));
+		assertTrue(ex.getMessage() != null && ex.getMessage().contains("driving.age"),
+				"Expected missing driving.age to be named, got: " + ex.getMessage());
+	}
+
+	// S3 fix round, job C item 2: a driving.age other than 18 is read and applied.
+	@Test
+	public void a_driving_age_of_20_closes_driving_for_a_19_year_old(@TempDir Path tmp) throws IOException {
+		Properties p20 = plainProps(tmp.resolve("unused"));
+		p20.setProperty("driving.age", "20");
+		ModeMenu.Limits lim20 = ModeMenu.resolveLimits(p20);
+		assertEquals(20, lim20.drivingAge());
+		// Order: WALK, BICYCLE, CAR_DRIVER, CAR_PASSENGER, MOTORBIKE, BUS, RAIL
+		List<Double> raw = Arrays.asList(0.5, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0);
+		HouseholdRow hh = household("13101_1", 1, 1);
+		List<Double> age19 = ModeMenu.allowed(
+				raw, person(PID, "13101_1", 19, 1, 0), hh, Collections.emptySet(), lim20, 1000.0, 30000L);
+		assertEquals(0.0, age19.get(ModeOption.CAR_DRIVER.ordinal()), 1e-12);
+		List<Double> age20 = ModeMenu.allowed(
+				raw, person(PID, "13101_1", 20, 1, 0), hh, Collections.emptySet(), lim20, 1000.0, 30000L);
+		assertEquals(0.5, age20.get(ModeOption.CAR_DRIVER.ordinal()), 1e-12);
+
+		// Through the generator: a 19-year-old with car_access 1 under driving.age 20 never drives.
+		ModeAccessor modes = buildModeTable(tmp.resolve("m_drv20.csv"),
+				(dist, purp) -> new double[]{0.5, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0});
+		Path runDir = tmp.resolve("run_driving_age_20");
+		Files.createDirectories(runDir);
+		Files.writeString(runDir.resolve("run_facts.start.json"), "{\"clean\":true}\n", StandardCharsets.UTF_8);
+		Properties p = plainProps(runDir);
+		p.setProperty("driving.age", "20");
+		RunFolder rf = RunFolder.open(p);
+		Country country = new Country();
+		new City(country, GCODE, EPTCity.BIG3, ECity.UPPER50, 10.0, 0.5, 0.5, new LonLat(139.74, 35.68));
+		country.setStation(new Network(true, false));
+		PersonsTableAccessor.writeHouseholds(rf.householdsFile(GCODE), List.of(household("13101_1", 1, 1)));
+		PersonsTableAccessor.writePersons(rf.personsFile(GCODE), List.of(person(PID, "13101_1", 19, 1, 0)));
+		ActivityHandoffAccessor.write(
+				rf.activitiesFile(1L, GCODE),
+				rf.daysInFile(1L, GCODE),
+				List.of(new PersonDayInput(PID, 21, 0, List.of(
+						new ActivityRow(PID, 1, 0L, 1, 139.7400000, 35.6800000, "home", 0),
+						new ActivityRow(PID, 2, 32400L, 100, 139.7500000, 35.6800000, "shop", 0),
+						new ActivityRow(PID, 3, 45000L, 200, 139.7600000, 35.6800000, "restaurant", 0),
+						new ActivityRow(PID, 4, 60000L, 1, 139.7400000, 35.6800000, "home", 0)))));
+		TripGenerator.generatePlain(rf, p, 1L, country, modes, -1);
+		List<String[]> trips = readCsvRows(rf.plainTablesDir(1L).resolve("trips/13/trips_13101.csv"));
+		assertEquals(3, trips.size());
+		for (String[] t : trips) {
+			assertEquals("1", t[6], "a 19-year-old under driving.age 20 walks");
+		}
+	}
+
+	// S3 fix round, job C item 3a: the plain trip step has no default settings; a null Properties stops it.
+	@Test
+	public void the_plain_trip_generator_refuses_null_properties() {
+		RuntimeException ex = assertThrows(RuntimeException.class,
+				() -> new TripGenerator(new Country(), null, null));
+		assertTrue(ex.getMessage() != null && ex.getMessage().contains("properties is null"),
+				"Expected the error to say the settings are missing, got: " + ex.getMessage());
+	}
+
+	// S3 fix round, job C item 3b: the rail-hour limit is skipped only on a menu where rail is closed.
+	@Test
+	public void a_menu_without_a_departure_time_must_have_rail_closed() {
+		// Order: WALK, BICYCLE, CAR_DRIVER, CAR_PASSENGER, MOTORBIKE, BUS, RAIL
+		List<Double> raw = Arrays.asList(0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.5);
+		HouseholdRow hh = household("13101_1", 1, 0);
+		PersonRow p = person(PID, "13101_1", 30, 0, 0);
+		ModeMenu.Limits lim = defaultLimits();
+
+		IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+				() -> ModeMenu.allowed(raw, p, hh, Collections.emptySet(), lim, 1000.0, null));
+		assertTrue(ex.getMessage().contains("train.service.start"),
+				"Expected the error to name train.service.start, got: " + ex.getMessage());
+
+		// A station-leg menu or a redraw after rail closed: no departure is needed, and rail stays closed.
+		List<Double> railClosed = ModeMenu.allowed(
+				raw, p, hh, java.util.EnumSet.of(ModeOption.RAIL), lim, 1000.0, null);
+		assertEquals(0.0, railClosed.get(ModeOption.RAIL.ordinal()), 1e-12);
+		assertEquals(1.0, railClosed.get(ModeOption.WALK.ordinal()), 1e-12);
+	}
 }

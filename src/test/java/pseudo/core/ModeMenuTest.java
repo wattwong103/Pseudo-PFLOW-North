@@ -49,6 +49,17 @@ public class ModeMenuTest {
 		return new HouseholdRow("13121_1", "13121", 139.80, 35.77, 16, members, carMembers);
 	}
 
+	/**
+	 * Explicit limits for the C2/C3 tests (S3 fix round, job C item 3c): driving.age 18 is the C2 rule under
+	 * test; motorbike.age and cycling.age 0, a walking cap no test reaches and rail open from 0 s do not bind.
+	 * The old four-argument ModeMenu.allowed applied hidden default ages instead.
+	 */
+	private static final ModeMenu.Limits C2_C3_ONLY = new ModeMenu.Limits(18, 0, 0, 1.0e9, 0L);
+
+	private static List<Double> allowed(List<Double> raw, PersonRow p, HouseholdRow h, Set<ModeOption> closed) {
+		return ModeMenu.allowed(raw, p, h, closed, C2_C3_ONLY, 0.0, 30000L);
+	}
+
 	@Test
 	public void driver_needs_the_flag_and_the_age() {
 		// Order: WALK, BICYCLE, CAR_DRIVER, CAR_PASSENGER, MOTORBIKE, BUS, RAIL
@@ -56,15 +67,15 @@ public class ModeMenuTest {
 		HouseholdRow hh = household(2, 2);
 
 		// Flag 0 at age 40 -> CAR_DRIVER share becomes 0
-		List<Double> noFlagAt40 = ModeMenu.allowed(raw, person(40, 0, 0), hh, Collections.emptySet());
+		List<Double> noFlagAt40 = allowed(raw, person(40, 0, 0), hh, Collections.emptySet());
 		assertEquals(0.0, noFlagAt40.get(ModeOption.CAR_DRIVER.ordinal()), 1e-12);
 
 		// Flag 1 at age 17 -> CAR_DRIVER share becomes 0
-		List<Double> underAgeAt17 = ModeMenu.allowed(raw, person(17, 1, 0), hh, Collections.emptySet());
+		List<Double> underAgeAt17 = allowed(raw, person(17, 1, 0), hh, Collections.emptySet());
 		assertEquals(0.0, underAgeAt17.get(ModeOption.CAR_DRIVER.ordinal()), 1e-12);
 
 		// Flag 1 at age 18 -> CAR_DRIVER share is kept (0.40 of 1.00 = 0.40)
-		List<Double> eligibleAt18 = ModeMenu.allowed(raw, person(18, 1, 0), hh, Collections.emptySet());
+		List<Double> eligibleAt18 = allowed(raw, person(18, 1, 0), hh, Collections.emptySet());
 		assertEquals(0.40, eligibleAt18.get(ModeOption.CAR_DRIVER.ordinal()), 1e-12);
 	}
 
@@ -74,20 +85,22 @@ public class ModeMenuTest {
 		List<Double> raw = Arrays.asList(0.20, 0.10, 0.30, 0.25, 0.05, 0.05, 0.05);
 
 		// Household of 1 car member who IS the person (carMembers - carAccess = 1 - 1 = 0) -> passenger share 0
-		List<Double> soleCarOwner = ModeMenu.allowed(raw, person(40, 1, 0), household(2, 1), Collections.emptySet());
+		List<Double> soleCarOwner = allowed(raw, person(40, 1, 0), household(2, 1), Collections.emptySet());
 		assertEquals(0.0, soleCarOwner.get(ModeOption.CAR_PASSENGER.ordinal()), 1e-12);
 		assertTrue(soleCarOwner.get(ModeOption.CAR_DRIVER.ordinal()) > 0.0);
 
 		// Household with 0 car members and non-owner (0 - 0 = 0) -> passenger share 0
-		List<Double> zeroCarHousehold = ModeMenu.allowed(raw, person(12, 0, 0), household(3, 0), Collections.emptySet());
+		List<Double> zeroCarHousehold = allowed(raw, person(12, 0, 0), household(3, 0), Collections.emptySet());
 		assertEquals(0.0, zeroCarHousehold.get(ModeOption.CAR_PASSENGER.ordinal()), 1e-12);
 
-		// Non-owner age 12 in household with 1 car member (1 - 0 = 1) -> CAR_DRIVER (0.30) and MOTORBIKE (0.05) closed, passenger share 0.25 / 0.65
-		List<Double> nonOwnerWithCarMember = ModeMenu.allowed(raw, person(12, 0, 0), household(3, 1), Collections.emptySet());
-		assertEquals(0.25 / 0.65, nonOwnerWithCarMember.get(ModeOption.CAR_PASSENGER.ordinal()), 1e-12);
+		// Non-owner age 12 in household with 1 car member (1 - 0 = 1) -> passenger share kept, CAR_DRIVER (0.30) closed.
+		// Restored to the pre-#43 0.25 / 0.70: #43 changed it to 0.25 / 0.65 only because the old overload closed
+		// MOTORBIKE (0.05) by a hidden default motorbike.age of 16; C2_C3_ONLY sets motorbike.age 0, so it does not bind.
+		List<Double> nonOwnerWithCarMember = allowed(raw, person(12, 0, 0), household(3, 1), Collections.emptySet());
+		assertEquals(0.25 / 0.70, nonOwnerWithCarMember.get(ModeOption.CAR_PASSENGER.ordinal()), 1e-12);
 
 		// Car owner in household with 2 car members (2 - 1 = 1) -> both driver and passenger kept
-		List<Double> twoCarHousehold = ModeMenu.allowed(raw, person(40, 1, 0), household(3, 2), Collections.emptySet());
+		List<Double> twoCarHousehold = allowed(raw, person(40, 1, 0), household(3, 2), Collections.emptySet());
 		assertEquals(0.30, twoCarHousehold.get(ModeOption.CAR_DRIVER.ordinal()), 1e-12);
 		assertEquals(0.25, twoCarHousehold.get(ModeOption.CAR_PASSENGER.ordinal()), 1e-12);
 	}
@@ -95,7 +108,7 @@ public class ModeMenuTest {
 	@Test
 	public void the_rest_is_renormalised_to_one() {
 		List<Double> raw = Arrays.asList(0.20, 0.10, 0.50, 0.05, 0.05, 0.04, 0.06);
-		List<Double> allowed = ModeMenu.allowed(raw, person(40, 0, 0), household(2, 1), Collections.emptySet());
+		List<Double> allowed = allowed(raw, person(40, 0, 0), household(2, 1), Collections.emptySet());
 
 		double sum = 0.0;
 		for (double v : allowed) {
@@ -113,7 +126,7 @@ public class ModeMenuTest {
 	public void closed_options_are_removed_too() {
 		List<Double> raw = Arrays.asList(0.20, 0.20, 0.20, 0.10, 0.05, 0.05, 0.20);
 		Set<ModeOption> closed = EnumSet.of(ModeOption.RAIL, ModeOption.BICYCLE);
-		List<Double> allowed = ModeMenu.allowed(raw, person(30, 0, 0), household(2, 1), closed);
+		List<Double> allowed = allowed(raw, person(30, 0, 0), household(2, 1), closed);
 
 		assertEquals(0.0, allowed.get(ModeOption.CAR_DRIVER.ordinal()), 1e-12);
 		assertEquals(0.0, allowed.get(ModeOption.RAIL.ordinal()), 1e-12);
@@ -134,13 +147,13 @@ public class ModeMenuTest {
 		List<Double> raw = Arrays.asList(0.0, 0.0, 0.60, 0.0, 0.0, 0.0, 0.40);
 		assertThrows(
 				Roulette.NoWeight.class,
-				() -> ModeMenu.allowed(raw, person(40, 0, 0), household(1, 0), EnumSet.of(ModeOption.RAIL)));
+				() -> allowed(raw, person(40, 0, 0), household(1, 0), EnumSet.of(ModeOption.RAIL)));
 	}
 
 	@Test
 	public void shares_of_allowed_options_keep_their_ratios() {
 		List<Double> raw = Arrays.asList(0.15, 0.30, 0.25, 0.06, 0.03, 0.09, 0.12);
-		List<Double> allowed = ModeMenu.allowed(
+		List<Double> allowed = allowed(
 				raw, person(25, 0, 0), household(2, 1), EnumSet.of(ModeOption.RAIL));
 
 		// Check pairwise ratios of allowed options (WALK=0.15, BICYCLE=0.30, PASS=0.06, MOTO=0.03, BUS=0.09)
@@ -172,6 +185,7 @@ public class ModeMenuTest {
 		p1.setProperty("run.number", "1");
 		p1.setProperty("numThreads", "1");
 		p1.setProperty("speed.bus", "11.0");
+		p1.setProperty("driving.age", "18");
 		p1.setProperty("motorbike.age", "16");
 		p1.setProperty("cycling.age", "6");
 		p1.setProperty("max.walk.distance", "3000.0");
@@ -228,6 +242,7 @@ public class ModeMenuTest {
 		p2.setProperty("run.number", "1");
 		p2.setProperty("numThreads", "1");
 		p2.setProperty("speed.bus", "11.0");
+		p2.setProperty("driving.age", "18");
 		p2.setProperty("motorbike.age", "16");
 		p2.setProperty("cycling.age", "6");
 		p2.setProperty("max.walk.distance", "3000.0");

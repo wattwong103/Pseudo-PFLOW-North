@@ -36,6 +36,26 @@ public final class TripHomeFallback {
 		return make(day.stays(), day.trips(), from, home, transitionS, prop);
 	}
 
+	/**
+	 * Whether {@link #make} has a round to take a mode from: {@code from} is not a home stay, and the last
+	 * trip so far did not reach a home stay. When this is false, {@code make} throws.
+	 */
+	public static boolean hasEarlierTripInRound(List<Stay> staysThroughFrom, List<TripRow> priorTrips, Stay from) {
+		Objects.requireNonNull(staysThroughFrom, "staysThroughFrom");
+		Objects.requireNonNull(priorTrips, "priorTrips");
+		Objects.requireNonNull(from, "from");
+		if ("home".equals(from.placeKind()) || priorTrips.isEmpty()) {
+			return false;
+		}
+		TripRow lastPrior = priorTrips.get(priorTrips.size() - 1);
+		if (lastPrior.toSeq() < 1 || lastPrior.toSeq() > staysThroughFrom.size()) {
+			throw new IllegalArgumentException(
+					"Last trip toSeq " + lastPrior.toSeq()
+							+ " out of stay bounds 1.." + staysThroughFrom.size());
+		}
+		return !"home".equals(staysThroughFrom.get(lastPrior.toSeq() - 1).placeKind());
+	}
+
 	public static TripRow make(
 			List<Stay> staysThroughFrom,
 			List<TripRow> priorTrips,

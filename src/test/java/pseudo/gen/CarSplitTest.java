@@ -58,6 +58,7 @@ public class CarSplitTest {
 		p.setProperty("max.walk.distance", "3000");
 		p.setProperty("max.station.search.distance", "5000");
 		p.setProperty("max.busstop.search.distance", "500.0");
+		p.setProperty("driving.age", "18");
 		p.setProperty("motorbike.age", "16");
 		p.setProperty("cycling.age", "6");
 		p.setProperty("train.service.start", "18000");

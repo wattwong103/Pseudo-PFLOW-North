@@ -743,4 +743,192 @@ public class TripHomeModeTest {
 		assertEquals("1", trips.get(0)[6]); // outbound WALK
 		assertEquals("5", trips.get(1)[6]); // return BUS (RAIL closed because both ends share ST_HOME!)
 	}
+
+	// ---- S3 fix round, job C item 7 ----
+	// The four scenarios below use the original inputs that #43 (cd35541) moved so that walks stay under 3 km.
+	// Each pins what the Task 8 limits give today; none is a ruling on what they should give. The fallback's
+	// behaviour against the limits waits on North's ruling and is not changed here.
+
+	private static String readCounts(RunFolder rf) throws IOException {
+		return Files.readString(rf.plainTripCountsFile(1L), StandardCharsets.UTF_8);
+	}
+
+	@Test
+	public void limit_walk_cap_drops_the_far_shop_on_the_original_working_at_home_day(@TempDir Path tmp)
+			throws IOException {
+		// Limit: max.walk.distance (3000 m). Shop 1 -> shop 2 at 139.7880 is about 3.6 km. WALK is over the cap
+		// and CAR_DRIVER is closed by the vehicle rule (the round began on foot), so the menu is empty and the
+		// non-home activity is dropped (no_usable_mode). Before #43 this day had 5 trips with a 3.6 km walk.
+		ModeAccessor modes2 = buildModeTable(tmp.resolve("m_wah2.csv"), (dist, purp) -> {
+			if (purp == 5 && dist <= 5) {
+				return new double[]{1, 0, 0, 0, 0, 0, 0}; // WALK
+			}
+			if (purp == 5) {
+				return new double[]{0.0001, 0, 0.9999, 0, 0, 0, 0}; // CAR_DRIVER unless closed
+			}
+			return new double[]{1, 0, 0, 0, 0, 0, 0}; // WALK
+		});
+		HouseholdRow hh = new HouseholdRow("13101_1", GCODE, 139.7400000, 35.6800000, 16, 1, 1);
+		PersonRow person = new PersonRow(PID, "13101_1", GCODE, 35, 1, 35, "head", 21, 1, 1,
+				"work", 139.7400000, 35.6800000, GCODE, 1.0);
+		List<ActivityRow> acts = List.of(
+				new ActivityRow(PID, 1, 0L, 1, 139.7400000, 35.6800000, "home", 0),
+				new ActivityRow(PID, 2, 28000L, 100, 139.7480000, 35.6800000, "shop", 0),
+				new ActivityRow(PID, 3, 32000L, 100, 139.7880000, 35.6800000, "shop", 0),
+				new ActivityRow(PID, 4, 38000L, 2, 139.7400000, 35.6800000, "home", 0),
+				new ActivityRow(PID, 5, 60000L, 100, 139.7800000, 35.6800000, "shop", 0),
+				new ActivityRow(PID, 6, 70000L, 1, 139.7400000, 35.6800000, "home", 0));
+
+		RunFolder rf = runOnePerson(tmp, "wah_original", modes2, new Network(true, false), hh, person, 21, acts);
+		List<String[]> trips = readCsvRows(rf.plainTablesDir(1L).resolve("trips/13/trips_13101.csv"));
+		assertEquals(4, trips.size());
+		assertEquals("1", trips.get(0)[6]); // home -> shop 1: WALK
+		assertEquals("2", trips.get(1)[2]); // shop 1 ...
+		assertEquals("3", trips.get(1)[3]); // ... -> work-at-home: shop 2 is gone
+		assertEquals("1", trips.get(1)[6]); // WALK
+		assertEquals("3", trips.get(2)[6]); // round 2 from work-at-home: CAR_DRIVER
+		assertEquals("driver", trips.get(2)[7]);
+		assertEquals("3", trips.get(3)[6]);
+		List<String[]> days = readCsvRows(rf.plainTablesDir(1L).resolve("days/13/days_13101.csv"));
+		assertEquals("1", days.get(0)[3]); // dropped_activities
+		assertTrue(readCounts(rf).contains("\"no_usable_mode\": 1"), readCounts(rf));
+	}
+
+	@Test
+	public void limit_walk_cap_drops_the_far_lunch_on_the_original_t2_day(@TempDir Path tmp) throws IOException {
+		// Limit: max.walk.distance (3000 m). The lunch place at (139.8200, 35.7400) is about 7.2 km from work and
+		// the purpose-5 row offers only WALK, so the lunch is dropped (no_usable_mode). The trip home then leaves
+		// from work (about 4.5 km, purpose-1 row RAIL=1.0) by rail through ST_WORK and ST_HOME. Before #43 the
+		// day walked 7.2 km to lunch and walked about 9.8 km home.
+		ModeAccessor modes = buildModeTable(tmp.resolve("m_t2.csv"), (dist, purp) -> {
+			if (purp == 1 && dist >= 10) {
+				return new double[]{0.5, 0, 0.5, 0, 0, 0, 0.5};
+			}
+			if (purp == 1 && dist >= 6) {
+				return new double[]{0, 0, 0, 0, 0, 0, 1.0}; // RAIL out to work
+			}
+			return new double[]{1, 0, 0, 0, 0, 0, 0}; // WALK for station legs and lunch
+		});
+		Network stations = new Network(true, false);
+		stations.addNode(new Node("ST_HOME", 139.7410000, 35.6800000));
+		stations.addNode(new Node("ST_WORK", 139.7890000, 35.6800000));
+		HouseholdRow hh = new HouseholdRow("13101_1", GCODE, 139.7400000, 35.6800000, 16, 1, 1);
+		PersonRow person = new PersonRow(PID, "13101_1", GCODE, 35, 1, 35, "head", 21, 1, 1,
+				"work", 139.7900000, 35.6800000, GCODE, 1.0);
+		List<ActivityRow> acts = List.of(
+				new ActivityRow(PID, 1, 0L, 1, 139.7400000, 35.6800000, "home", 0),
+				new ActivityRow(PID, 2, 32400L, 2, 139.7900000, 35.6800000, "work", 0),
+				new ActivityRow(PID, 3, 45000L, 200, 139.8200000, 35.7400000, "restaurant", 0),
+				new ActivityRow(PID, 4, 68400L, 1, 139.7400000, 35.6800000, "home", 0));
+
+		RunFolder rf = runOnePerson(tmp, "t2_original", modes, stations, hh, person, 21, acts);
+		List<String[]> trips = readCsvRows(rf.plainTablesDir(1L).resolve("trips/13/trips_13101.csv"));
+		assertEquals(2, trips.size());
+		assertEquals("4", trips.get(0)[6]); // out to work by RAIL
+		assertEquals("2", trips.get(1)[2]); // the trip home leaves from work
+		assertEquals("4", trips.get(1)[6]); // by RAIL, not CAR and not a fallback
+		assertEquals("0", trips.get(1)[10]);
+		assertEquals("3", trips.get(1)[11]);
+		List<String[]> days = readCsvRows(rf.plainTablesDir(1L).resolve("days/13/days_13101.csv"));
+		assertEquals("1", days.get(0)[3]); // dropped_activities
+		assertTrue(readCounts(rf).contains("\"no_usable_mode\": 1"), readCounts(rf));
+	}
+
+	@Test
+	public void limit_walk_cap_drops_the_far_shop_on_the_original_commute_row_day(@TempDir Path tmp)
+			throws IOException {
+		// Limit: max.walk.distance (3000 m). The shop at 139.7900 is about 4.5 km from home and the purpose-5 row
+		// offers only WALK, so the shop is dropped (no_usable_mode) and the person stays home all day. With these
+		// inputs the commute-row rule for the trip home is never reached; the moved-coordinate test
+		// trip_home_uses_the_commute_row_for_a_worker covers it. Before #43 the worker went home by BUS, the
+		// student by RAIL and the worker on a day off by WALK.
+		ModeAccessor modes = buildModeTable(tmp.resolve("m_commute_row.csv"), (dist, purp) -> {
+			if (purp == 1) {
+				return new double[]{0, 0, 0, 0, 0, 1, 0}; // BUS
+			}
+			if (purp == 2) {
+				return dist >= 6
+						? new double[]{0, 0, 0, 0, 0, 0, 1} // RAIL
+						: new double[]{1, 0, 0, 0, 0, 0, 0}; // WALK
+			}
+			return new double[]{1, 0, 0, 0, 0, 0, 0}; // WALK
+		});
+		Network stations = new Network(true, false);
+		stations.addNode(new Node("ST_HOME", 139.7410000, 35.6800000));
+		stations.addNode(new Node("ST_DEST", 139.7890000, 35.6800000));
+		HouseholdRow hh = new HouseholdRow("13101_1", GCODE, 139.7400000, 35.6800000, 16, 1, 0);
+		PersonRow worker = new PersonRow(PID, "13101_1", GCODE, 35, 1, 35, "head", 21, 0, 0,
+				"work", 139.7900000, 35.6800000, GCODE, 1.0);
+		PersonRow student = new PersonRow(PID, "13101_1", GCODE, 16, 1, 16, "child", 14, 0, 0,
+				"school", 139.7900000, 35.6800000, GCODE, 1.0);
+		List<ActivityRow> acts = List.of(
+				new ActivityRow(PID, 1, 0L, 1, 139.7400000, 35.6800000, "home", 0),
+				new ActivityRow(PID, 2, 36000L, 100, 139.7900000, 35.6800000, "shop", 0),
+				new ActivityRow(PID, 3, 60000L, 1, 139.7400000, 35.6800000, "home", 0));
+
+		List<RunFolder> runs = List.of(
+				runOnePerson(tmp, "home_worker_original", modes, stations, hh, worker, 21, acts),
+				runOnePerson(tmp, "home_student_original", modes, stations, hh, student, 14, acts),
+				runOnePerson(tmp, "home_dayoff_original", modes, stations, hh, worker, 23, acts));
+		for (RunFolder rf : runs) {
+			assertTrue(readCsvRows(rf.plainTablesDir(1L).resolve("trips/13/trips_13101.csv")).isEmpty());
+			List<String[]> days = readCsvRows(rf.plainTablesDir(1L).resolve("days/13/days_13101.csv"));
+			assertEquals("1", days.get(0)[2]); // day_type 1: home all day
+			assertEquals("1", days.get(0)[3]); // dropped_activities
+			String counts = readCounts(rf);
+			assertTrue(counts.contains("\"no_usable_mode\": 1"), counts);
+			assertTrue(counts.contains("\"persons_home_all_day\": 1"), counts);
+		}
+	}
+
+	@Test
+	public void limit_empty_far_end_leg_drops_the_restaurant_on_the_original_bike_same_station_day(
+			@TempDir Path tmp) throws IOException {
+		// Limit: an empty menu on a non-home trip drops the activity (no_usable_mode), which replaced the
+		// menu_empty_walk stopgap in #43. The restaurant at 139.7415 is about 45 m from ST_HOME (distance class
+		// 2), where the purpose-5 row offers only BICYCLE; BICYCLE is closed at a far end
+		// (VehicleRule.FAR_END_OPTIONS), so the rail trip's egress leg has no mode, RAIL closes, nothing else is
+		// open and the restaurant is dropped. The trip home then leaves from the shop by rail to ST_HOME and rides
+		// the parked bicycle home: no fallback. Before #43 the egress leg walked (menu_empty_walk) and the trip
+		// home was a straight-line rail fallback counted under parked_vehicle_no_rail(_same_station).
+		ModeAccessor modes = buildModeTable(tmp.resolve("m_bike_station.csv"), (dist, purp) -> {
+			if (purp == 5) {
+				if (dist == 2) return new double[]{0, 1, 0, 0, 0, 0, 0}; // BICYCLE to ST_HOME
+				if (dist <= 4) return new double[]{1, 0, 0, 0, 0, 0, 0}; // WALK at far station
+				return new double[]{0, 0, 0, 0, 0, 0, 1}; // RAIL
+			}
+			if (dist <= 4) return new double[]{1, 0, 0, 0, 0, 0, 0};
+			return new double[]{0, 0, 0, 0, 0, 1, 0};
+		});
+		Network stations = new Network(true, false);
+		stations.addNode(new Node("ST_HOME", 139.7410000, 35.6800000));
+		stations.addNode(new Node("ST_OTHER_NEAR_HOME", 139.7360000, 35.6800000));
+		stations.addNode(new Node("ST_SHOP", 139.7865000, 35.6800000));
+		HouseholdRow hh = new HouseholdRow("13101_1", GCODE, 139.7400000, 35.6800000, 16, 1, 0);
+		PersonRow person = new PersonRow(PID, "13101_1", GCODE, 28, 1, 28, "head", 21, 0, 1,
+				"work", 139.7900000, 35.6800000, GCODE, 1.0);
+		List<ActivityRow> sameStActs = List.of(
+				new ActivityRow(PID, 1, 0L, 1, 139.7400000, 35.6800000, "home", 0),
+				new ActivityRow(PID, 2, 36000L, 100, 139.7900000, 35.6800000, "shop", 0),
+				new ActivityRow(PID, 3, 50000L, 200, 139.7415000, 35.6800000, "restaurant", 0),
+				new ActivityRow(PID, 4, 60000L, 1, 139.7400000, 35.6800000, "home", 0));
+
+		RunFolder rf = runOnePerson(tmp, "bike_same_st_original", modes, stations, hh, person, 21, sameStActs);
+		List<String[]> trips = readCsvRows(rf.plainTablesDir(1L).resolve("trips/13/trips_13101.csv"));
+		assertEquals(2, trips.size());
+		assertEquals("2", trips.get(1)[2]); // the trip home leaves from the shop
+		assertEquals("4", trips.get(1)[6]); // by RAIL
+		assertEquals("0", trips.get(1)[10]); // not a fallback
+		assertEquals("3", trips.get(1)[11]);
+		List<String[]> legs = readCsvRows(rf.plainTablesDir(1L).resolve("legs/13/legs_13101.csv"));
+		assertEquals(6, legs.size());
+		assertEquals("139.7410000", legs.get(5)[5]); // last leg departs ST_HOME
+		assertEquals("2", legs.get(5)[3]); // on the parked BICYCLE
+		List<String[]> days = readCsvRows(rf.plainTablesDir(1L).resolve("days/13/days_13101.csv"));
+		assertEquals("1", days.get(0)[3]); // dropped_activities
+		String counts = readCounts(rf);
+		assertTrue(counts.contains("\"no_usable_mode\": 1"), counts);
+		assertTrue(!counts.contains("trip_home_fallback"), counts);
+		assertTrue(!counts.contains("parked_vehicle_no_rail"), counts);
+	}
 }

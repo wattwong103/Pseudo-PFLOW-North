@@ -317,4 +317,129 @@ public class TripHomeFallbackTest {
 		assertEquals("3", legs.get(1)[3]);
 		assertEquals("passenger", legs.get(1)[4]);
 	}
+
+	/**
+	 * S3 fix round, job C item 4. A day cannot start away from home: the hand-off reader rejects a first row
+	 * that is not home at 0 (ActivityHandoffAccessor.PersonDayInput), so that trigger cannot reach the fallback.
+	 */
+	@Test
+	public void a_day_cannot_start_away_from_home() {
+		IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+				() -> new PersonDayInput(PID, 21, 0, List.of(
+						new ActivityRow(PID, 1, 0L, 100, 139.7900000, 35.6800000, "shop", 0),
+						new ActivityRow(PID, 2, 60000L, 1, 139.7400000, 35.6800000, "home", 0))));
+		assertTrue(ex.getMessage().contains("must be home"), ex.getMessage());
+	}
+
+	/**
+	 * S3 fix round, job C item 4. A trip home whose round has no earlier trip has no round mode to fall back on.
+	 * It is reachable only through a hand-off with home-kind stays at distinct points, which the reader accepts
+	 * (ActivityHandoffAccessor checks only the first row) and the activity step never writes. Design 6.1 says
+	 * nothing of this case: the trip home is not made, the stay before runs on, the day counts once under the note
+	 * trip_home_no_round_mode, and under day_ends_away when its last stay is not home-kind (the rule the two
+	 * existing day_ends_away sites use). Nothing else changes; the run does not stop.
+	 *
+	 * <p>Only WALK has a share, nobody has car_access, and max.walk.distance is 3000 m: a trip home of about
+	 * 900 m is made on foot, one of 3.6 km or more has an empty menu.
+	 */
+	@Test
+	public void a_trip_home_with_no_earlier_trip_in_its_round_is_not_made_and_counted(@TempDir Path tmp)
+			throws IOException {
+		ModeAccessor modes = buildModeTable(tmp.resolve("m_no_round.csv"),
+				(dist, purp) -> new double[]{1, 0, 0, 0, 0, 0, 0});
+		Path runDir = tmp.resolve("run_no_round");
+		Files.createDirectories(runDir);
+		Files.writeString(runDir.resolve("run_facts.start.json"), "{\"clean\":true}\n", StandardCharsets.UTF_8);
+		Properties p = fallbackProps(runDir);
+		RunFolder rf = RunFolder.open(p);
+		Country country = new Country();
+		new City(country, GCODE, EPTCity.BIG3, ECity.UPPER50, 10.0, 0.5, 0.5, new LonLat(139.74, 35.68));
+		country.setStation(new Network(true, false));
+
+		long pidTwoHomes = PID;
+		long pidShopAtHome = 13101000000201L;
+		long pidAway = 13101000000301L;
+		PersonsTableAccessor.writeHouseholds(rf.householdsFile(GCODE), List.of(
+				new HouseholdRow("13101_1", GCODE, 139.7400000, 35.6800000, 16, 1, 0),
+				new HouseholdRow("13101_2", GCODE, 139.7400000, 35.6800000, 16, 1, 0),
+				new HouseholdRow("13101_3", GCODE, 139.7400000, 35.6800000, 16, 1, 0)));
+		PersonsTableAccessor.writePersons(rf.personsFile(GCODE), List.of(
+				new PersonRow(pidTwoHomes, "13101_1", GCODE, 35, 1, 35, "head", 21, 0, 0,
+						"work", 139.7900000, 35.6800000, GCODE, 1.0),
+				new PersonRow(pidShopAtHome, "13101_2", GCODE, 35, 1, 35, "head", 21, 0, 0,
+						"work", 139.7900000, 35.6800000, GCODE, 1.0),
+				new PersonRow(pidAway, "13101_3", GCODE, 35, 1, 35, "head", 21, 0, 0,
+						"work", 139.7900000, 35.6800000, GCODE, 1.0)));
+		ActivityHandoffAccessor.write(
+				rf.activitiesFile(1L, GCODE),
+				rf.daysInFile(1L, GCODE),
+				List.of(
+						// Home, then home 4.5 km away: the origin is itself a home stay (TripHomeFallback's IAE).
+						new PersonDayInput(pidTwoHomes, 21, 0, List.of(
+								new ActivityRow(pidTwoHomes, 1, 0L, 1, 139.7400000, 35.6800000, "home", 0),
+								new ActivityRow(pidTwoHomes, 2, 60000L, 1, 139.7900000, 35.6800000, "home", 0))),
+						// Home, a shop at the home point (no trip), then two trips home 4.5 and 5.4 km away: no trip
+						// at all before them (TripHomeFallback's ISE). Both are skipped; the day still counts once.
+						new PersonDayInput(pidShopAtHome, 21, 0, List.of(
+								new ActivityRow(pidShopAtHome, 1, 0L, 1, 139.7400000, 35.6800000, "home", 0),
+								new ActivityRow(pidShopAtHome, 2, 36000L, 100, 139.7400000, 35.6800000, "shop", 0),
+								new ActivityRow(pidShopAtHome, 3, 50000L, 1, 139.7900000, 35.6800000, "home", 0),
+								new ActivityRow(pidShopAtHome, 4, 60000L, 1, 139.8000000, 35.6800000, "home", 0))),
+						// Home, a walk to home 900 m away, a shop on that point (no trip), then home 3.6 km away: the
+						// round's earlier trip ended at a home stay, so the shop's round has no trip either.
+						new PersonDayInput(pidAway, 21, 0, List.of(
+								new ActivityRow(pidAway, 1, 0L, 1, 139.7400000, 35.6800000, "home", 0),
+								new ActivityRow(pidAway, 2, 30000L, 1, 139.7500000, 35.6800000, "home", 0),
+								new ActivityRow(pidAway, 3, 36000L, 100, 139.7500000, 35.6800000, "shop", 0),
+								new ActivityRow(pidAway, 4, 60000L, 1, 139.7900000, 35.6800000, "home", 0)))));
+
+		TripGenerator.PlainRunResult res = TripGenerator.generatePlain(rf, p, 1L, country, modes, -1);
+		// One count per day, whatever the number of trips home skipped that day.
+		assertEquals(3L, res.failureCounts().noteCount(GCODE, "trip_home_no_round_mode"));
+		// The shop person and the away person end on a shop stay; the two-homes person ends on a home stay.
+		assertEquals(2L, res.failureCounts().noteCount(GCODE, "day_ends_away"));
+		assertEquals(0L, res.failureCounts().noteCount(GCODE, "trip_home_fallback"));
+		// persons_ending_away_from_home is day_type == -1, decided by point: only the away person ends off the
+		// first stay's point. The shop person's shop sits on the home point, so that day is type 1 although
+		// day_ends_away (decided by place kind) counts it; with no trip made, this trigger can never give -1.
+		assertEquals(1L, res.cities().get(GCODE).personsEndingAwayFromHome());
+
+		List<String[]> trips = readCsvRows(rf.plainTablesDir(1L).resolve("trips/13/trips_13101.csv"));
+		assertEquals(1, trips.size()); // the away person's walk between the two home points
+		assertEquals(Long.toString(pidAway), trips.get(0)[0]);
+		assertEquals("1", trips.get(0)[1]);
+
+		List<String[]> days = readCsvRows(rf.plainTablesDir(1L).resolve("days/13/days_13101.csv"));
+		assertEquals(3, days.size());
+		for (String[] d : days) {
+			assertEquals("0", d[3], "dropped_activities unchanged for " + d[0]);
+		}
+		assertEquals("1", dayRow(days, pidTwoHomes)[2]);
+		assertEquals("1", dayRow(days, pidShopAtHome)[2]);
+		assertEquals("-1", dayRow(days, pidAway)[2]);
+
+		List<String[]> stays = readCsvRows(rf.plainTablesDir(1L).resolve("stays/13/stays_13101.csv"));
+		List<String[]> twoHomes = staysOf(stays, pidTwoHomes);
+		assertEquals(1, twoHomes.size());
+		assertEquals("home", twoHomes.get(0)[5]);
+		assertEquals("86400", twoHomes.get(0)[8]);
+		List<String[]> shopAtHome = staysOf(stays, pidShopAtHome);
+		assertEquals(2, shopAtHome.size());
+		assertEquals("shop", shopAtHome.get(1)[5]);
+		assertEquals("86400", shopAtHome.get(1)[8]);
+		List<String[]> away = staysOf(stays, pidAway);
+		assertEquals(3, away.size());
+		assertEquals("home", away.get(1)[5]);
+		assertEquals("shop", away.get(2)[5]);
+		assertEquals("86400", away.get(2)[8]);
+	}
+
+	private static String[] dayRow(List<String[]> days, long pid) {
+		return days.stream().filter(r -> r[0].equals(Long.toString(pid))).findFirst()
+				.orElseThrow(() -> new AssertionError("no day row for " + pid));
+	}
+
+	private static List<String[]> staysOf(List<String[]> stays, long pid) {
+		return stays.stream().filter(r -> r[0].equals(Long.toString(pid))).collect(Collectors.toList());
+	}
 }

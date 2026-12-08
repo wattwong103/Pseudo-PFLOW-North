@@ -26,12 +26,10 @@ import java.util.concurrent.Executors;
 
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
-import java.util.concurrent.ThreadLocalRandom;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import jp.ac.ut.csis.pflow.geom2.DistanceUtils;
-import jp.ac.ut.csis.pflow.routing4.logic.Dijkstra;
 import jp.ac.ut.csis.pflow.routing4.res.Network;
 import jp.ac.ut.csis.pflow.routing4.res.Node;
 import pseudo.acs.ActivityHandoffAccessor;
@@ -63,7 +61,6 @@ import pseudo.core.TablesWriter;
 import pseudo.core.TripHomeFallback;
 import pseudo.core.TripRow;
 import pseudo.core.VehicleRule;
-import pseudo.res.Activity;
 import pseudo.res.City;
 import pseudo.res.EGender;
 import pseudo.res.ELabor;
@@ -72,9 +69,7 @@ import pseudo.res.EPurpose;
 import pseudo.res.ETransport;
 import pseudo.res.GLonLat;
 import pseudo.res.Country;
-import pseudo.res.Person;
 import pseudo.res.Speed;
-import pseudo.res.Trip;
 import util.PathResolver;
 import utils.ConfigLoader;
 import utils.Roulette;
@@ -88,7 +83,6 @@ public class TripGenerator {
 	private Country japan;
 	private final Properties prop;
 
-	private final double MAX_WALK_DISTANCE;
 	private final double MAX_SEARCH_STATAION_DISTANCE;
 	private final ModeMenu.Limits limits;
 	private final long maxTimeS;
@@ -98,10 +92,6 @@ public class TripGenerator {
 	private final RoadRouteIndex roadRoutes;
 	private final double roadSearchDistanceM;
 
-
-	public TripGenerator(Country japan, ModeAccessor modeAcs) {
-		this(japan, modeAcs, null);
-	}
 
 	public TripGenerator(Country japan, ModeAccessor modeAcs, Properties prop) {
 		this(japan, modeAcs, prop, null, null, null);
@@ -124,15 +114,18 @@ public class TripGenerator {
 			RailNetwork railNetwork,
 			RoadRouteIndex roadRoutes) {
 		super();
+		if (prop == null) {
+			throw new IllegalStateException(
+					"The plain trip step has no default settings: TripGenerator needs the run's settings"
+							+ " (properties is null)");
+		}
 		this.japan = japan;
 		this.modeAcs = modeAcs;
 		this.prop = prop;
-		this.MAX_WALK_DISTANCE = prop != null
-				? Double.parseDouble(prop.getProperty("max.walk.distance", "3000")) : 3000;
 		this.MAX_SEARCH_STATAION_DISTANCE = prop != null
 				? Double.parseDouble(prop.getProperty("max.station.search.distance", "5000")) : 5000;
-		this.limits = prop != null ? ModeMenu.resolveLimits(prop) : ModeMenu.Limits.defaults();
-		this.maxTimeS = prop != null ? DayClock.resolveMaxTimeS(prop) : DayClock.DEFAULT_MAX_TIME_S;
+		this.limits = ModeMenu.resolveLimits(prop);
+		this.maxTimeS = DayClock.resolveMaxTimeS(prop);
 		this.busStops = busStops;
 		if (busStops != null || (prop != null && prop.getProperty(BusStops.MAX_SEARCH_DISTANCE_KEY) != null)) {
 			this.maxBusStopSearchDistance = BusStops.resolveMaxSearchDistanceM(prop);
@@ -146,235 +139,6 @@ public class TripGenerator {
 		this.roadRoutes = roadRoutes;
 		this.roadSearchDistanceM = RoadRouteIndex.resolveSearchDistanceM(prop);
 	}	
-	
-	protected double getRandom() {
-		return ThreadLocalRandom.current().nextDouble();
-	}
-	
-	private class TripTask implements Callable<Integer> {
-		private int id;
-		private List<Person> listAgents;
-		private int error;
-		private int total;
-		private int tripCounter;
-		private final Dijkstra routing = new Dijkstra();
-
-		public TripTask(int id, List<Person> listAgents){
-			this.id = id;
-			this.listAgents = listAgents;
-			this.total = error = 0;
-			this.tripCounter = 0;
-		}	
-		
-		private EPurpose convertHomeMode(ELabor labor) {
-			switch(labor) {
-			case WORKER:
-				return EPurpose.OFFICE;
-			case JOBLESS:
-			case NO_LABOR:
-			case UNDEFINED:
-			case INFANT:
-				return EPurpose.FREE;
-			case PRE_SCHOOL:
-			case PRIMARY_SCHOOL:
-			case SECONDARY_SCHOOL:
-			case HIGH_SCHOOL:
-			case COLLEGE:
-			case JUNIOR_COLLEGE:
-			default:
-				return EPurpose.SCHOOL;
-			}
-		}
-		
-		
-		private int process(Person person) {
-			List<Activity> activities = person.getActivities();
-			Activity pre = activities.get(0);
-			EGender gender = person.getGender();
-			ELabor labor = person.getLabor();
-			int age = person.getAge();
-			Network station = japan.getStation();
-
-			City city = japan.getCity(pre.getGcode());
-			if(pre.getGcode().length()<5){
-				city = japan.getCity("0" + pre.getGcode());
-			}
-
-			EPTCity type = city.getPTType();
-			ETransport primaryMode = null;
-			tripCounter = 0;
-			if (activities.size() <= 1) {
-				Trip t0 = new Trip(ETransport.NOT_DEFINED, EPurpose.HOME, 0, pre.getLocation(), pre.getLocation());
-				t0.setTripId(++tripCounter);
-				t0.setSubtripId(0);
-				t0.setArrTime(0);
-				person.addTrip(t0);
-			}else {
-				for (int i = 1; i < activities.size(); i++) {
-					Activity next = activities.get(i);
-					GLonLat oll = pre.getLocation();
-					GLonLat dll = next.getLocation();
-					
-					EPurpose purpose = next.getPurpose();
-					
-					double distance = DistanceUtils.distance(oll, dll);
-					if (distance > 0) {
-						// choice mode
-						Node station1 = routing.getNearestNode(station, oll.getLon(), oll.getLat(), MAX_SEARCH_STATAION_DISTANCE);
-						Node station2 = routing.getNearestNode(station, dll.getLon(), dll.getLat(), MAX_SEARCH_STATAION_DISTANCE);
-						ETransport nextMode = null;
-						
-						if (purpose != EPurpose.HOME) {
-							List<Double> modeProbs = modeAcs.get(type, gender, purpose, age, distance);
-							if (station1 == null || station2 == null || station1.getNodeID().equals(station2.getNodeID())){
-								modeProbs = modeProbs.subList(0, modeProbs.size() - 1);
-							}
-							int tindex = Roulette.choiceOrFirst(modeProbs, getRandom());
-							nextMode = modeAcs.getCode(tindex);
-						}else {
-							nextMode = primaryMode;
-							if(nextMode == ETransport.TRAIN && !(station1 != null && station2 != null)) {
-								nextMode = ETransport.CAR;
-							}else if (nextMode == ETransport.WALK && distance > MAX_WALK_DISTANCE) {
-								nextMode = ETransport.CAR;
-							}
-						}
-							
-						// store primary mode
-						if (purpose == EPurpose.OFFICE || purpose == EPurpose.SCHOOL) {
-							primaryMode = nextMode;
-						}else {
-							primaryMode = nextMode;
-						}
-						
-						// create trip or sub trips
-						int currentTripId = ++tripCounter;
-						if (nextMode != ETransport.TRAIN) {
-							// single mode
-							long travelTime = (long)(distance/Speed.get(nextMode));
-							long depTime = next.getStartTime() - travelTime;
-							Trip trip = new Trip(nextMode, purpose, depTime, oll, dll);
-							trip.setTripId(currentTripId);
-							trip.setSubtripId(0);
-							trip.setArrTime(depTime + travelTime);
-							person.addTrip(trip);
-						}else {
-							long travelTime = 0;
-							long time1 = 0;
-							long time2 = 0;
-							ETransport accMode, egrMode;
-							// access time
-							{
-								EPurpose t_purpose = purpose != EPurpose.HOME ? purpose : convertHomeMode(labor);
-								distance = DistanceUtils.distance(oll, station1);
-								List<Double> probs = modeAcs.get(type, gender, t_purpose, age, distance);
-								probs = probs.subList(0, probs.size()-1);
-								int tindex = Roulette.choiceOrFirst(probs, getRandom());
-								accMode = modeAcs.getCode(tindex);
-
-								travelTime += (long)(distance / Speed.get(accMode));
-								time1 = travelTime;
-							}
-							// trip time
-							{
-								distance = DistanceUtils.distance(station1, station2);
-								travelTime += (long)(distance / Speed.get(nextMode));
-								time2 = travelTime;
-							}
-							// egress time
-							{
-								EPurpose t_purpose = purpose != EPurpose.HOME ? purpose : convertHomeMode(labor);
-								distance = DistanceUtils.distance(station2, dll);
-								List<Double> probs = modeAcs.get(type, gender, t_purpose, age, distance);
-								probs = probs.subList(0, probs.size()-1);
-								int tindex = Roulette.choiceOrFirst(probs, getRandom());
-								egrMode = modeAcs.getCode(tindex);
-								travelTime += (long)(distance / Speed.get(egrMode));
-							}
-							// create sub trips — repMode = TRAIN (highest priority segment)
-							long depTime = next.getStartTime()-travelTime;
-							ETransport repMode = Trip.computeRepMode(
-								Trip.computeRepMode(accMode, nextMode), egrMode);
-
-							Trip t1 = new Trip(accMode, purpose, depTime, oll, station1);
-							t1.setTripId(currentTripId); t1.setSubtripId(0); t1.setRepMode(repMode);
-							Trip t2 = new Trip(nextMode, purpose, depTime+time1, station1, station2);
-							t2.setTripId(currentTripId); t2.setSubtripId(1); t2.setRepMode(repMode);
-							Trip t3 = new Trip(egrMode, purpose, depTime+time2, station2, dll);
-							t3.setTripId(currentTripId); t3.setSubtripId(2); t3.setRepMode(repMode);
-							t3.setArrTime(depTime + travelTime);
-							person.addTrip(t1);
-							person.addTrip(t2);
-							person.addTrip(t3);
-						}
-					}
-					pre = next;
-				}
-			}
-			return 0;
-		}
-
-		@Override
-		public Integer call() throws Exception {
-			try {
-			for (Person p : listAgents) {
-				int res = process(p);
-				if (res < 0) {
-					this.error++;
-				}
-				this.total++;
-			}
-			} catch (Throwable t) {
-				System.err.println("[TripGenerator task " + id + "] failed: " + t);
-				t.printStackTrace();
-				if (t instanceof Exception) throw (Exception) t;
-				throw new RuntimeException(t);
-			}
-			// System.out.println(String.format("[%d]-%d-%d",id, error, total));
-			return 0;
-		}
-	}
-
-	
-	public void generate(List<Person> agents) {
-		// prepare thread processing
-		int numThreads = Runtime.getRuntime().availableProcessors();
-		System.out.println("NumOfThreads:" + numThreads);
-		
-		List<Callable<Integer> > listTasks = new ArrayList<>();
-		int listSize = agents.size();
-		int taskNum = numThreads * 10;
-		int stepSize = listSize / taskNum + (listSize % taskNum != 0 ? 1 : 0);
-		for (int i = 0; i < listSize; i+= stepSize){
-			int end = i + stepSize;
-			end = (listSize < end) ? listSize : end;
-			List<Person> subList = agents.subList(i, end);
-			listTasks.add(new TripTask(i, subList));
-		}
-		System.out.println("NumOfTasks:" + listTasks.size());
-		
-		// execute thread processing
-		ExecutorService es = Executors.newFixedThreadPool(numThreads);
-		List<Future<Integer>> futures;
-		try {
-			futures = es.invokeAll(listTasks);
-			es.shutdown();
-		} catch (InterruptedException ex) {
-			Thread.currentThread().interrupt();
-			throw new RuntimeException("Trip generation tasks interrupted", ex);
-		}
-		for (Future<Integer> f : futures) {
-			try {
-				f.get();
-			} catch (ExecutionException ex) {
-				throw new RuntimeException("Trip generation task failed", ex.getCause());
-			} catch (InterruptedException ex) {
-				Thread.currentThread().interrupt();
-				throw new RuntimeException("Trip generation task interrupted", ex);
-			}
-		}
-	}
-	
 
 	/**
 	 * The trip file for an activity file: {@code person_13101.csv} (what ActivityGenerator writes)
@@ -516,6 +280,10 @@ public class TripGenerator {
 		}
 	}
 
+	/**
+	 * The trip-home fallback of design 6.1, or null when the round has no earlier trip to take a mode from
+	 * (the origin is itself a home stay, or no trip has left a stay since the last one reached home).
+	 */
 	private static TripRow buildTripHomeFallback(
 			List<Stay> keptStays,
 			List<TripRow> keptTrips,
@@ -534,6 +302,9 @@ public class TripGenerator {
 		List<Stay> staysThroughFrom = new ArrayList<>(keptStays.size() + 1);
 		staysThroughFrom.addAll(keptStays);
 		staysThroughFrom.add(fromStay);
+		if (!TripHomeFallback.hasEarlierTripInRound(staysThroughFrom, keptTrips, fromStay)) {
+			return null;
+		}
 		return TripHomeFallback.make(staysThroughFrom, keptTrips, fromStay, homeStay, next.transitionS(), prop);
 	}
 
@@ -583,6 +354,7 @@ public class TripGenerator {
 		int droppedCount = dayIn.droppedActivities();
 		int movedLaterCount = 0;
 		boolean dayEndsAway = false;
+		boolean tripHomeNoRoundMode = false;
 
 		if (n > 1) {
 			VehicleRule vehicleRule = new VehicleRule();
@@ -765,6 +537,11 @@ public class TripGenerator {
 						TripRow fb = buildTripHomeFallback(
 								keptStays, keptTrips, curPurpose, curPoint, curPlaceKind, curPlaceFallback,
 								curStartS, next, dll, prop);
+						if (fb == null) {
+							// No round mode to fall back on: the trip home is not made and the stay runs on.
+							tripHomeNoRoundMode = true;
+							continue;
+						}
 						long fbDur = fb.arrS() - fb.depS();
 						noteTripHomeFallback = true;
 						chosenMode = fb.mode();
@@ -921,6 +698,11 @@ public class TripGenerator {
 						TripRow fb = buildTripHomeFallback(
 								keptStays, keptTrips, curPurpose, curPoint, curPlaceKind, curPlaceFallback,
 								curStartS, next, dll, prop);
+						if (fb == null) {
+							// No round mode to fall back on: the trip home is not made and the stay runs on.
+							tripHomeNoRoundMode = true;
+							continue;
+						}
 						long fbDur = fb.arrS() - fb.depS();
 						noteTripHomeFallback = true;
 						chosenMode = fb.mode();
@@ -1016,7 +798,9 @@ public class TripGenerator {
 					}
 				}
 
-				if (depS > plannedDep) {
+				// moved_later (design 6.2): a departure the previous arrival pushed later; starting at 0 under
+				// dep_s >= 0 is not a move.
+				if (depS > Math.max(0L, plannedDep)) {
 					movedLaterCount++;
 				}
 				if (noteTripHomeFallback) {
@@ -1078,8 +862,11 @@ public class TripGenerator {
 		if (movedLaterCount > 0) {
 			failureCounts.note(gcode, "moved_later", movedLaterCount);
 		}
-		if (dayEndsAway) {
+		if (dayEndsAway || (tripHomeNoRoundMode && !"home".equals(curPlaceKind))) {
 			failureCounts.note(gcode, "day_ends_away", 1L);
+		}
+		if (tripHomeNoRoundMode) {
+			failureCounts.note(gcode, "trip_home_no_round_mode", 1L);
 		}
 
 		PersonDay day = new PersonDay(
@@ -1088,7 +875,14 @@ public class TripGenerator {
 				droppedCount,
 				keptStays,
 				keptTrips);
-		DayClock.settle(day, maxTimeS);
+		// The generator has already applied the clock rules; DayClock.settle must find nothing to do.
+		DayClock.ClockResult check = DayClock.settle(day, maxTimeS);
+		if (check.movedLater() > 0 || check.droppedActivities() > 0 || check.endsAwayFromHome()) {
+			throw new IllegalStateException("The plain trip generator and DayClock disagree on the day of person "
+					+ person.personId + ": DayClock.settle moved " + check.movedLater() + " trip(s) later, dropped "
+					+ check.droppedActivities() + " activity(ies) and ends away from home="
+					+ check.endsAwayFromHome() + " on a day the generator had already settled");
+		}
 		return day;
 	}
 

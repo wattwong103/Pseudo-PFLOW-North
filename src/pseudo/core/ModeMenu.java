@@ -14,19 +14,14 @@ import utils.Roulette;
 public final class ModeMenu {
 
 	public static final String DRIVING_AGE_KEY = "driving.age";
-	public static final int DEFAULT_DRIVING_AGE = 18;
 
 	public static final String MOTORBIKE_AGE_KEY = "motorbike.age";
-	public static final int DEFAULT_MOTORBIKE_AGE = 16;
 
 	public static final String CYCLING_AGE_KEY = "cycling.age";
-	public static final int DEFAULT_CYCLING_AGE = 6;
 
 	public static final String MAX_WALK_DISTANCE_KEY = "max.walk.distance";
-	public static final double DEFAULT_MAX_WALK_DISTANCE_M = 3000.0;
 
 	public static final String TRAIN_SERVICE_START_KEY = "train.service.start";
-	public static final long DEFAULT_TRAIN_SERVICE_START_S = 18000L;
 
 	private ModeMenu() {
 	}
@@ -69,15 +64,6 @@ public final class ModeMenu {
 			this.trainServiceStartS = trainServiceStartS;
 		}
 
-		public static Limits defaults() {
-			return new Limits(
-					DEFAULT_DRIVING_AGE,
-					DEFAULT_MOTORBIKE_AGE,
-					DEFAULT_CYCLING_AGE,
-					DEFAULT_MAX_WALK_DISTANCE_M,
-					DEFAULT_TRAIN_SERVICE_START_S);
-		}
-
 		public int drivingAge() {
 			return drivingAge;
 		}
@@ -99,31 +85,11 @@ public final class ModeMenu {
 		}
 	}
 
-	public static int resolveDrivingAge(Properties prop) {
-		if (prop == null) {
-			return DEFAULT_DRIVING_AGE;
-		}
-		String raw = prop.getProperty(DRIVING_AGE_KEY);
-		if (raw == null || raw.trim().isEmpty()) {
-			return DEFAULT_DRIVING_AGE;
-		}
-		final int age;
-		try {
-			age = Integer.parseInt(raw.trim());
-		} catch (NumberFormatException e) {
-			throw new IllegalArgumentException("Invalid " + DRIVING_AGE_KEY + ": " + raw, e);
-		}
-		if (age < 0) {
-			throw new IllegalArgumentException(DRIVING_AGE_KEY + " must be >= 0, got: " + age);
-		}
-		return age;
-	}
-
 	public static Limits resolveLimits(Properties prop) {
 		if (prop == null) {
 			throw new IllegalStateException("Missing required mode-limit settings (properties is null)");
 		}
-		int drivingAge = resolveDrivingAge(prop);
+		int drivingAge = requireNonNegativeInt(prop, DRIVING_AGE_KEY);
 		int motorbikeAge = requireNonNegativeInt(prop, MOTORBIKE_AGE_KEY);
 		int cyclingAge = requireNonNegativeInt(prop, CYCLING_AGE_KEY);
 		double maxWalkM = requirePositiveDouble(prop, MAX_WALK_DISTANCE_KEY);
@@ -181,29 +147,13 @@ public final class ModeMenu {
 		return val;
 	}
 
-	public static List<Double> allowed(
-			List<Double> shares,
-			PersonRow p,
-			HouseholdRow h,
-			Set<ModeOption> closed) {
-		return allowed(shares, p, h, closed, Limits.defaults(), 0.0, null);
-	}
-
-	public static List<Double> allowed(
-			List<Double> shares,
-			PersonRow p,
-			HouseholdRow h,
-			Set<ModeOption> closed,
-			int drivingAge) {
-		Limits lim = new Limits(
-				drivingAge,
-				DEFAULT_MOTORBIKE_AGE,
-				DEFAULT_CYCLING_AGE,
-				DEFAULT_MAX_WALK_DISTANCE_M,
-				DEFAULT_TRAIN_SERVICE_START_S);
-		return allowed(shares, p, h, closed, lim, 0.0, null);
-	}
-
+	/**
+	 * The options a person may take on one trip or leg, renormalised to sum to 1.
+	 *
+	 * @param candidateDepS the trip's departure, tested against {@code train.service.start}. It may be null
+	 *     only on a menu where {@code closed} already holds {@link ModeOption#RAIL} (a station leg, or a redraw
+	 *     after rail was closed); a null with rail open throws, so the rail-hour limit is never skipped unseen.
+	 */
 	public static List<Double> allowed(
 			List<Double> shares,
 			PersonRow p,
@@ -218,6 +168,10 @@ public final class ModeMenu {
 		Objects.requireNonNull(limits, "limits");
 		if (!Double.isFinite(straightDistanceM) || straightDistanceM < 0.0) {
 			throw new IllegalArgumentException("Invalid straightDistanceM: " + straightDistanceM);
+		}
+		if (candidateDepS == null && (closed == null || !closed.contains(ModeOption.RAIL))) {
+			throw new IllegalArgumentException("A mode menu with RAIL open needs the trip's departure to test "
+					+ TRAIN_SERVICE_START_KEY + " (candidateDepS is null for person " + p.personId + ")");
 		}
 		ModeOption[] options = ModeOption.values();
 		if (shares.size() != options.length) {
@@ -260,6 +214,7 @@ public final class ModeMenu {
 		}
 
 		// Task 8: RAIL closed when the trip's final departure is before train.service.start
+		// (a null departure is allowed only with RAIL already in closed, checked above)
 		if (candidateDepS != null && candidateDepS.longValue() < limits.trainServiceStartS()) {
 			weights[ModeOption.RAIL.ordinal()] = 0.0;
 		}

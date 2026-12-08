@@ -90,6 +90,7 @@ public class RoadTimeTest {
 		p.setProperty("max.walk.distance", "3000");
 		p.setProperty("max.station.search.distance", "5000");
 		p.setProperty("max.busstop.search.distance", "500.0");
+		p.setProperty("driving.age", "18");
 		p.setProperty("motorbike.age", "16");
 		p.setProperty("cycling.age", "6");
 		p.setProperty("train.service.start", "18000");
@@ -498,6 +499,7 @@ public class RoadTimeTest {
 		prop.setProperty("max.walk.distance", "3000");
 		prop.setProperty("max.station.search.distance", "5000");
 		prop.setProperty("max.busstop.search.distance", "500.0");
+		prop.setProperty("driving.age", "18");
 		prop.setProperty("motorbike.age", "16");
 		prop.setProperty("cycling.age", "6");
 		prop.setProperty("train.service.start", "18000");

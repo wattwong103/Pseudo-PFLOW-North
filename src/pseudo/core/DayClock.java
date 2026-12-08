@@ -19,7 +19,6 @@ public final class DayClock {
 
 	public static final String MAX_TIME_KEY = "max.time";
 	public static final long DAY_END_S = 86400L;
-	public static final long DEFAULT_MAX_TIME_S = 108000L;
 
 	private DayClock() {
 	}
@@ -149,6 +148,9 @@ public final class DayClock {
 		int movedLater = 0;
 		int dropped = 0;
 		boolean endsAway = false;
+		// True after a stay is dropped (or a trip home not made): the next trip's legs and duration then start
+		// at a stay the person never reached, so they cannot be re-timed from the running stay.
+		boolean lastStayGone = false;
 
 		for (int idx = 1; idx < stayCount; idx++) {
 			Stay nextStay = rawStays.get(idx);
@@ -157,13 +159,18 @@ public final class DayClock {
 			if (sameFormattedPoint(curPoint, nextStay.point())) {
 				if (curPurpose == nextStay.purpose()) {
 					// Consecutive equal-point equal-purpose stays merge into the running stay.
+					lastStayGone = false;
 					continue;
+				}
+				if (lastStayGone && incoming != null) {
+					throw refuseStaleTrip(day, incoming);
 				}
 				long plannedTransition = incoming != null ? incoming.arrS() : nextStay.startS();
 				long startS = Math.max(minTimeS, Math.max(0L, plannedTransition));
 				boolean isHomeStay = isTripHomeStay(nextStay.purpose(), nextStay.placeKind());
 				if (!isHomeStay && startS > DAY_END_S) {
 					dropped++;
+					lastStayGone = true;
 					continue;
 				}
 				if (startS > maxTimeS) {
@@ -179,6 +186,7 @@ public final class DayClock {
 				curPlaceFallback = nextStay.placeFallback();
 				curStartS = startS;
 				minTimeS = startS;
+				lastStayGone = false;
 				continue;
 			}
 
@@ -186,6 +194,9 @@ public final class DayClock {
 				throw new IllegalArgumentException(
 						"Missing trip joining distinct stay points ending at stay " + (idx + 1)
 								+ " for person " + day.personId());
+			}
+			if (lastStayGone) {
+				throw refuseStaleTrip(day, incoming);
 			}
 
 			List<LegRow> origLegs = incoming.legs();
@@ -216,6 +227,7 @@ public final class DayClock {
 			if (!isTripHome) {
 				if (depS >= DAY_END_S || arrS > DAY_END_S) {
 					dropped++;
+					lastStayGone = true;
 					continue;
 				}
 			} else {
@@ -223,6 +235,7 @@ public final class DayClock {
 					if (!"home".equals(curPlaceKind)) {
 						endsAway = true;
 					}
+					lastStayGone = true;
 					continue;
 				}
 				if (arrS > maxTimeS) {
@@ -232,7 +245,9 @@ public final class DayClock {
 				}
 			}
 
-			if (depS > plannedDep) {
+			// movedLater (design 6.2): a departure the previous arrival pushed later; starting at 0 under
+			// dep_s >= 0 is not a move.
+			if (depS > Math.max(0L, plannedDep)) {
 				movedLater++;
 			}
 
@@ -274,6 +289,7 @@ public final class DayClock {
 			curPlaceFallback = nextStay.placeFallback();
 			curStartS = arrS;
 			minTimeS = arrS;
+			lastStayGone = false;
 		}
 
 		long finalEndS = Math.max(curStartS, DAY_END_S);
@@ -288,5 +304,13 @@ public final class DayClock {
 		day.replaceSettled(day.droppedActivities() + dropped, keptStays, keptTrips);
 		day.normalise();
 		return new ClockResult(movedLater, dropped, endsAway, day);
+	}
+
+	private static IllegalStateException refuseStaleTrip(PersonDay day, TripRow incoming) {
+		return new IllegalStateException(
+				"DayClock cannot re-time the trip from stay " + incoming.fromSeq() + " to stay " + incoming.toSeq()
+						+ " for person " + day.personId() + ": stay " + incoming.fromSeq()
+						+ " was dropped (or not reached) in this pass, and the trip's legs and duration start there."
+						+ " The trip must be rebuilt from the last kept stay, as the plain trip generator does");
 	}
 }

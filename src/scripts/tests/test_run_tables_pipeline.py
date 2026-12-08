@@ -2484,13 +2484,16 @@ def test_reuse_compares_every_setting_except_those_only_the_trip_step_reads(tmp_
     repo = _init_git_repo(tmp_path / "repo_settings_rule")
     src = _populate_step1to3_run_folder(tmp_path / "src_settings", repo)
 
-    # 1) Settings outside the trip-step-only list that differ are refused, whatever they are:
-    # an unlisted key, a key step 3 also reads (numThreads, AbstractActivityGenerator), and a
-    # key only the release tool reads (limit.*).
+    # 1) Settings outside the trip-step-only and release-only lists that differ are refused, whatever they
+    # are: an unlisted key, a key step 3 also reads (numThreads, AbstractActivityGenerator), and keys that
+    # only look like limit.<reason> (limit.* itself may differ: see
+    # test_reuse_accepts_a_source_whose_limits_differ_because_only_the_release_reads_them).
     for idx, (key, val) in enumerate((
         ("some.unlisted.setting", "1"),
         ("numThreads", "4"),
-        ("limit.no_destination", "5"),
+        ("limit.", "5"),
+        ("limits.no_destination", "5"),
+        ("zero.transit.reason.13101", "no rail"),
         ("max.walk.distance.typo", "1"),
     )):
         dst = tmp_path / f"dst_unlisted_{idx}"
@@ -2523,6 +2526,58 @@ def test_reuse_compares_every_setting_except_those_only_the_trip_step_reads(tmp_
     assert facts["reused"]["trip_settings_changed"] == sorted(trip_overrides)
     same = run_tables_pipeline.start(tmp_path / "dst_same_keys", repo, 1, 1, 0.5, "plain", reuse_from=src)
     assert same["reused"]["trip_settings_changed"] == []
+
+
+def test_reuse_accepts_a_source_whose_limits_differ_because_only_the_release_reads_them(tmp_path):
+    """limit.<reason> is read only by make_tables_release (run_facts.limits) and check 6 of
+    check_tables_release; no engine step reads it. A source whose limits differ is accepted, so a release
+    refused by check 6 needs a reuse start and a trip-step run, not steps 1-3 again (gate 14f9aac, finding 1).
+    The new run's own limits are what its pipeline.properties holds; they are not listed under reused."""
+    repo = _init_git_repo(tmp_path / "repo_limits")
+    src_limits = {"limit.no_destination": "25", "limit.no_route": "25"}
+    src = _populate_step1to3_run_folder(tmp_path / "src_limits", repo, overrides=src_limits)
+
+    for name, new_limits in (
+        ("value_differs", {"limit.no_destination": "50", "limit.no_route": "25"}),
+        ("key_only_in_new_run", {**src_limits, "limit.no_usable_mode": "1000", "limit.not_in_time": "25"}),
+        ("key_only_in_source", {"limit.no_destination": "25"}),
+        ("no_limits_in_new_run", {}),
+    ):
+        dst = tmp_path / f"dst_{name}"
+        facts = run_tables_pipeline.start(
+            dst, repo, 1, 1, 0.5, "plain", overrides=new_limits, reuse_from=src
+        )
+        assert facts["reused"]["trip_settings_changed"] == []
+        dst_props = run_tables_pipeline.parse_properties_file(dst / run_tables_pipeline.PIPELINE_PROPS_FILE)
+        assert {k: v for k, v in dst_props.items() if k.startswith("limit.")} == new_limits
+
+    # Trip-step settings that differ beside a limit are still listed, and only they are.
+    facts = run_tables_pipeline.start(
+        tmp_path / "dst_limit_and_trip", repo, 1, 1, 0.5, "plain",
+        overrides={"limit.no_destination": "50", "speed.bus": "10.7"}, reuse_from=src,
+    )
+    assert facts["reused"]["trip_settings_changed"] == ["speed.bus"]
+
+
+def test_reuse_still_refuses_a_step_1_to_3_setting_that_differs_beside_a_limit(tmp_path):
+    """A differing limit does not open the door to the settings steps 1-3 read, whichever side of
+    limit.* they sort on (bike.13 before it, numThreads and school.max.distance after it)."""
+    repo = _init_git_repo(tmp_path / "repo_limit_drift")
+    src = _populate_step1to3_run_folder(
+        tmp_path / "src_limit_drift", repo, overrides={"limit.no_destination": "25"}
+    )
+    for idx, (key, val) in enumerate((
+        ("bike.13", "0.394"),
+        ("numThreads", "4"),
+        ("school.max.distance", "3000"),
+    )):
+        dst = tmp_path / f"dst_limit_drift_{idx}"
+        with pytest.raises(ValueError, match=rf"setting {re.escape(key)} differs"):
+            run_tables_pipeline.start(
+                dst, repo, 1, 1, 0.5, "plain",
+                overrides={"limit.no_destination": "50", key: val}, reuse_from=src,
+            )
+        assert not dst.exists()
 
 
 def test_reuse_refuses_a_source_whose_steps_1_to_3_did_not_finish(tmp_path):

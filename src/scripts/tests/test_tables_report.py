@@ -5,9 +5,8 @@ import json
 from pathlib import Path
 
 import pytest
-
-from make_tables_example import write_example
 import tables_report
+from make_tables_example import write_example
 
 
 def test_report_on_the_example(tmp_path):
@@ -343,8 +342,10 @@ def test_a_reference_of_another_cut_names_its_cut(tmp_path: Path):
     all_wards = [f"131{i:02d}" for i in range(1, 24)]
     public_map = tables_report.load_public_references(ref_file)
     wards23_refs = tables_report._attach_references(rep, all_wards, public_map)
-    assert wards23_refs["share_at_home_all_day"]["reference"]["cut_matches"] is True
-    assert wards23_refs["share_at_home_all_day"]["reference"]["cut_note"] is None
+    # S3 fix round: geography alone no longer makes the cut match; population, year and day type are
+    # named too (see test_every_reference_names_the_population_and_year_it_does_not_compare).
+    assert wards23_refs["share_at_home_all_day"]["reference"]["cut_matches"] is False
+    assert "geography" not in wards23_refs["share_at_home_all_day"]["reference"]["cut_note"]
     assert wards23_refs["departures_by_hour"]["7"]["reference"]["cut_matches"] is False
     assert "start_in_wards" in wards23_refs["departures_by_hour"]["7"]["reference"]["cut_note"]
 
@@ -373,3 +374,133 @@ def test_a_number_without_a_reference_says_null(tmp_path: Path):
     rep_no_refs = tables_report.report(release)
     assert rep_no_refs["references"]["main_mode_share"]["train"]["reference"] is None
     assert rep_no_refs["references"]["share_at_home_all_day"]["reference"] is None
+
+
+# --- S3 fix round (2026-12-08): the public filter fails closed; units, ids and cuts are checked ---
+
+
+def _write_refs(tmp_path: Path, doc: dict) -> Path:
+    ref_file = tmp_path / "references.json"
+    ref_file.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+    return ref_file
+
+
+def _public_car_entry(**overrides) -> dict:
+    entry = dict(_sample_references_doc()["entries"][1])  # pt2018.residents.mode.car.pct, tokyo_pt_living
+    entry.update(overrides)
+    return entry
+
+
+@pytest.mark.parametrize(
+    "source_id",
+    [None, 7, "", "tokyo_pt_livng"],
+    ids=["missing", "not-a-string", "empty", "unknown-typo"],
+)
+def test_a_public_entry_whose_source_cannot_be_verified_is_refused(tmp_path: Path, source_id):
+    doc = _sample_references_doc()
+    entry = _public_car_entry(source_id=source_id)
+    if source_id is None:
+        del entry["source_id"]
+    doc["entries"] = [entry]
+    with pytest.raises(ValueError, match=r"pt2018\.residents\.mode\.car\.pct"):
+        tables_report.load_public_references(_write_refs(tmp_path, doc))
+
+
+def test_a_public_entry_with_no_sources_block_is_refused(tmp_path: Path):
+    doc = _sample_references_doc()
+    del doc["sources"]
+    with pytest.raises(ValueError, match=r"source"):
+        tables_report.load_public_references(_write_refs(tmp_path, doc))
+
+
+@pytest.mark.parametrize("flag", [None, "true", 1, False], ids=["missing", "string", "one", "false"])
+def test_a_source_that_is_not_strictly_public_keeps_its_entries_out(tmp_path: Path, flag):
+    doc = _sample_references_doc()
+    if flag is None:
+        del doc["sources"]["tokyo_pt_living"]["public"]
+    else:
+        doc["sources"]["tokyo_pt_living"]["public"] = flag
+    kept = tables_report.load_public_references(_write_refs(tmp_path, doc))
+    assert "pt2018.residents.mode.car.pct" not in kept
+    assert "pt2018.start_in_wards.hour.07.pct" in kept  # tokyo_pt_traffic stays public
+
+
+def test_a_source_entry_that_is_not_an_object_is_refused(tmp_path: Path):
+    doc = _sample_references_doc()
+    doc["sources"]["tokyo_pt_living"] = "public"
+    with pytest.raises(ValueError, match=r"tokyo_pt_living"):
+        tables_report.load_public_references(_write_refs(tmp_path, doc))
+
+
+def test_a_duplicate_entry_id_is_refused(tmp_path: Path):
+    doc = _sample_references_doc()
+    doc["entries"].append(_public_car_entry(value=99.0))
+    with pytest.raises(ValueError, match=r"pt2018\.residents\.mode\.car\.pct"):
+        tables_report.load_public_references(_write_refs(tmp_path, doc))
+
+
+def test_a_duplicate_id_is_refused_even_when_one_copy_is_restricted(tmp_path: Path):
+    doc = _sample_references_doc()
+    doc["entries"].append(_public_car_entry(public=False))
+    with pytest.raises(ValueError, match=r"duplicate"):
+        tables_report.load_public_references(_write_refs(tmp_path, doc))
+
+
+def test_a_share_reference_whose_unit_is_not_a_percentage_is_refused(tmp_path: Path):
+    release = write_example(tmp_path)
+    doc = _sample_references_doc()
+    for e in doc["entries"]:
+        if e["id"] == "pt2018.residents.home_all_day_pct":
+            e["value"] = 0.2116
+            e["unit"] = "fraction of residents"
+    with pytest.raises(ValueError, match=r"home_all_day_pct.*unit"):
+        tables_report.report(release, references=_write_refs(tmp_path, doc))
+
+
+def test_a_count_reference_whose_unit_is_a_percentage_is_refused(tmp_path: Path):
+    release = write_example(tmp_path)
+    doc = _sample_references_doc()
+    for e in doc["entries"]:
+        if e["id"] == "pt2018.residents.trips_per_person_who_went_out":
+            e["unit"] = "% of residents"
+    with pytest.raises(ValueError, match=r"trips_per_person_who_went_out.*unit"):
+        tables_report.report(release, references=_write_refs(tmp_path, doc))
+
+
+def test_every_reference_names_the_population_and_year_it_does_not_compare(tmp_path: Path):
+    release = write_example(tmp_path)
+    ref_file = _write_refs(tmp_path, _sample_references_doc())
+    rep = tables_report.report(release, references=ref_file)
+    refs = rep["references"]
+    for slot in (
+        refs["share_at_home_all_day"],
+        refs["trips_per_person_who_goes_out"],
+        refs["main_mode_share"]["train"],
+        refs["car_share_by_distance_class"]["<1km"],
+    ):
+        ref = slot["reference"]
+        assert ref["cut_matches"] is False
+        # The example release has no jobless person (labour 22): the engine does not simulate that group.
+        assert "jobless" in ref["cut_note"]
+        assert "year and day type not compared" in ref["cut_note"]
+        assert str(ref["year"]) in ref["cut_note"]
+
+    # With all 23 wards the geography matches, but the population and year are still named.
+    all_wards = [f"131{i:02d}" for i in range(1, 24)]
+    wards23 = tables_report._attach_references(rep, all_wards, tables_report.load_public_references(ref_file))
+    home_ref = wards23["share_at_home_all_day"]["reference"]
+    assert home_ref["cut_matches"] is False
+    assert "geography" not in home_ref["cut_note"]
+    assert "population not compared" in home_ref["cut_note"]
+    assert "year and day type not compared" in home_ref["cut_note"]
+
+
+def test_population_notes_name_ages_under_five_and_missing_labour_groups():
+    notes = tables_report._population_notes(min_age=3, labors={11, 12, 21, 23})
+    joined = "; ".join(notes)
+    assert "aged 5 and over" in joined and "aged 3" in joined
+    assert "jobless" in joined and "undefined" in joined
+    assert tables_report._population_notes(min_age=5, labors={4, 21, 22}) == []
+    assert tables_report._population_notes(min_age=None, labors=set()) == [
+        "population not compared: this release has no persons"
+    ]

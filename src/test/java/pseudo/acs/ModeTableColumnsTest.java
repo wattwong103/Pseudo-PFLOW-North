@@ -113,7 +113,7 @@ public class ModeTableColumnsTest {
 
 	/**
 	 * North, 8 Dec 2026: the shipped bus speed is 10.7 km/h, Toei Bus's commercial speed for FY2018-21, the period
-	 * of the 2018 person-trip survey (records 05-11 of the plain steps were made with 11.0).
+	 * of the 2018 person-trip survey (plain-step records 03 to 11, from the car split on, were made with 11.0).
 	 */
 	@Test
 	public void the_shipped_bus_speed_is_10_7_kmh() throws IOException {

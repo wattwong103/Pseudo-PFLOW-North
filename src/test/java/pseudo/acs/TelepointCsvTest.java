@@ -50,6 +50,18 @@ public class TelepointCsvTest {
 	 */
 	private static final String LEGACY_PLAIN = "53394528|13101|139.73128407344404|35.68878728261939";
 
+	/**
+	 * Mesh and city code exactly as the old loader gave them, lon and lat within 1e-9 degrees: the last digit of a
+	 * transform may differ between CPUs, while a missing datum shift would be off by about 0.003 degrees.
+	 */
+	private static void assertLegacyPlain(String placed) {
+		String[] want = LEGACY_PLAIN.split("\\|");
+		String[] got = placed.split("\\|");
+		assertEquals(want[0] + "|" + want[1], got[0] + "|" + got[1], "mesh and city code: " + placed);
+		assertEquals(Double.parseDouble(want[2]), Double.parseDouble(got[2]), 1e-9, "lon: " + placed);
+		assertEquals(Double.parseDouble(want[3]), Double.parseDouble(got[3]), 1e-9, "lat: " + placed);
+	}
+
 	/** A 22-field Telepoint row: admin code in column 7, lon in 20, lat in 21. */
 	private static String[] row(String gcode, String lon, String lat) {
 		String[] c = new String[22];
@@ -105,7 +117,8 @@ public class TelepointCsvTest {
 
 	private void quotedRowLandsLikeItsPlainTwin(Loader loader, Function<GMesh, List<Facility>> kind) throws Exception {
 		List<String> plain = loadOne(loader, kind, "plain.csv", String.join(",", row("13101", LON, LAT)));
-		assertEquals(List.of(LEGACY_PLAIN), plain, "the plain row lands where the old loader put it");
+		assertEquals(1, plain.size(), "the plain row is loaded: " + plain);
+		assertLegacyPlain(plain.get(0));
 
 		List<String> quoted = loadOne(loader, kind, "quoted.csv", withQuotedComma(row("13101", LON, LAT)));
 		assertEquals(plain, quoted, "a quoted comma in DNKN must not move or drop the shop");
@@ -202,7 +215,7 @@ public class TelepointCsvTest {
 		DataAccessor.loadRetailData(file.toString(), country);
 		List<String> got = placed(city, GMesh::getRetails);
 		assertEquals(2, got.size(), "two shops in 13101, the 99999 row dropped: " + got);
-		assertEquals(LEGACY_PLAIN, got.get(0));
+		assertLegacyPlain(got.get(0));
 		double lon0 = Double.parseDouble(got.get(0).split("\\|")[2]);
 		double lon1 = Double.parseDouble(got.get(1).split("\\|")[2]);
 		assertTrue(lon1 > lon0, "file order kept: " + got);

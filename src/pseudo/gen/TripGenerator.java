@@ -356,6 +356,7 @@ public class TripGenerator {
 		int movedLaterCount = 0;
 		boolean dayEndsAway = false;
 		boolean tripHomeNoRoundMode = false;
+		boolean tripHomePastMaxTime = false;
 
 		if (n > 1) {
 			VehicleRule vehicleRule = new VehicleRule();
@@ -790,9 +791,8 @@ public class TripGenerator {
 					if (arrS > maxTimeS) {
 						// Design 6.2, as amended on 2026-12-09 (North): a trip home that would arrive above
 						// max.time is not made, like one that departs at or after 24:00. The stay before it runs on.
-						if (!"home".equals(curPlaceKind)) {
-							dayEndsAway = true;
-						}
+						// A later trip home may still be made, so day_ends_away is judged at the end of the day.
+						tripHomePastMaxTime = true;
 						failureCounts.note(gcode, "trip_home_past_max_time", 1L);
 						continue;
 					}
@@ -868,7 +868,7 @@ public class TripGenerator {
 		if (movedLaterCount > 0) {
 			failureCounts.note(gcode, "moved_later", movedLaterCount);
 		}
-		if (dayEndsAway || (tripHomeNoRoundMode && !"home".equals(curPlaceKind))) {
+		if (dayEndsAway || ((tripHomeNoRoundMode || tripHomePastMaxTime) && !"home".equals(curPlaceKind))) {
 			failureCounts.note(gcode, "day_ends_away", 1L);
 		}
 		if (tripHomeNoRoundMode) {

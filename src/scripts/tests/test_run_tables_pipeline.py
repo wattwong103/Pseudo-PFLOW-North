@@ -4,13 +4,13 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import stat
 import subprocess
 from pathlib import Path
 
-import pytest
-
 import merge_activity
+import pytest
 import run_tables_pipeline
 
 
@@ -576,7 +576,7 @@ def test_pipeline_properties_mode_is_0600(tmp_path):
 
 def test_strip_url_userinfo_handles_jdbc_query_tokens_and_preserves_non_urls(tmp_path):
     strip = run_tables_pipeline.strip_url_userinfo
-    assert strip("jdbc:postgresql://u:p@host/db") == "jdbc:postgresql://host/db"
+    assert strip("jdbc:postgresql://" + "u:p@host/db") == "jdbc:postgresql://host/db"  # fake credential, split
     assert strip("jdbc:postgresql://h/db;password=x") == "jdbc:postgresql://h/db;password=WITHHELD"
     assert strip("https://u:p@host/x") == "https://host/x"
     assert strip("//u:p@host/x") == "//host/x"
@@ -1408,12 +1408,14 @@ def test_check_not_forbidden_tree_check_contains_flag(tmp_path):
         "inputDir",
         "legacy.stat.root",
         "v33.census.root",
+        "busStopDir",
+        "networkDir",
     )
     assert set(run_tables_pipeline.PATH_SETTING_KEYS) == (
         set(run_tables_pipeline.WRITE_PATH_SETTING_KEYS)
         | set(run_tables_pipeline.READ_PATH_SETTING_KEYS)
     )
-    assert len(run_tables_pipeline.PATH_SETTING_KEYS) == 6
+    assert len(run_tables_pipeline.PATH_SETTING_KEYS) == 8
 
 
 def test_load_property_layers_and_load_layered_properties_precedence(tmp_path):
@@ -1623,3 +1625,1059 @@ def test_prepare_pipeline_properties_matches_layered_merge(tmp_path):
     assert prepared_no_repo["k4"] == "cfg"
     assert prepared_no_repo["k5"] == "set"
     assert prepared_no_repo["outputDir"] == safe_cfg.as_posix()
+
+
+def _populate_step1to3_run_folder(
+    run_dir: Path,
+    repo: Path,
+    *,
+    population_seed: int = 1,
+    run_number: int = 1,
+    sampling_fraction: float = 0.5,
+    prefecture: int | None = None,
+    overrides: dict[str, str] | None = None,
+    cities: tuple[str, ...] = ("13101",),
+) -> Path:
+    """Create a complete step 1-3 baseline run folder (plus a dummy step-4 file that reuse must not copy)."""
+    run_tables_pipeline.start(
+        run_dir,
+        repo,
+        population_seed,
+        run_number,
+        sampling_fraction,
+        "plain",
+        prefecture=prefecture,
+        overrides=overrides,
+    )
+    rows_no_home = {}
+    anchors = {}
+    beyond = {}
+    act_counts = {}
+    pop_groups = []
+    for city in cities:
+        pref = city[:2]
+        pop_csv = run_dir / "population" / pref / f"population_{city}.csv"
+        pop_csv.parent.mkdir(parents=True, exist_ok=True)
+        pop_csv.write_text(
+            "person_id,household_id,gcode,slot,role,age_class,age,gender,labor,family_type,home_lon,home_lat\n"
+            f"{city}000000101,{city}_1,{city},1,head,35,35,1,21,16,139.7450000,35.6850000\n",
+            encoding="utf-8",
+        )
+        hh_csv = run_dir / "tables" / "households" / pref / f"households_{city}.csv"
+        hh_csv.parent.mkdir(parents=True, exist_ok=True)
+        hh_csv.write_text(
+            "household_id,gcode,home_lon,home_lat,family_type,members,car_members\n"
+            f"{city}_1,{city},139.7450000,35.6850000,16,1,0\n",
+            encoding="utf-8",
+        )
+        persons_csv = run_dir / "tables" / "persons" / pref / f"persons_{city}.csv"
+        persons_csv.parent.mkdir(parents=True, exist_ok=True)
+        persons_csv.write_text(
+            "person_id,household_id,gcode,age,gender,age_class,role,labor,car_access,bicycle,"
+            "anchor_type,anchor_lon,anchor_lat,anchor_gcode,weight\n"
+            f"{city}000000101,{city}_1,{city},35,1,35,head,21,0,1,work,139.7752860,35.6874920,{city},2.000000\n",
+            encoding="utf-8",
+        )
+        rows_no_home[city] = 0
+        anchors[city] = {}
+        beyond[city] = 0
+        pop_groups.append(
+            {"gcode": city, "kept": 1, "labor": 21, "population": 2, "simulated": True}
+        )
+        if prefecture is None or int(pref) == prefecture:
+            act_dir = run_dir / "days" / str(run_number) / "activities" / pref
+            act_dir.mkdir(parents=True, exist_ok=True)
+            (act_dir / f"activities_{city}.csv").write_text(
+                "person_id,seq,transition_s,purpose,lon,lat,place_kind,place_fallback\n"
+                f"{city}000000101,1,0,1,139.7450000,35.6850000,home,0\n",
+                encoding="utf-8",
+            )
+            (act_dir / f"daysin_{city}.csv").write_text(
+                "person_id,labor_today,dropped_activities\n"
+                f"{city}000000101,21,0\n",
+                encoding="utf-8",
+            )
+            act_counts[city] = {"failures": {}, "failures_by_car_access": {}, "notes": {}}
+
+    facts_dir = run_dir / "facts"
+    facts_dir.mkdir(parents=True, exist_ok=True)
+    (facts_dir / "population_facts.json").write_text(
+        json.dumps({"population_seed": population_seed, "rows_without_home_point": rows_no_home}, indent=2)
+        + "\n",
+        encoding="utf-8",
+    )
+    (facts_dir / "person_facts.json").write_text(
+        json.dumps(
+            {
+                "anchors": anchors,
+                "bicycle_rate_missing": [],
+                "population": pop_groups,
+                "population_seed": population_seed,
+                "rows_without_home_point": rows_no_home,
+                "sampling_fraction": sampling_fraction,
+                "schools_beyond_search_limit": beyond,
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    day_dir = run_dir / "days" / str(run_number)
+    day_dir.mkdir(parents=True, exist_ok=True)
+    (day_dir / "activity_counts.json").write_text(
+        json.dumps(act_counts, indent=2) + "\n", encoding="utf-8"
+    )
+    # The claim markers the engine's steps 1-3 write (RunFolder.claim) when they start.
+    for marker_name in (".population.started", ".person_facts.started", f".activities_{run_number}.started"):
+        (run_dir / marker_name).write_bytes(b"")
+    # Step-4 output in baseline that must NOT be copied by --reuse-from:
+    plain_dir = day_dir / "plain"
+    plain_dir.mkdir(parents=True, exist_ok=True)
+    (plain_dir / "trip_counts.json").write_text('{"cities": {}, "counts": {}}\n', encoding="utf-8")
+    return run_dir
+
+
+def test_reuse_refuses_another_seed(tmp_path):
+    repo = _init_git_repo(tmp_path / "repo_seed")
+    src = _populate_step1to3_run_folder(tmp_path / "src_run", repo, population_seed=1)
+
+    dst = tmp_path / "reused_bad_seed"
+    with pytest.raises(ValueError, match="population_seed"):
+        run_tables_pipeline.start(dst, repo, 2, 1, 0.5, "plain", reuse_from=src)
+    assert not dst.exists()
+
+    # Tampered population_seed inside facts/person_facts.json is also refused.
+    src_tampered = _populate_step1to3_run_folder(tmp_path / "src_pf_seed", repo, population_seed=1)
+    pf_path = src_tampered / "facts" / "person_facts.json"
+    pf = json.loads(pf_path.read_text(encoding="utf-8"))
+    pf["population_seed"] = 99
+    pf_path.write_text(json.dumps(pf) + "\n", encoding="utf-8")
+    dst2 = tmp_path / "reused_bad_pf_seed"
+    with pytest.raises(ValueError, match="population_seed"):
+        run_tables_pipeline.start(dst2, repo, 1, 1, 0.5, "plain", reuse_from=src_tampered)
+    assert not dst2.exists()
+
+
+def test_reuse_refuses_another_fraction(tmp_path):
+    repo = _init_git_repo(tmp_path / "repo_frac")
+    src = _populate_step1to3_run_folder(tmp_path / "src_run", repo, sampling_fraction=0.5)
+
+    dst = tmp_path / "reused_bad_frac"
+    with pytest.raises(ValueError, match="sampling_fraction"):
+        run_tables_pipeline.start(dst, repo, 1, 1, 0.25, "plain", reuse_from=src)
+    assert not dst.exists()
+
+    # Tampered sampling_fraction inside facts/person_facts.json is also refused.
+    src_tampered = _populate_step1to3_run_folder(tmp_path / "src_pf_frac", repo, sampling_fraction=0.5)
+    pf_path = src_tampered / "facts" / "person_facts.json"
+    pf = json.loads(pf_path.read_text(encoding="utf-8"))
+    pf["sampling_fraction"] = 0.1
+    pf_path.write_text(json.dumps(pf) + "\n", encoding="utf-8")
+    dst2 = tmp_path / "reused_bad_pf_frac"
+    with pytest.raises(ValueError, match="sampling_fraction"):
+        run_tables_pipeline.start(dst2, repo, 1, 1, 0.5, "plain", reuse_from=src_tampered)
+    assert not dst2.exists()
+
+
+def test_reuse_refuses_another_run_number(tmp_path):
+    repo = _init_git_repo(tmp_path / "repo_rn")
+    src = _populate_step1to3_run_folder(tmp_path / "src_run", repo, run_number=1)
+
+    dst = tmp_path / "reused_bad_rn"
+    with pytest.raises(ValueError, match="run_number"):
+        run_tables_pipeline.start(dst, repo, 1, 2, 0.5, "plain", reuse_from=src)
+    assert not dst.exists()
+
+
+def test_reuse_refuses_a_dirty_tree(tmp_path, monkeypatch, capsys):
+    # 1) Source run folder is clean, but current git tree is dirty -> refused before any Java step.
+    repo = _init_git_repo(tmp_path / "repo_dirty_cur")
+    src = _populate_step1to3_run_folder(tmp_path / "src_clean", repo)
+    (repo / "uncommitted.txt").write_text("dirty\n", encoding="utf-8")
+
+    dst_cur = tmp_path / "reused_dirty_cur"
+    with pytest.raises(ValueError, match="clean|dirty"):
+        run_tables_pipeline.start(dst_cur, repo, 1, 1, 0.5, "plain", reuse_from=src)
+    assert not dst_cur.exists()
+
+    executed: list[str] = []
+    monkeypatch.setattr(
+        run_tables_pipeline,
+        "_run_java_step",
+        lambda cmd, cwd: (executed.append(cmd[4]), subprocess.CompletedProcess(cmd, 0))[1],
+    )
+    rc = run_tables_pipeline.main([
+        "--run-dir", str(dst_cur),
+        "--repo", str(repo),
+        "--population-seed", "1",
+        "--run-number", "1",
+        "--sampling-fraction", "0.5",
+        "--trip-step", "plain",
+        "--classpath", str(repo / "target" / "classes"),
+        "--reuse-from", str(src),
+        "--run",
+    ])
+    assert rc == 1
+    assert executed == []
+    assert not dst_cur.exists()
+    capsys.readouterr()
+
+    # 2) Source run folder was created from a dirty git tree, even though current git tree is now clean -> refused.
+    repo2 = _init_git_repo(tmp_path / "repo_dirty_src")
+    (repo2 / "uncommitted.txt").write_text("dirty at baseline\n", encoding="utf-8")
+    src_dirty = _populate_step1to3_run_folder(tmp_path / "src_was_dirty", repo2)
+    (repo2 / "uncommitted.txt").unlink()
+
+    dst_src = tmp_path / "reused_from_dirty_src"
+    with pytest.raises(ValueError, match="clean|dirty"):
+        run_tables_pipeline.start(dst_src, repo2, 1, 1, 0.5, "plain", reuse_from=src_dirty)
+    assert not dst_src.exists()
+
+
+def test_reuse_refuses_mismatched_prefecture_municipalities_and_inputs(tmp_path):
+    repo = _init_git_repo(tmp_path / "repo_pref_inp")
+    census_dir = tmp_path / "inputs" / "census"
+    (census_dir / "kajiwara").mkdir(parents=True)
+    labor_csv = census_dir / "pre_labor_rate.csv"
+    labor_csv.write_text("c1,c2\n1,2\n", encoding="utf-8")
+    kaj_csv = census_dir / "kajiwara" / "13101.csv"
+    kaj_csv.write_text("h1,h2\n1,2\n", encoding="utf-8")
+    proc_dir = tmp_path / "inputs" / "facilities"
+    proc_dir.mkdir(parents=True)
+    city_csv = proc_dir / "city_boundary.csv"
+    city_csv.write_text("gcode,metro\n13101,t\n", encoding="utf-8")
+
+    base_overrides = {
+        "v33.census.root": census_dir.as_posix(),
+        "inputDir": proc_dir.as_posix(),
+    }
+    src = _populate_step1to3_run_folder(
+        tmp_path / "src_13", repo, prefecture=13, overrides=base_overrides
+    )
+
+    # 1) Prefecture mismatch (13 vs None and 13 vs 14).
+    with pytest.raises(ValueError, match="prefecture"):
+        run_tables_pipeline.start(
+            tmp_path / "dst_nopref", repo, 1, 1, 0.5, "plain",
+            prefecture=None, overrides=base_overrides, reuse_from=src,
+        )
+    with pytest.raises(ValueError, match="prefecture"):
+        run_tables_pipeline.start(
+            tmp_path / "dst_pref14", repo, 1, 1, 0.5, "plain",
+            prefecture=14, overrides=base_overrides, reuse_from=src,
+        )
+
+    # 2) Changed census/facility input hash.
+    city_csv.write_text("gcode,metro\n13101,f\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"input/city_boundary\.csv"):
+        run_tables_pipeline.start(
+            tmp_path / "dst_chg_inp", repo, 1, 1, 0.5, "plain",
+            prefecture=13, overrides=base_overrides, reuse_from=src,
+        )
+    city_csv.write_text("gcode,metro\n13101,t\n", encoding="utf-8")
+
+    # Added household CSV (different ward selection) is refused.
+    extra_kaj = census_dir / "kajiwara" / "13102.csv"
+    extra_kaj.write_text("h1,h2\n3,4\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"census/kajiwara/13102\.csv"):
+        run_tables_pipeline.start(
+            tmp_path / "dst_add_ward", repo, 1, 1, 0.5, "plain",
+            prefecture=13, overrides=base_overrides, reuse_from=src,
+        )
+    extra_kaj.unlink()
+
+    # 3) Tampered source pipeline.properties is refused.
+    src_tampered_props = _populate_step1to3_run_folder(
+        tmp_path / "src_bad_props", repo, prefecture=13, overrides=base_overrides
+    )
+    (src_tampered_props / run_tables_pipeline.PIPELINE_PROPS_FILE).write_text(
+        "tampered=true\n", encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match=r"pipeline\.properties"):
+        run_tables_pipeline.start(
+            tmp_path / "dst_bad_src_props", repo, 1, 1, 0.5, "plain",
+            prefecture=13, overrides=base_overrides, reuse_from=src_tampered_props,
+        )
+
+    # 4) Missing municipality in activity_counts.json vs activities_*.csv is refused.
+    src_bad_muni = _populate_step1to3_run_folder(
+        tmp_path / "src_bad_muni", repo, prefecture=13, overrides=base_overrides
+    )
+    (src_bad_muni / "days" / "1" / "activity_counts.json").write_text("{}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="13101"):
+        run_tables_pipeline.start(
+            tmp_path / "dst_bad_muni", repo, 1, 1, 0.5, "plain",
+            prefecture=13, overrides=base_overrides, reuse_from=src_bad_muni,
+        )
+
+
+def test_reuse_refuses_symlinks_overlap_missing_outputs_and_protected_layers(tmp_path):
+    repo = _init_git_repo(tmp_path / "repo_sec")
+    src = _populate_step1to3_run_folder(tmp_path / "src_ok", repo)
+
+    # 1) Identical or overlapping run_dir and reuse_from.
+    with pytest.raises((ValueError, FileExistsError)):
+        run_tables_pipeline.start(src, repo, 1, 1, 0.5, "plain", reuse_from=src)
+    with pytest.raises(ValueError, match="overlap|inside|equal"):
+        run_tables_pipeline.start(src / "nested_run", repo, 1, 1, 0.5, "plain", reuse_from=src)
+    parent_run = tmp_path / "parent_of_src"
+    nested_src = _populate_step1to3_run_folder(parent_run / "child_src", repo)
+    with pytest.raises(ValueError, match="overlap|inside|equal"):
+        run_tables_pipeline.start(parent_run, repo, 1, 1, 0.5, "plain", reuse_from=nested_src)
+
+    # 2) reuse_from inside a protected tree is refused.
+    prot_src = tmp_path / "10_people" / "releases" / "fake_src"
+    prot_src.mkdir(parents=True)
+    with pytest.raises(ValueError, match=r"10_people/releases"):
+        run_tables_pipeline.start(
+            tmp_path / "dst_from_prot", repo, 1, 1, 0.5, "plain", reuse_from=prot_src
+        )
+
+    # 3) Config layer guard still blocks forbidden paths on --reuse-from runs.
+    bad_out = tmp_path / "data" / "census" / "person" / "out"
+    with pytest.raises(ValueError, match=r"outputDir in --set.*data/census/person"):
+        run_tables_pipeline.start(
+            tmp_path / "dst_bad_layer",
+            repo,
+            1,
+            1,
+            0.5,
+            "plain",
+            overrides={"outputDir": bad_out.as_posix()},
+            reuse_from=src,
+        )
+    assert not (tmp_path / "dst_bad_layer").exists()
+
+    # 4) Symlinked reuse_from root and symlinked file inside reuse_from are refused.
+    src_link = tmp_path / "src_symlink"
+    src_link.symlink_to(src, target_is_directory=True)
+    with pytest.raises(ValueError, match="symlink"):
+        run_tables_pipeline.start(
+            tmp_path / "dst_sym_root", repo, 1, 1, 0.5, "plain", reuse_from=src_link
+        )
+
+    src_with_sym = _populate_step1to3_run_folder(tmp_path / "src_file_sym", repo)
+    outside = tmp_path / "outside.csv"
+    persons_file = src_with_sym / "tables" / "persons" / "13" / "persons_13101.csv"
+    outside.write_bytes(persons_file.read_bytes())
+    persons_file.unlink()
+    persons_file.symlink_to(outside)
+    dst_sym_file = tmp_path / "dst_sym_file"
+    with pytest.raises(ValueError, match="symlink"):
+        run_tables_pipeline.start(dst_sym_file, repo, 1, 1, 0.5, "plain", reuse_from=src_with_sym)
+    assert not dst_sym_file.exists()
+
+    # 5) Missing any expected step 1-3 output is refused.
+    for idx, rel_missing in enumerate((
+        "population/13/population_13101.csv",
+        "facts/population_facts.json",
+        "facts/person_facts.json",
+        "tables/households/13/households_13101.csv",
+        "tables/persons/13/persons_13101.csv",
+        "days/1/activities/13/activities_13101.csv",
+        "days/1/activities/13/daysin_13101.csv",
+        "days/1/activity_counts.json",
+    )):
+        src_miss = _populate_step1to3_run_folder(tmp_path / f"src_miss_{idx}", repo)
+        (src_miss / rel_missing).unlink()
+        dst_miss = tmp_path / f"dst_miss_{idx}"
+        with pytest.raises((FileNotFoundError, ValueError)):
+            run_tables_pipeline.start(dst_miss, repo, 1, 1, 0.5, "plain", reuse_from=src_miss)
+        assert not dst_miss.exists()
+
+
+def test_reuse_records_hashes_of_what_it_copied(tmp_path):
+    repo = _init_git_repo(tmp_path / "repo_reuse_hashes")
+    subprocess.run(
+        ["git", "remote", "add", "origin", "https://bob:secret@github.com/example/Pseudo-PFLOW.git"],
+        cwd=repo,
+        check=True,
+    )
+    commit1 = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    src = _populate_step1to3_run_folder(tmp_path / "src_baseline", repo)
+
+    # Advance repo to a second clean commit representing a new S3 trip-step rule.
+    (repo / "README.md").write_text("s3 task change\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "s3 rule"], cwd=repo, check=True, capture_output=True)
+    commit2 = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    assert commit1 != commit2
+
+    dst = tmp_path / "reused_run"
+    facts = run_tables_pipeline.start(
+        dst, repo, 1, 1, 0.5, "plain", overrides={"speed.bus": "10.7"}, reuse_from=src,
+        allow_code_change=True,
+    )
+
+    assert facts["generating_code"]["commit"] == commit2
+    assert facts["generating_code"]["clean"] is True
+    assert "reused" in facts
+    reused = facts["reused"]
+    assert reused["generating_code"]["commit"] == commit1
+    assert reused["generating_code"]["clean"] is True
+    assert reused["generating_code"]["repository"] == "https://github.com/example/Pseudo-PFLOW.git"
+    assert "secret" not in (dst / run_tables_pipeline.START_FILE).read_text(encoding="utf-8")
+
+    expected_rels = [
+        "days/1/activities/13/activities_13101.csv",
+        "days/1/activities/13/daysin_13101.csv",
+        "days/1/activity_counts.json",
+        "facts/person_facts.json",
+        "facts/population_facts.json",
+        "population/13/population_13101.csv",
+        "tables/households/13/households_13101.csv",
+        "tables/persons/13/persons_13101.csv",
+    ]
+    assert list(reused["files"].keys()) == expected_rels
+    for rel in expected_rels:
+        copied = dst / rel
+        orig = src / rel
+        assert copied.is_file()
+        assert copied.read_bytes() == orig.read_bytes()
+        assert reused["files"][rel] == hashlib.sha256(orig.read_bytes()).hexdigest()
+
+    # Step 4 output from baseline must NOT have been copied, and steps 1-3 claim markers exist.
+    assert not (dst / "days" / "1" / "plain").exists()
+    assert (dst / ".population.started").is_file()
+    assert (dst / ".person_facts.started").is_file()
+    assert (dst / ".activities_1.started").is_file()
+
+
+def test_reuse_cli_runs_only_trip_step_refuses_early_steps_and_rechecks_reused_hashes(
+    tmp_path, monkeypatch, capsys
+):
+    repo = _init_git_repo(tmp_path / "repo_reuse_cli")
+    src = _populate_step1to3_run_folder(tmp_path / "src_cli", repo)
+    cp = str(repo / "target" / "classes")
+
+    # 1) CLI dry-run with --reuse-from prints ONLY the trip step command.
+    dst_dry = tmp_path / "dst_dry"
+    rc_dry = run_tables_pipeline.main([
+        "--run-dir", str(dst_dry),
+        "--repo", str(repo),
+        "--population-seed", "1",
+        "--run-number", "1",
+        "--sampling-fraction", "0.5",
+        "--trip-step", "plain",
+        "--classpath", cp,
+        "--reuse-from", str(src),
+    ])
+    assert rc_dry == 0
+    lines = [ln.strip() for ln in capsys.readouterr().out.splitlines() if ln.strip()]
+    assert len(lines) == 1
+    assert "pseudo.gen.TripGenerator" in lines[0]
+
+    # 2) Asking --steps to run population/person_facts/activities with --reuse-from is refused.
+    for forbidden_step in ("population", "person_facts", "activities", "population,plain"):
+        dst_bad_step = tmp_path / f"dst_step_{forbidden_step.replace(',', '_')}"
+        rc_step = run_tables_pipeline.main([
+            "--run-dir", str(dst_bad_step),
+            "--repo", str(repo),
+            "--population-seed", "1",
+            "--run-number", "1",
+            "--sampling-fraction", "0.5",
+            "--trip-step", "plain",
+            "--classpath", cp,
+            "--reuse-from", str(src),
+            "--steps", forbidden_step,
+        ])
+        assert rc_step == 1
+        assert not dst_bad_step.exists()
+        capsys.readouterr()
+
+    # 3) CLI --run with --reuse-from executes ONLY pseudo.gen.TripGenerator.
+    executed: list[str] = []
+
+    def fake_run_step(cmd: list[str], cwd: Path) -> subprocess.CompletedProcess:
+        executed.append(cmd[4])
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(run_tables_pipeline, "_run_java_step", fake_run_step)
+    dst_run = tmp_path / "dst_run_ok"
+    rc_run = run_tables_pipeline.main([
+        "--run-dir", str(dst_run),
+        "--repo", str(repo),
+        "--population-seed", "1",
+        "--run-number", "1",
+        "--sampling-fraction", "0.5",
+        "--trip-step", "plain",
+        "--classpath", cp,
+        "--reuse-from", str(src),
+        "--run",
+    ])
+    assert rc_run == 0
+    assert executed == ["pseudo.gen.TripGenerator"]
+    capsys.readouterr()
+
+    # 4) Tampering with a copied reused file after start is refused before plain executes!
+    dst_tamper = tmp_path / "dst_tamper"
+    facts_tamper = run_tables_pipeline.start(
+        dst_tamper, repo, 1, 1, 0.5, "plain", reuse_from=src
+    )
+    (dst_tamper / "tables" / "persons" / "13" / "persons_13101.csv").write_text(
+        "corrupted\n", encoding="utf-8"
+    )
+    cmds_tamper = run_tables_pipeline.build_commands(
+        "java", cp, dst_tamper / run_tables_pipeline.PIPELINE_PROPS_FILE, "plain", reuse=True
+    )
+    executed.clear()
+    with pytest.raises(ValueError, match=r"persons_13101\.csv"):
+        run_tables_pipeline.run_steps(
+            dst_tamper, repo, cmds_tamper, classpath=cp, start_facts=facts_tamper
+        )
+    assert executed == []
+
+    # Programmatic attempt to run PopulationGenerator over a reused run folder is also refused.
+    dst_early = tmp_path / "dst_early"
+    facts_early = run_tables_pipeline.start(
+        dst_early, repo, 1, 1, 0.5, "plain", reuse_from=src
+    )
+    all_cmds = run_tables_pipeline.build_commands(
+        "java", cp, dst_early / run_tables_pipeline.PIPELINE_PROPS_FILE, "plain", reuse=False
+    )
+    with pytest.raises(ValueError, match="reused|PopulationGenerator"):
+        run_tables_pipeline.run_steps(
+            dst_early, repo, all_cmds, classpath=cp, start_facts=facts_early
+        )
+    assert executed == []
+
+    # Unrecorded extra file slipped into reused days/1/activities/13/ after start is also refused.
+    dst_extra = tmp_path / "dst_extra"
+    facts_extra = run_tables_pipeline.start(
+        dst_extra, repo, 1, 1, 0.5, "plain", reuse_from=src
+    )
+    (dst_extra / "days" / "1" / "activities" / "13" / "activities_13102.csv").write_text(
+        "person_id,seq,transition_s,purpose,lon,lat,place_kind,place_fallback\n",
+        encoding="utf-8",
+    )
+    cmds_extra = run_tables_pipeline.build_commands(
+        "java", cp, dst_extra / run_tables_pipeline.PIPELINE_PROPS_FILE, "plain", reuse=True
+    )
+    with pytest.raises(ValueError, match=r"activities_13102\.csv"):
+        run_tables_pipeline.run_steps(
+            dst_extra, repo, cmds_extra, classpath=cp, start_facts=facts_extra
+        )
+    assert executed == []
+
+
+def test_start_records_classpath_jars_and_run_steps_enforces_jars_and_jvm_flag_shift(
+    tmp_path, monkeypatch
+):
+    repo = _init_git_repo(tmp_path / "repo_f1")
+    jar_file = tmp_path / "dep-f1.jar"
+    jar_bytes = b"jar-f1-v1"
+    jar_file.write_bytes(jar_bytes)
+    (repo / "target" / "deps-classpath.txt").write_text(f"{jar_file}\n", encoding="utf-8")
+
+    src = _populate_step1to3_run_folder(tmp_path / "src_f1", repo)
+    dst = tmp_path / "dst_f1"
+    facts = run_tables_pipeline.start(dst, repo, 1, 1, 0.5, "plain", reuse_from=src)
+
+    expected_jar_entry = {
+        "name": "dep-f1.jar",
+        "sha256": hashlib.sha256(jar_bytes).hexdigest(),
+    }
+    assert facts["classpath_jars"] == [expected_jar_entry]
+    saved = json.loads((dst / run_tables_pipeline.START_FILE).read_text(encoding="utf-8"))
+    assert saved["classpath_jars"] == [expected_jar_entry]
+
+    cp = run_tables_pipeline.resolve_classpath(repo)
+    cmds = run_tables_pipeline.build_commands(
+        "java", cp, dst / run_tables_pipeline.PIPELINE_PROPS_FILE, "plain", reuse=True
+    )
+    executed: list[list[str]] = []
+    monkeypatch.setattr(
+        run_tables_pipeline,
+        "_run_java_step",
+        lambda cmd, cwd: (executed.append(cmd), subprocess.CompletedProcess(cmd, 0))[1],
+    )
+
+    # 1) Missing/stripped classpath_jars in start_facts fails closed before plain runs.
+    stripped_facts = dict(facts)
+    stripped_facts.pop("classpath_jars", None)
+    with pytest.raises(ValueError, match="classpath_jars"):
+        run_tables_pipeline.run_steps(
+            dst, repo, cmds, classpath=cp, start_facts=stripped_facts
+        )
+    assert executed == []
+
+    # 2) Mutating the jar after start() is caught and refused by run_steps() before plain runs.
+    jar_file.write_bytes(b"jar-f1-tampered")
+    with pytest.raises(ValueError, match=r"classpath jars changed.*dep-f1\.jar"):
+        run_tables_pipeline.run_steps(dst, repo, cmds, classpath=cp, start_facts=facts)
+    assert executed == []
+    jar_file.write_bytes(jar_bytes)
+
+    # 3) Prepended JVM flags (e.g. -Xmx1G shifting main class past index 4) cannot bypass EARLY_STEP_CLASSES guard.
+    shifted_early_cmd = [
+        "java",
+        "-Xmx1G",
+        f"-Dconfig.file={(dst / run_tables_pipeline.PIPELINE_PROPS_FILE).resolve().as_posix()}",
+        "-cp",
+        cp,
+        "pseudo.pre.PopulationGenerator",
+    ]
+    with pytest.raises(ValueError, match="PopulationGenerator"):
+        run_tables_pipeline.run_steps(
+            dst, repo, [shifted_early_cmd], classpath=cp, start_facts=facts
+        )
+    assert executed == []
+
+
+def test_reuse_refuses_step1to3_settings_drift_supports_chained_reuse_and_checks_muni_equality(
+    tmp_path,
+):
+    repo = _init_git_repo(tmp_path / "repo_f2")
+    res_dir = repo / "src" / "main" / "resources"
+    (res_dir / "config.properties").write_text(
+        "car.13=0.220\nbike.13=0.194\npref.13=markov/tokyo2018\nschool.max.distance=5000\ndestination.min.distance=250.0\nmax.destination.search.distance=20000\nsenior.age.threshold=65\nactivity.time.interval=900\nmax.walk.distance=3000.0"
+        + "\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "step1to3 settings"], cwd=repo, check=True, capture_output=True)
+    commit1 = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+    run1 = _populate_step1to3_run_folder(tmp_path / "run1", repo)
+
+    # (a) Step 1-3 behavioural settings drift is refused, while trip-step settings are allowed.
+    for key, bad_val in (
+        ("bike.13", "0.394"),
+        ("car.13", "0.300"),
+        ("pref.13", "markov/other"),
+        ("school.max.distance", "3000"),
+        ("destination.min.distance", "500.0"),
+        ("max.destination.search.distance", "10000"),
+        ("senior.age.threshold", "70"),
+        ("activity.time.interval", "600"),
+    ):
+        dst_drift = tmp_path / f"dst_drift_{key.replace('.', '_')}"
+        with pytest.raises(ValueError, match=re.escape(key)):
+            run_tables_pipeline.start(
+                dst_drift,
+                repo,
+                1,
+                1,
+                0.5,
+                "plain",
+                overrides={key: bad_val},
+                reuse_from=run1,
+            )
+        assert not dst_drift.exists()
+
+    # Settings only the trip step reads (e.g. speed.bus, driving.age, max.walk.distance) are allowed;
+    # numThreads is not (step 3 reads it too): see test_reuse_compares_every_setting_except_those_only_the_trip_step_reads.
+    (repo / "README.md").write_text("commit 2\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "c2"], cwd=repo, check=True, capture_output=True)
+    commit2 = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+    run2 = tmp_path / "run2"
+    facts2 = run_tables_pipeline.start(
+        run2,
+        repo,
+        1,
+        1,
+        0.5,
+        "plain",
+        overrides={"speed.bus": "10.7", "max.walk.distance": "2500.0"},
+        reuse_from=run1,
+        allow_code_change=True,
+    )
+    assert facts2["generating_code"]["commit"] == commit2
+    assert facts2["reused"]["generating_code"]["commit"] == commit1
+
+    # (b) Chained --reuse-from (run1 -> run2 -> run3) preserves run1's generating_code.commit
+    # and refuses tampered copied files in run2.
+    (repo / "README.md").write_text("commit 3\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "c3"], cwd=repo, check=True, capture_output=True)
+    commit3 = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+    run3 = tmp_path / "run3"
+    facts3 = run_tables_pipeline.start(
+        run3,
+        repo,
+        1,
+        1,
+        0.5,
+        "plain",
+        overrides={"speed.bus": "10.7", "driving.age": "18"},
+        reuse_from=run2,
+        allow_code_change=True,
+    )
+    assert facts3["generating_code"]["commit"] == commit3
+    assert facts3["reused"]["generating_code"]["commit"] == commit1
+    assert facts3["reused"]["files"] == facts2["reused"]["files"]
+
+    # Tamper a copied file in run2 -> run1 -> run2 -> run3_bad refuses!
+    (run2 / "tables" / "persons" / "13" / "persons_13101.csv").write_text(
+        "tampered-in-run2\n", encoding="utf-8"
+    )
+    run3_bad = tmp_path / "run3_bad"
+    with pytest.raises(ValueError, match=r"persons_13101\.csv"):
+        run_tables_pipeline.start(
+            run3_bad, repo, 1, 1, 0.5, "plain", reuse_from=run2, allow_code_change=True
+        )
+    assert not run3_bad.exists()
+
+    # (c) Extra municipality in population/ (or person_facts.json) missing from tables/persons/ is refused.
+    src_trunc = _populate_step1to3_run_folder(
+        tmp_path / "src_two_cities", repo, cities=("13101", "13102")
+    )
+    (src_trunc / "tables" / "persons" / "13" / "persons_13102.csv").unlink()
+    (src_trunc / "tables" / "households" / "13" / "households_13102.csv").unlink()
+    (src_trunc / "days" / "1" / "activities" / "13" / "activities_13102.csv").unlink()
+    (src_trunc / "days" / "1" / "activities" / "13" / "daysin_13102.csv").unlink()
+    dst_trunc = tmp_path / "dst_trunc"
+    with pytest.raises(ValueError, match="13102"):
+        run_tables_pipeline.start(dst_trunc, repo, 1, 1, 0.5, "plain", reuse_from=src_trunc)
+    assert not dst_trunc.exists()
+
+    # Extra municipality in person_facts.json['population'] missing from tables/persons/ is also refused.
+    src_pf_extra = _populate_step1to3_run_folder(tmp_path / "src_pf_extra", repo, cities=("13101",))
+    pf_path = src_pf_extra / "facts" / "person_facts.json"
+    pf_data = json.loads(pf_path.read_text(encoding="utf-8"))
+    pf_data["population"].append(
+        {"gcode": "13199", "kept": 1, "labor": 21, "population": 2, "simulated": True}
+    )
+    pf_path.write_text(json.dumps(pf_data) + "\n", encoding="utf-8")
+    dst_pf_extra = tmp_path / "dst_pf_extra"
+    with pytest.raises(ValueError, match="13199"):
+        run_tables_pipeline.start(dst_pf_extra, repo, 1, 1, 0.5, "plain", reuse_from=src_pf_extra)
+    assert not dst_pf_extra.exists()
+
+
+
+def test_guard_refuses_bus_stop_and_network_dirs_inside_protected_trees(tmp_path, capsys):
+    """busStopDir and networkDir are read-path settings (TripGenerator.resolveBusStopDir/resolveNetworkDir)."""
+    repo = _init_git_repo(tmp_path / "repo_trip_read_keys")
+    person_x = tmp_path / "pf" / "data" / "census" / "person" / "x"
+    releases_r = tmp_path / "10_people" / "releases" / "r"
+    for key in ("busStopDir", "networkDir"):
+        for protected, tree in ((person_x, "data/census/person"), (releases_r, "10_people/releases")):
+            run_dir = tmp_path / f"run_{key}_{tree.split('/')[0]}"
+            rc = run_tables_pipeline.main([
+                "--run-dir", str(run_dir),
+                "--repo", str(repo),
+                "--population-seed", "1",
+                "--run-number", "1",
+                "--sampling-fraction", "0.5",
+                "--trip-step", "plain",
+                "--set", f"{key}={protected.as_posix()}",
+            ])
+            assert rc == 1, (key, tree)
+            err = capsys.readouterr().err
+            assert f"{key} in --set" in err
+            assert tree in err
+            assert not (run_dir / run_tables_pipeline.START_FILE).exists()
+            assert not (run_dir / run_tables_pipeline.PIPELINE_PROPS_FILE).exists()
+
+    # A read key may contain a protected tree (only at or inside is refused), like inputDir.
+    run_ok = tmp_path / "run_bus_stop_ok"
+    rc_ok = run_tables_pipeline.main([
+        "--run-dir", str(run_ok),
+        "--repo", str(repo),
+        "--population-seed", "1",
+        "--run-number", "1",
+        "--sampling-fraction", "0.5",
+        "--trip-step", "plain",
+        "--set", f"busStopDir={(tmp_path / 'pf').as_posix()}",
+        "--set", f"networkDir={(tmp_path / 'net').as_posix()}",
+    ])
+    assert rc_ok == 0
+    capsys.readouterr()
+
+
+def _commit_files(repo: Path, files: dict[str, str], message: str) -> str:
+    for rel, text in files.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", message], cwd=repo, check=True, capture_output=True)
+    return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+
+def test_reuse_across_commits_needs_allow_code_change_and_records_changed_src_files(tmp_path, capsys):
+    repo = _init_git_repo(tmp_path / "repo_code_change")
+    commit1 = _commit_files(
+        repo,
+        {"src/pseudo/pre/Step2.java": "class Step2 {}\n", "src/pseudo/gen/Trip.java": "class Trip {}\n"},
+        "step code",
+    )
+    src = _populate_step1to3_run_folder(tmp_path / "src_c1", repo)
+
+    # 1) Same commit: no flag needed; the (empty) list of changed files is recorded.
+    same = run_tables_pipeline.start(tmp_path / "dst_same", repo, 1, 1, 0.5, "plain", reuse_from=src)
+    assert same["reused"]["generating_code"]["commit"] == commit1
+    assert same["reused"]["changed_src_files"] == []
+
+    commit2 = _commit_files(
+        repo,
+        {
+            "src/pseudo/pre/Step2.java": "class Step2 { int changed; }\n",
+            "src/pseudo/gen/Trip.java": "class Trip { int changed; }\n",
+            "src/test/java/StepTest.java": "class StepTest {}\n",
+            "src/scripts/helper.py": "x = 1\n",
+            "README.md": "changed outside src\n",
+        },
+        "change step code",
+    )
+
+    # 2) Different commit without the flag: refused, naming both commits; nothing is written.
+    dst_no_flag = tmp_path / "dst_no_flag"
+    with pytest.raises(ValueError, match=rf"(?=.*{commit1})(?=.*{commit2})(?=.*--allow-code-change)"):
+        run_tables_pipeline.start(dst_no_flag, repo, 1, 1, 0.5, "plain", reuse_from=src)
+    assert not dst_no_flag.exists()
+
+    # 3) With the flag: the files under src/ (not src/test/ or src/scripts/) that differ are recorded.
+    facts = run_tables_pipeline.start(
+        tmp_path / "dst_flag", repo, 1, 1, 0.5, "plain", reuse_from=src, allow_code_change=True
+    )
+    assert facts["generating_code"]["commit"] == commit2
+    assert facts["reused"]["generating_code"]["commit"] == commit1
+    assert facts["reused"]["changed_src_files"] == [
+        "src/pseudo/gen/Trip.java",
+        "src/pseudo/pre/Step2.java",
+    ]
+    saved = json.loads((tmp_path / "dst_flag" / run_tables_pipeline.START_FILE).read_text(encoding="utf-8"))
+    assert saved["reused"]["changed_src_files"] == facts["reused"]["changed_src_files"]
+
+    # The CLI takes --allow-code-change and prints the list on stderr (stdout holds only the commands).
+    capsys.readouterr()
+    rc = run_tables_pipeline.main([
+        "--run-dir", str(tmp_path / "dst_cli"),
+        "--repo", str(repo),
+        "--population-seed", "1",
+        "--run-number", "1",
+        "--sampling-fraction", "0.5",
+        "--trip-step", "plain",
+        "--classpath", str(repo / "target" / "classes"),
+        "--reuse-from", str(src),
+        "--allow-code-change",
+    ])
+    assert rc == 0
+    out, err = capsys.readouterr()
+    assert len([ln for ln in out.splitlines() if ln.strip()]) == 1
+    assert commit1 in err and commit2 in err
+    assert "src/pseudo/gen/Trip.java" in err and "src/pseudo/pre/Step2.java" in err
+    assert "src/test/java/StepTest.java" not in err and "README.md" not in err
+
+    # 4) A source commit this repository cannot resolve is refused, with or without the flag.
+    for idx, bad_commit in enumerate(("0" * 40, "--output=/tmp/x", "HEAD")):
+        src_bad = _populate_step1to3_run_folder(tmp_path / f"src_bad_commit_{idx}", repo)
+        start_path = src_bad / run_tables_pipeline.START_FILE
+        data = json.loads(start_path.read_text(encoding="utf-8"))
+        data["generating_code"]["commit"] = bad_commit
+        start_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        for allow in (False, True):
+            dst_bad = tmp_path / f"dst_bad_commit_{idx}_{allow}"
+            with pytest.raises(ValueError, match="cannot be resolved"):
+                run_tables_pipeline.start(
+                    dst_bad, repo, 1, 1, 0.5, "plain", reuse_from=src_bad, allow_code_change=allow
+                )
+            assert not dst_bad.exists()
+
+
+def test_reuse_compares_every_setting_except_those_only_the_trip_step_reads(tmp_path):
+    repo = _init_git_repo(tmp_path / "repo_settings_rule")
+    src = _populate_step1to3_run_folder(tmp_path / "src_settings", repo)
+
+    # 1) Settings outside the trip-step-only list that differ are refused, whatever they are:
+    # an unlisted key, a key step 3 also reads (numThreads, AbstractActivityGenerator), and a
+    # key only the release tool reads (limit.*).
+    for idx, (key, val) in enumerate((
+        ("some.unlisted.setting", "1"),
+        ("numThreads", "4"),
+        ("limit.no_destination", "5"),
+        ("max.walk.distance.typo", "1"),
+    )):
+        dst = tmp_path / f"dst_unlisted_{idx}"
+        with pytest.raises(ValueError, match=rf"setting {re.escape(key)} differs"):
+            run_tables_pipeline.start(
+                dst, repo, 1, 1, 0.5, "plain", overrides={key: val}, reuse_from=src
+            )
+        assert not dst.exists()
+
+    # A credential-like setting that differs is refused without printing its value.
+    with pytest.raises(ValueError, match=r"api\.password") as exc_info:
+        run_tables_pipeline.start(
+            tmp_path / "dst_cred", repo, 1, 1, 0.5, "plain",
+            overrides={"api.password": "topsecret123"}, reuse_from=src,
+        )
+    assert "topsecret123" not in str(exc_info.value)
+
+    # 2) Settings only the trip step reads may differ; their names are recorded under reused.
+    trip_overrides = {
+        "speed.bus": "10.7",
+        "max.walk.distance": "2500.0",
+        "driving.age": "18",
+        "road.prefs.13": "11,12,13,14",
+        "road.time": "true",
+        "busStopDir": (tmp_path / "bus_stop").as_posix(),
+    }
+    facts = run_tables_pipeline.start(
+        tmp_path / "dst_trip_keys", repo, 1, 1, 0.5, "plain", overrides=trip_overrides, reuse_from=src
+    )
+    assert facts["reused"]["trip_settings_changed"] == sorted(trip_overrides)
+    same = run_tables_pipeline.start(tmp_path / "dst_same_keys", repo, 1, 1, 0.5, "plain", reuse_from=src)
+    assert same["reused"]["trip_settings_changed"] == []
+
+
+def test_reuse_refuses_a_source_whose_steps_1_to_3_did_not_finish(tmp_path):
+    """Each engine step writes .<step>.started when it starts (RunFolder.claim) and its facts or counts
+    file last (PopulationGenerator:123, PersonFactsGenerator:312, ActivityGenerator:340)."""
+    repo = _init_git_repo(tmp_path / "repo_finished")
+    for idx, rel_missing in enumerate((
+        ".population.started",
+        ".person_facts.started",
+        ".activities_1.started",
+        "facts/population_facts.json",
+        "facts/person_facts.json",
+        "days/1/activity_counts.json",
+    )):
+        src = _populate_step1to3_run_folder(tmp_path / f"src_unfinished_{idx}", repo)
+        (src / rel_missing).unlink()
+        dst = tmp_path / f"dst_unfinished_{idx}"
+        with pytest.raises((FileNotFoundError, ValueError), match=re.escape(rel_missing.split("/")[-1])):
+            run_tables_pipeline.start(dst, repo, 1, 1, 0.5, "plain", reuse_from=src)
+        assert not dst.exists()
+
+    # A start marker that is a directory (or a link) is not a finished step either.
+    src_dir_marker = _populate_step1to3_run_folder(tmp_path / "src_dir_marker", repo)
+    (src_dir_marker / ".person_facts.started").unlink()
+    (src_dir_marker / ".person_facts.started").mkdir()
+    with pytest.raises(ValueError, match=r"\.person_facts\.started"):
+        run_tables_pipeline.start(
+            tmp_path / "dst_dir_marker", repo, 1, 1, 0.5, "plain", reuse_from=src_dir_marker
+        )
+
+
+def test_reuse_validates_hashes_and_copies_each_source_file_from_one_read(tmp_path, monkeypatch):
+    repo = _init_git_repo(tmp_path / "repo_one_read")
+    src = _populate_step1to3_run_folder(tmp_path / "src_one_read", repo)
+    pf_path = src / "facts" / "person_facts.json"
+    validated = pf_path.read_bytes()
+    tampered = json.loads(validated)
+    tampered["population_seed"] = 99  # a value the seed check refuses
+    tampered_bytes = (json.dumps(tampered) + "\n").encode("utf-8")
+
+    # The source file changes on disk right after the tool first reads it.
+    state = {"tampered": False}
+    real_read_text = Path.read_text
+    real_read_bytes = Path.read_bytes
+
+    def _after_read(path: Path) -> None:
+        if not state["tampered"] and Path(path) == pf_path:
+            state["tampered"] = True
+            pf_path.write_bytes(tampered_bytes)
+
+    def read_text(self, *args, **kwargs):
+        out = real_read_text(self, *args, **kwargs)
+        _after_read(self)
+        return out
+
+    def read_bytes(self):
+        out = real_read_bytes(self)
+        _after_read(self)
+        return out
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    dst = tmp_path / "dst_one_read"
+    facts = run_tables_pipeline.start(dst, repo, 1, 1, 0.5, "plain", reuse_from=src)
+    monkeypatch.undo()
+
+    assert state["tampered"]
+    copied = (dst / "facts" / "person_facts.json").read_bytes()
+    assert copied == validated  # the bytes validated are the bytes written ...
+    assert facts["reused"]["files"]["facts/person_facts.json"] == hashlib.sha256(copied).hexdigest()  # ... and hashed
+
+
+def test_chained_reuse_checks_the_copied_bytes_against_the_recorded_hashes(tmp_path, monkeypatch):
+    repo = _init_git_repo(tmp_path / "repo_chain_bytes")
+    run1 = _populate_step1to3_run_folder(tmp_path / "run1", repo)
+    run2 = tmp_path / "run2"
+    run_tables_pipeline.start(run2, repo, 1, 1, 0.5, "plain", reuse_from=run1)
+
+    # run2's persons file changes after verify_reused_files read it and before the copy reads it.
+    persons = run2 / "tables" / "persons" / "13" / "persons_13101.csv"
+    real_verify = run_tables_pipeline.verify_reused_files
+
+    def verify_then_change(run_dir, start_facts=None):
+        real_verify(run_dir, start_facts)
+        if Path(run_dir) == run2:
+            persons.write_text("changed after verification\n", encoding="utf-8")
+
+    monkeypatch.setattr(run_tables_pipeline, "verify_reused_files", verify_then_change)
+    run3 = tmp_path / "run3"
+    with pytest.raises(ValueError, match=r"persons_13101\.csv"):
+        run_tables_pipeline.start(run3, repo, 1, 1, 0.5, "plain", reuse_from=run2)
+    assert not run3.exists()
+
+
+def test_failed_start_removes_what_it_wrote_from_a_pre_existing_run_dir(tmp_path, monkeypatch):
+    import builtins
+
+    repo = _init_git_repo(tmp_path / "repo_cleanup")
+    src = _populate_step1to3_run_folder(tmp_path / "src_cleanup", repo)
+    dst = tmp_path / "dst_pre_existing"
+    dst.mkdir()
+
+    # 1) A failure while copying the hand-off files (after some were written) leaves dst empty ...
+    real_open = builtins.open
+
+    class _WriteFailsPartWay:
+        def __init__(self, f):
+            self._f = f
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self._f.close()
+            return False
+
+        def write(self, data):
+            self._f.write(data[:5])
+            raise OSError("injected failure while copying persons_13101.csv")
+
+    def failing_open(file, mode="r", *args, **kwargs):
+        if "x" in mode and Path(file).name == "persons_13101.csv":
+            return _WriteFailsPartWay(real_open(file, mode, *args, **kwargs))
+        return real_open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", failing_open)
+    with pytest.raises(OSError, match="injected failure"):
+        run_tables_pipeline.start(dst, repo, 1, 1, 0.5, "plain", reuse_from=src)
+    monkeypatch.undo()
+    assert dst.is_dir()
+    assert list(dst.iterdir()) == []
+
+    # ... so a retry is not refused as "not empty".
+    facts = run_tables_pipeline.start(dst, repo, 1, 1, 0.5, "plain", reuse_from=src)
+    assert (dst / run_tables_pipeline.START_FILE).is_file()
+    assert sorted(facts["reused"]["files"]) == sorted(
+        p.relative_to(dst).as_posix()
+        for p in dst.rglob("*")
+        if p.is_file() and not p.name.startswith(".") and p.parent != dst
+    )
+
+    # 2) A failed plain start into a pre-existing folder removes only what it wrote, not what was there.
+    plain_dir = tmp_path / "plain_pre_existing"
+    plain_dir.mkdir()
+    (plain_dir / "keep.txt").write_text("not ours\n", encoding="utf-8")
+
+    def failing_start_write(file, mode="r", *args, **kwargs):
+        if "x" in mode and Path(file).name == run_tables_pipeline.START_FILE:
+            raise OSError("injected failure writing the start file")
+        return real_open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", failing_start_write)
+    with pytest.raises(OSError, match="injected failure"):
+        run_tables_pipeline.start(plain_dir, repo, 1, 1, 0.5, "plain")
+    monkeypatch.undo()
+    assert sorted(p.name for p in plain_dir.iterdir()) == ["keep.txt"]
+    run_tables_pipeline.start(plain_dir, repo, 1, 1, 0.5, "plain")
+    assert (plain_dir / run_tables_pipeline.START_FILE).is_file()

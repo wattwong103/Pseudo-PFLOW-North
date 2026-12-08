@@ -1,18 +1,17 @@
 """End-to-end test running all four Java steps via run_tables_pipeline.py on fixture_v33 (S2 Task 15)."""
 from __future__ import annotations
 
-from collections import Counter
 import json
 import os
 import re
 import shutil
 import subprocess
+from collections import Counter
 from pathlib import Path
-
-import pytest
 
 import check_tables_release as chk
 import make_tables_release
+import pytest
 import run_tables_pipeline
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -61,13 +60,29 @@ EXPECTED_S2_CHECK_4_KINDS: dict[str, re.Pattern[str]] = {
 }
 
 EXPECTED_S2_CHECK_5_KINDS: dict[str, re.Pattern[str]] = {
-    # Task 13 (empty car_role on car trips); repaired by S3 C5.
+    # Task 13 (empty car_role on car trips); repaired to 0 by S3 Task 3 (C5).
     "empty_car_role_on_trip": re.compile(
         r"^car_role None on a trip of mode 3; car_role is filled exactly when the mode is 3 \(car\)$"
     ),
-    # Task 13 (empty car_role on car legs); repaired by S3 C5.
+    # Task 13 (empty car_role on car legs); repaired to 0 by S3 Task 3 (C5).
     "empty_car_role_on_leg": re.compile(
         r"^car_role None on a leg of mode 3; car_role is filled exactly when the mode is 3 \(car\)$"
+    ),
+    # Surfaced once car_role is populated in S3 Task 3 (C5); repaired to 0 by S3 Task 4a (C2).
+    "driver_without_car_access": re.compile(
+        r"^car as driver, but the person's car_access is \d+$"
+    ),
+    "driver_below_driving_age": re.compile(
+        r"^car as driver at age \d+, below settings\.driving_age \d+$"
+    ),
+    # Surfaced once car_role is populated in S3 Task 3 (C5); repaired to 0 by S3 Task 4b (C3).
+    "passenger_without_household_car": re.compile(
+        r"^car as passenger, but no other member of household \S+ has a car "
+        r"\(car_members \d+, the person's own car_access \d+\)$"
+    ),
+    # Surfaced once car_role is populated in S3 Task 3 (C5); repaired by S3 Task 8 (motorbike age limit).
+    "motorbike_below_motorbike_age": re.compile(
+        r"^motorbike at age \d+, below settings\.motorbike_age \d+$"
     ),
     # Repaired by S3 Task 8 (cycling age limit).
     "bicycle_below_cycling_age": re.compile(
@@ -81,21 +96,21 @@ EXPECTED_S2_CHECK_5_KINDS: dict[str, re.Pattern[str]] = {
     "rail_before_service_start": re.compile(
         r"^rail departing at -?\d+, before settings\.train_service_start_s \d+, on the plain step$"
     ),
-    # Repaired by S3 Task 4 (the round rule / VehicleRule; catches bicycle while car_role is empty).
+    # Repaired to 0 by S3 Task 5 (VehicleRule).
     "round_own_vehicle_not_on_every_trip": re.compile(
-        r"^the round of trips \d+(?:, \d+)* uses bicycle on some trips only; "
+        r"^the round of trips \d+(?:, \d+)* uses (?:bicycle|driver|motorbike)"
+        r"(?:, (?:bicycle|driver|motorbike))* on some trips only; "
         r"an own vehicle taken from home is used on every trip of the round$"
     ),
-    # Task 13 (car leg at the far station) / repaired by S3 Task 5 (far-end own vehicle):
-    # in S2 this really catches only bicycle at the far station — a car cannot trigger it while car_role is empty.
+    # Repaired to 0 by S3 Task 5 (FAR_END_OPTIONS).
     "far_end_own_vehicle": re.compile(
-        r"^own vehicle \(bicycle\) at the far end of a trip of mode (?:4|5|7); "
+        r"^own vehicle \((?:bicycle|driver|motorbike)\) at the far end of a trip of mode (?:4|5|7); "
         r"a person's own vehicle is on the home side only$"
     ),
-    # Repaired by S3 Task 5 (home-station vehicle pairing; catches bicycle while car_role is empty).
+    # Repaired to 0 by S3 Task 5 (home-station vehicle pairing).
     "round_home_station_vehicle_mismatch": re.compile(
-        r"^the round of trips \d+(?:, \d+)* takes (?:\['bicycle'\]|no own vehicle) to "
-        r"the home station and brings (?:\['bicycle'\]|no own vehicle) back from it; "
+        r"^the round of trips \d+(?:, \d+)* takes (?:\[[^\]]+\]|no own vehicle) to "
+        r"the home station and brings (?:\[[^\]]+\]|no own vehicle) back from it; "
         r"a vehicle left there is the one that brings the person home$"
     ),
 }
@@ -197,10 +212,16 @@ def test_fixture_end_to_end(tmp_path):
     )
     assert out_dir == dest_root / "v3.3-plain-20261207-fixture-s50-BASELINE-NOT-A-RELEASE"
 
+    # North, 8 Dec 2026: the shipped road.prefs.13 lists Saitama, Chiba, Tokyo and Kanagawa; the fixture has only
+    # Tokyo's bus-stop file, so the three neighbour files are recorded as missing and the run goes on.
+    e2e_facts = json.loads((out_dir / "run_facts.json").read_text(encoding="utf-8"))
+    assert e2e_facts["bus_stop_prefs"] == {"loaded": ["13"], "missing": ["11", "12", "14"]}
+
     findings = chk.check_release(out_dir, "engine")
 
-    # Zero findings on checks 1, 2, 3, 7, and 8 (including MANIFEST.sha256 verification under check 1).
-    for must_pass in ("1", "2", "3", "7", "8"):
+    # Zero findings on checks 1, 2, 3, 4, 5, 7, and 8
+    # (Check 4 repaired to 0 by S3 Task 6 DayClock; Check 5 repaired to 0 by S3 Tasks 3-5 & 8).
+    for must_pass in ("1", "2", "3", "4", "5", "7", "8"):
         unexpected = [f for f in findings if f.check == must_pass]
         assert unexpected == [], f"Unexpected check-{must_pass} findings: {unexpected}"
 
@@ -261,6 +282,9 @@ def test_fixture_end_to_end(tmp_path):
         "S2-trip-counts-ending-away",
         "S2-missing-mode-row",
         "S2-stay-trip-boundaries",
+        "S3-time-order",
+        "S3-timing-convention-open",
+        "S3-hard-limits-and-fallback",
     }
     assert required_disclosures.issubset(disclosure_ids), (
         f"Missing S2d/S2-fix disclosures: {required_disclosures - disclosure_ids}"

@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import csv
 from pathlib import Path
+import re
 import sys
+import zipfile
 
 import pytest
 
@@ -186,6 +188,36 @@ def test_fixture_has_no_row_from_real_inputs(tmp_path: Path) -> None:
         and all(float(r[c]) == 0.0 for c in (12, 13, 18, 19))
         for r in mode_rows
     )
+
+    # Check bus stops zip, railnetwork.tsv, and drm_{11,12,13,14}.tsv lie strictly inside fixture box.
+    bus_zip = proc / "bus_stop" / "P11-22_13_GML.zip"
+    assert bus_zip.is_file()
+    with zipfile.ZipFile(bus_zip, "r") as zf:
+        xml_text = zf.read("P11-22_13.xml").decode("utf-8")
+    pos_matches = re.findall(r"<gml:pos>([0-9.]+)\s+([0-9.]+)</gml:pos>", xml_text)
+    assert len(pos_matches) >= 20
+    for idx, (lat_s, lon_s) in enumerate(pos_matches, start=1):
+        _assert_box(float(lon_s), float(lat_s), f"P11-22_13.xml:{idx}")
+
+    coord_pair_re = re.compile(r"([0-9.]+)\s+([0-9.]+)")
+    rail_tsv = proc / "network" / "railnetwork.tsv"
+    assert rail_tsv.is_file()
+    for idx, line in enumerate(rail_tsv.read_text(encoding="utf-8").splitlines(), start=1):
+        cols = line.split("\t")
+        assert len(cols) == 9
+        _assert_box(float(cols[4]), float(cols[5]), f"railnetwork.tsv:{idx}:src")
+        _assert_box(float(cols[6]), float(cols[7]), f"railnetwork.tsv:{idx}:tgt")
+        for mx, my in coord_pair_re.findall(cols[8]):
+            _assert_box(float(mx), float(my), f"railnetwork.tsv:{idx}:wkt")
+
+    for pref in ("11", "12", "13", "14"):
+        drm_tsv = proc / "network" / f"drm_{pref}.tsv"
+        assert drm_tsv.is_file()
+        for idx, line in enumerate(drm_tsv.read_text(encoding="utf-8").splitlines(), start=1):
+            cols = line.split("\t")
+            assert len(cols) == 13
+            for mx, my in coord_pair_re.findall(cols[12]):
+                _assert_box(float(mx), float(my), f"drm_{pref}.tsv:{idx}:wkt")
 
 
 def test_refuses_existing_folder(tmp_path: Path) -> None:

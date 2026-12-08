@@ -30,6 +30,7 @@ src/scripts/**/*.tsv
 *.tar
 *.tar.gz
 *.zip
+!src/test/resources/fixture_v33/processing/bus_stop/*.zip
 *.backup
 *.bak
 *.orig

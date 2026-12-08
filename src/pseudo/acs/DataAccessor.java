@@ -105,13 +105,30 @@ public class DataAccessor {
 	}
 
 	public static int loadCityData(String filename, Country japan){
+		int lineNo = 0;
 		try (BufferedReader br = new BufferedReader(new FileReader(filename));){
-            String line;
-            br.readLine();
+            String line = br.readLine();
+            lineNo = 1;
+            if (line == null) {
+            	throw new IllegalArgumentException("Empty city data file: " + filename);
+            }
             while ((line = br.readLine()) != null) {
-            	String[] items = line.split(",");
+            	lineNo++;
+            	String[] items = line.split(",", -1);
+            	if (items.length < 8) {
+            		throw new IllegalArgumentException(
+            				"Expected at least 8 columns, got " + items.length);
+            	}
             	String gcode = items[0];
-            	boolean daitoshi = Boolean.parseBoolean(items[1]);
+            	boolean daitoshi;
+            	if ("t".equals(items[1])) {
+            		daitoshi = true;
+            	} else if ("f".equals(items[1])) {
+            		daitoshi = false;
+            	} else {
+            		throw new IllegalArgumentException(
+            				"Invalid metro flag '" + items[1] + "' (expected 't' or 'f')");
+            	}
             	EPTCity ptcity = daitoshi ? EPTCity.BIG3 : EPTCity.NO_BIG3;
         
             	double city_pop = Double.parseDouble(items[2]);
@@ -131,7 +148,8 @@ public class DataAccessor {
             			new LonLat(lon, lat));
             }
         } catch (Exception e) {
-            throw new RuntimeException("Failed to load city data: " + filename, e);
+            throw new RuntimeException(
+                    "Failed to load city data: " + filename + " at row " + lineNo + ": " + e.getMessage(), e);
         }
 		return 1;
 	}

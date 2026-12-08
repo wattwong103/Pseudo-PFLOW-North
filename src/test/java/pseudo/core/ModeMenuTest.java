@@ -57,7 +57,7 @@ public class ModeMenuTest {
 	private static final ModeMenu.Limits C2_C3_ONLY = new ModeMenu.Limits(18, 0, 0, 1.0e9, 0L);
 
 	private static List<Double> allowed(List<Double> raw, PersonRow p, HouseholdRow h, Set<ModeOption> closed) {
-		return ModeMenu.allowed(raw, p, h, closed, C2_C3_ONLY, 0.0, 30000L);
+		return ModeMenu.allowed(raw, p, h, closed, C2_C3_ONLY, 0.0);
 	}
 
 	@Test

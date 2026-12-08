@@ -754,12 +754,21 @@ def round_findings(stays, trips, legs=None):
     return found
 
 
-def test_a_home_stay_followed_by_a_stay_at_its_point_ends_the_round():
+BIKE, WALK, DRIVE = (2, None), (1, None), (3, "driver")
+
+
+@pytest.mark.parametrize("first, second, last_kind", [
+    (BIKE, WALK, "home"),       # H-bike-o-bike-H=o-walk-o-walk-H: the shape of the 23-ward findings
+    (WALK, BIKE, "home"),       # its reverse
+    (BIKE, WALK, "building"),   # the day ends away from home after the second round
+    (BIKE, DRIVE, "home"),      # another own vehicle in the second round
+])
+def test_a_home_stay_followed_by_a_stay_at_its_point_ends_the_round(first, second, last_kind):
     # Stay 3 is home; stay 4 is another purpose at the same point, so no trip joins them. The engine ends the
     # round at stay 3 (a stay with place_kind home ends it, whatever comes next), so trips 3 and 4 make a new
-    # round, by car, though trips 1 and 2 went by bicycle.
-    stays = [(1, "home"), (2, "school"), (3, "home"), (4, "building"), (5, "shop"), (6, "home")]
-    trips = [(1, 1, 2, 2, None), (2, 2, 3, 2, None), (3, 4, 5, 3, "driver"), (4, 5, 6, 3, "driver")]
+    # round, which may go by another mode than trips 1 and 2.
+    stays = [(1, "home"), (2, "school"), (3, "home"), (4, "building"), (5, "shop"), (6, last_kind)]
+    trips = [(1, 1, 2, *first), (2, 2, 3, *first), (3, 4, 5, *second), (4, 5, 6, *second)]
     assert round_findings(stays, trips) == []
 
 

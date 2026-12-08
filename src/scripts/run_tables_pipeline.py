@@ -16,7 +16,6 @@ Pure stdlib.
 from __future__ import annotations
 
 import argparse
-from collections import deque
 import hashlib
 import json
 import math
@@ -27,6 +26,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+from collections import deque
 from pathlib import Path
 from urllib.parse import unquote, unquote_plus
 
@@ -60,6 +60,8 @@ READ_PATH_SETTING_KEYS = (
     "inputDir",
     "legacy.stat.root",
     "v33.census.root",
+    "busStopDir",
+    "networkDir",
 )
 PATH_SETTING_KEYS = WRITE_PATH_SETTING_KEYS + READ_PATH_SETTING_KEYS
 
@@ -129,9 +131,8 @@ def _contains_protected_tree(real_dir: Path, trees: tuple[tuple[str, ...], ...])
     lowered = [p.lower() for p in real_dir.parts]
     for tree in trees:
         for k in range(1, len(tree)):
-            if len(lowered) >= k and tuple(lowered[-k:]) == tree[:k]:
-                if _has_relative_ci(real_dir, tree[k:]):
-                    return tree
+            if len(lowered) >= k and tuple(lowered[-k:]) == tree[:k] and _has_relative_ci(real_dir, tree[k:]):
+                return tree
 
     queue: deque[Path] = deque([real_dir])
     while queue:
@@ -201,7 +202,7 @@ def get_pflow_home() -> str:
     """Resolve ${PFLOW_HOME} the same way Java's util.PathResolver.getPflowHome() does."""
     home = os.environ.get("PFLOW_HOME")
     if home:
-        if home.endswith("/") or home.endswith("\\"):
+        if home.endswith(("/", "\\")):
             return home[:-1]
         return home
     sys_name = platform.system().lower()
@@ -436,18 +437,47 @@ EARLY_STEP_CLASSES = (
     "pseudo.pre.PersonFactsGenerator",
     "pseudo.gen.ActivityGenerator",
 )
-_STEP1TO3_SETTING_EXACT_KEYS = frozenset({
-    "activity.time.interval",
-    "destination.min.distance",
-    "max.destination.search.distance",
-    "school.max.distance",
-    "senior.age.threshold",
+# Settings that only the plain trip step reads (no step 1-3 class reads them), so they may differ between a
+# --reuse-from source and the new run. Every other setting must match. Readers:
+#   TripGenerator: busStopDir, networkDir, max.station.search.distance, max.walk.distance;
+#   ModeMenu: driving.age, motorbike.age, cycling.age, max.walk.distance; DayClock: max.time;
+#   BusStops: max.busstop.search.distance; RoadRouteIndex: road.time, road.search.distance;
+#   RoadNetworks: road.prefs.<pref>; Speed: speed.bus. RailNetwork reads no setting.
+# Not listed although the trip step reads them, because steps 1-3 read them too: inputDir, root, run.number,
+# numThreads (AbstractActivityGenerator.resolveNumThreads), train.service.start (AbstractActivityGenerator).
+TRIP_STEP_ONLY_SETTING_KEYS = frozenset({
+    "busStopDir",
+    "cycling.age",
+    "driving.age",
+    "max.busstop.search.distance",
+    "max.station.search.distance",
+    "max.time",
+    "max.walk.distance",
+    "motorbike.age",
+    "networkDir",
+    "road.search.distance",
+    "road.time",
+    "speed.bus",
 })
-_STEP1TO3_SETTING_PREFIX_RE = re.compile(r"^(?:car|bike|pref)\.[0-9]+$")
+TRIP_STEP_ONLY_SETTING_PREFIXES = ("road.prefs.",)
+# Set by this launcher for each run folder, so it always differs between two run folders.
+RUN_FOLDER_SETTING_KEYS = frozenset({"v33.run.dir"})
 
 
-def _is_step1to3_setting_key(key: str) -> bool:
-    return key in _STEP1TO3_SETTING_EXACT_KEYS or _STEP1TO3_SETTING_PREFIX_RE.fullmatch(key) is not None
+def is_trip_step_only_setting(key: str) -> bool:
+    """True for a setting only the plain trip step reads (see TRIP_STEP_ONLY_SETTING_KEYS)."""
+    return key in TRIP_STEP_ONLY_SETTING_KEYS or any(
+        key.startswith(prefix) and len(key) > len(prefix) for prefix in TRIP_STEP_ONLY_SETTING_PREFIXES
+    )
+
+
+def _shown_setting_value(key: str, value: str | None) -> str:
+    if value is None:
+        return "unset"
+    if is_credential_key(key):
+        return "value withheld"
+    cleaned = strip_url_userinfo(value)
+    return repr(cleaned) if cleaned is not None else "value withheld"
 
 
 def _is_link(path: Path) -> bool:
@@ -565,7 +595,7 @@ def _validate_start_args(
     prefecture: int | None = None,
 ) -> None:
     if isinstance(population_seed, bool) or not isinstance(population_seed, int):
-        raise ValueError(f"population_seed must be an int, got {population_seed!r}")
+        raise ValueError(f"population_seed must be an int, got {population_seed!r}")  # noqa: TRY004
     if isinstance(run_number, bool) or not isinstance(run_number, int) or run_number < 0:
         raise ValueError(f"run_number must be an int >= 0, got {run_number!r}")
     if (
@@ -696,6 +726,40 @@ def _scan_pref_csv_tree(
     return cities_by_kind, found_files
 
 
+_COMMIT_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+CODE_CHANGE_EXCLUDED_PREFIXES = ("src/test/", "src/scripts/")
+
+
+def _changed_src_files(repo: Path, src_commit: str, cur_commit: str, label: str) -> list[str]:
+    """Files under src/ (not src/test/ or src/scripts/) that differ between src_commit and cur_commit.
+
+    Refuses a src_commit that is not a full commit id this repository can resolve.
+    """
+    resolvable = _COMMIT_RE.fullmatch(src_commit) is not None and subprocess.run(
+        ["git", "rev-parse", "--verify", "--quiet", f"{src_commit}^{{commit}}"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=False,
+    ).returncode == 0
+    if not resolvable:
+        raise ValueError(
+            f"Refusing --reuse-from: the commit that made the step 1-3 files ({src_commit!r}, "
+            f"recorded in {label}) cannot be resolved in this repository ({repo}); "
+            f"the current commit is {cur_commit}"
+        )
+    out = subprocess.run(
+        ["git", "diff", "--name-only", "--no-renames", "-z", src_commit, cur_commit, "--", "src"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    return sorted(
+        rel for rel in out.split("\0") if rel and not rel.startswith(CODE_CHANGE_EXCLUDED_PREFIXES)
+    )
+
+
 def _validate_and_collect_reuse_from(
     reuse_from: Path,
     run_dir: Path,
@@ -706,8 +770,12 @@ def _validate_and_collect_reuse_from(
     current_facts: dict,
     current_inputs: dict[str, str],
     current_props: dict[str, str],
-) -> tuple[dict, list[tuple[str, bytes, str]]]:
-    """Validate reuse_from and return (sanitized_source_generating_code, [(rel, bytes, sha256), ...])."""
+    *,
+    repo: Path,
+    allow_code_change: bool = False,
+) -> tuple[dict, list[tuple[str, bytes, str]], dict]:
+    """Validate reuse_from and return (sanitized_source_generating_code, [(rel, bytes, sha256), ...],
+    extra 'reused' fields: changed_src_files and trip_settings_changed)."""
     reuse_from = Path(reuse_from)
     if _is_link(reuse_from):
         raise ValueError(f"Refusing symlink at reuse_from: {reuse_from}")
@@ -739,11 +807,11 @@ def _validate_and_collect_reuse_from(
         raise FileNotFoundError(f"Missing {START_FILE} in reuse_from ({reuse_from})")
     src_facts = json.loads(src_start_path.read_text(encoding="utf-8"))
     if not isinstance(src_facts, dict):
-        raise ValueError(f"{src_start_path} must contain a JSON object")
+        raise ValueError(f"{src_start_path} must contain a JSON object")  # noqa: TRY004
 
     src_gen = src_facts.get("generating_code")
     if not isinstance(src_gen, dict):
-        raise ValueError(f"{src_start_path} is missing generating_code")
+        raise ValueError(f"{src_start_path} is missing generating_code")  # noqa: TRY004
     if src_gen.get("clean") is not True:
         raise ValueError(
             f"Refusing --reuse-from: {src_start_path} has generating_code.clean != true (dirty source tree)"
@@ -765,6 +833,20 @@ def _validate_and_collect_reuse_from(
                 raise ValueError(f"{src_start_path} reused.generating_code is missing {req_key}")
         origin_gen = chained_gen
 
+    src_commit = origin_gen["commit"].strip()
+    cur_commit = str(current_facts["generating_code"]["commit"])
+    if src_commit == cur_commit:
+        changed_src_files: list[str] = []
+    else:
+        changed_src_files = _changed_src_files(Path(repo), src_commit, cur_commit, str(src_start_path))
+        if not allow_code_change:
+            listed = ", ".join(changed_src_files) if changed_src_files else "none"
+            raise ValueError(
+                f"Refusing --reuse-from: the step 1-3 files were made at commit {src_commit} "
+                f"but the current commit is {cur_commit} (files under src/ that differ: {listed}); "
+                f"pass --allow-code-change to reuse them across the code change"
+            )
+
     src_props_path = reuse_from / PIPELINE_PROPS_FILE
     _check_path_chain_inside_dir(src_props_path, reuse_from, label="reuse_from")
     if not src_props_path.is_file():
@@ -779,18 +861,6 @@ def _validate_and_collect_reuse_from(
             f"differs from recorded pipeline_properties_sha256 ({rec_props_sha})"
         )
     src_props = parse_properties_file(src_props_path)
-    for key in sorted(set(src_props) | set(current_props)):
-        if not _is_step1to3_setting_key(key):
-            continue
-        s_raw = src_props.get(key)
-        c_raw = current_props.get(key)
-        s_norm = s_raw.strip() if s_raw is not None else None
-        c_norm = c_raw.strip() if c_raw is not None else None
-        if s_norm != c_norm:
-            raise ValueError(
-                f"Refusing --reuse-from: step 1-3 setting {key} differs between reuse_from "
-                f"({s_norm!r}) and current run ({c_norm!r})"
-            )
 
     src_seed = src_facts.get("population_seed")
     if isinstance(src_seed, bool) or not isinstance(src_seed, int) or src_seed != population_seed:
@@ -822,6 +892,25 @@ def _validate_and_collect_reuse_from(
             f"Invalid trip_step in {src_start_path}: {src_facts.get('trip_step')!r}"
         )
 
+    trip_settings_changed: list[str] = []
+    for key in sorted(set(src_props) | set(current_props)):
+        if key in RUN_FOLDER_SETTING_KEYS:
+            continue
+        s_raw = src_props.get(key)
+        c_raw = current_props.get(key)
+        s_norm = s_raw.strip() if s_raw is not None else None
+        c_norm = c_raw.strip() if c_raw is not None else None
+        if s_norm == c_norm:
+            continue
+        if is_trip_step_only_setting(key):
+            trip_settings_changed.append(key)
+            continue
+        raise ValueError(
+            f"Refusing --reuse-from: setting {key} differs between reuse_from "
+            f"({_shown_setting_value(key, s_norm)}) and current run ({_shown_setting_value(key, c_norm)}); "
+            f"only settings the trip step alone reads may differ"
+        )
+
     src_inputs = src_facts.get("input_sha256")
     if not isinstance(src_inputs, dict) or not all(
         isinstance(k, str) and isinstance(v, str) for k, v in src_inputs.items()
@@ -836,6 +925,30 @@ def _validate_and_collect_reuse_from(
                     f"Refusing --reuse-from: input file {key} differs between reuse_from "
                     f"({s_val}) and current run ({c_val})"
                 )
+
+    # Steps 1-3 finished in the source: each engine step claims .<step>.started when it starts
+    # (RunFolder.claim) and writes its facts or counts file last (checked below). The source records no
+    # hashes of its own files unless it was itself made with --reuse-from (reused.files, checked below).
+    for step_name, marker_name in (
+        ("population", ".population.started"),
+        ("person_facts", ".person_facts.started"),
+        ("activities", f".activities_{run_number}.started"),
+    ):
+        marker = reuse_from / marker_name
+        _check_path_chain_inside_dir(marker, reuse_from, label="reuse_from")
+        if not marker.is_file():
+            raise ValueError(
+                f"Refusing --reuse-from: {reuse_from} has no {marker_name} file, so step {step_name} "
+                f"was not run there by the engine and its files are not taken as that step's output"
+            )
+
+    # Each source file is read once: the bytes validated are the bytes hashed and copied.
+    read_once: dict[str, bytes] = {}
+
+    def _source_bytes(rel: str, path: Path) -> bytes:
+        if rel not in read_once:
+            read_once[rel] = path.read_bytes()
+        return read_once[rel]
 
     src_real = reuse_from.resolve()
     pop_map, pop_files = _scan_pref_csv_tree(
@@ -866,18 +979,22 @@ def _validate_and_collect_reuse_from(
     if extra_facts:
         raise ValueError(f"Unexpected file(s) in {facts_dir}: {sorted(extra_facts)}")
 
-    pop_facts = json.loads(fact_entries["population_facts.json"].read_text(encoding="utf-8"))
+    pop_facts = json.loads(
+        _source_bytes("facts/population_facts.json", fact_entries["population_facts.json"]).decode("utf-8")
+    )
     if not isinstance(pop_facts, dict):
-        raise ValueError("facts/population_facts.json must contain a JSON object")
+        raise ValueError("facts/population_facts.json must contain a JSON object")  # noqa: TRY004
     pf_pop_seed = pop_facts.get("population_seed")
     if isinstance(pf_pop_seed, bool) or not isinstance(pf_pop_seed, int) or pf_pop_seed != population_seed:
         raise ValueError(
             f"population_seed mismatch in facts/population_facts.json ({pf_pop_seed!r} != {population_seed})"
         )
 
-    person_facts = json.loads(fact_entries["person_facts.json"].read_text(encoding="utf-8"))
+    person_facts = json.loads(
+        _source_bytes("facts/person_facts.json", fact_entries["person_facts.json"]).decode("utf-8")
+    )
     if not isinstance(person_facts, dict):
-        raise ValueError("facts/person_facts.json must contain a JSON object")
+        raise ValueError("facts/person_facts.json must contain a JSON object")  # noqa: TRY004
     pf_seed = person_facts.get("population_seed")
     if isinstance(pf_seed, bool) or not isinstance(pf_seed, int) or pf_seed != population_seed:
         raise ValueError(
@@ -915,11 +1032,11 @@ def _validate_and_collect_reuse_from(
         )
     pf_pop_groups = person_facts.get("population")
     if not isinstance(pf_pop_groups, list):
-        raise ValueError("facts/person_facts.json field 'population' must be a JSON list")
+        raise ValueError("facts/person_facts.json field 'population' must be a JSON list")  # noqa: TRY004
     pf_gcodes: set[str] = set()
     for grp in pf_pop_groups:
         if not isinstance(grp, dict) or not isinstance(grp.get("gcode"), str):
-            raise ValueError("Invalid group entry in facts/person_facts.json 'population'")
+            raise ValueError("Invalid group entry in facts/person_facts.json 'population'")  # noqa: TRY004
         pf_gcodes.add(grp["gcode"])
     if not pf_gcodes.issubset(p_cities):
         raise ValueError(
@@ -953,9 +1070,11 @@ def _validate_and_collect_reuse_from(
     _check_path_chain_inside_dir(act_counts_path, reuse_from, label="reuse_from")
     if not act_counts_path.is_file():
         raise FileNotFoundError(f"Missing {act_counts_path} in reuse_from")
-    act_counts = json.loads(act_counts_path.read_text(encoding="utf-8"))
+    act_counts = json.loads(
+        _source_bytes(act_counts_path.relative_to(reuse_from).as_posix(), act_counts_path).decode("utf-8")
+    )
     if not isinstance(act_counts, dict):
-        raise ValueError(f"{act_counts_path} must contain a JSON object")
+        raise ValueError(f"{act_counts_path} must contain a JSON object")  # noqa: TRY004
     for city in sorted(target_cities):
         if city not in act_counts or not isinstance(act_counts[city], dict):
             raise ValueError(
@@ -975,9 +1094,21 @@ def _validate_and_collect_reuse_from(
 
     payloads: list[tuple[str, bytes, str]] = []
     for rel, src_file in all_paths:
-        data = src_file.read_bytes()
+        data = _source_bytes(rel, src_file)
         sha = hashlib.sha256(data).hexdigest()
         payloads.append((rel, data, sha))
+
+    if "reused" in src_facts:
+        # A source made with --reuse-from recorded the hashes of what it copied: the bytes copied now must
+        # match them (verify_reused_files above read the files separately).
+        recorded = src_facts["reused"]["files"]
+        copied = {rel: sha for rel, _, sha in payloads}
+        for rel in sorted(set(recorded) | set(copied)):
+            if recorded.get(rel) != copied.get(rel):
+                raise ValueError(
+                    f"Refusing --reuse-from: {rel} in reuse_from ({reuse_from}) has sha256 "
+                    f"{copied.get(rel)}, but {src_start_path} recorded {recorded.get(rel)}"
+                )
 
     cleaned_src_repo = strip_url_userinfo(
         str(origin_gen["repository"]),
@@ -989,7 +1120,10 @@ def _validate_and_collect_reuse_from(
         "commit": origin_gen["commit"],
         "repository": cleaned_src_repo if cleaned_src_repo is not None else src_real.name,
     }
-    return src_gen_clean, payloads
+    return src_gen_clean, payloads, {
+        "changed_src_files": changed_src_files,
+        "trip_settings_changed": trip_settings_changed,
+    }
 
 
 def verify_reused_files(run_dir: Path, start_facts: dict | None = None) -> None:
@@ -1006,7 +1140,7 @@ def verify_reused_files(run_dir: Path, start_facts: dict | None = None) -> None:
 
     reused = start_facts["reused"]
     if not isinstance(reused, dict):
-        raise ValueError(f"{START_FILE} field 'reused' must be a JSON object")
+        raise ValueError(f"{START_FILE} field 'reused' must be a JSON object")  # noqa: TRY004
     src_gen = reused.get("generating_code")
     if not isinstance(src_gen, dict) or src_gen.get("clean") is not True:
         raise ValueError(f"{START_FILE} field 'reused.generating_code' is missing or not clean")
@@ -1071,6 +1205,32 @@ def verify_reused_files(run_dir: Path, start_facts: dict | None = None) -> None:
         )
 
 
+def _mkdirs_recorded(root: Path, target: Path, written: list[Path]) -> None:
+    """Create target and its missing parents below root, appending each folder created to written."""
+    cur = root
+    for part in target.relative_to(root).parts:
+        cur = cur / part
+        if not cur.is_dir():
+            cur.mkdir()
+            written.append(cur)
+
+
+def _remove_written(written: list[Path]) -> None:
+    """Remove, newest first, the files and folders a failed start created; warn about any left behind."""
+    for path in reversed(written):
+        try:
+            if path.is_dir() and not path.is_symlink():
+                path.rmdir()
+            elif os.path.lexists(path):
+                path.unlink()
+        except OSError as exc:
+            print(
+                f"warning: could not remove {path} after a failed start: {exc}; "
+                f"delete it by hand before re-running",
+                file=sys.stderr,
+            )
+
+
 def _start_impl(
     run_dir: Path,
     repo: Path,
@@ -1085,6 +1245,7 @@ def _start_impl(
     reuse_from: Path | None = None,
     classpath: str | None = None,
     java_bin: str | None = None,
+    allow_code_change: bool = False,
 ) -> dict:
     _validate_start_args(population_seed, run_number, sampling_fraction, trip_step, prefecture)
 
@@ -1125,7 +1286,7 @@ def _start_impl(
 
     reuse_payloads: list[tuple[str, bytes, str]] = []
     if reuse_from is not None:
-        src_gen_clean, reuse_payloads = _validate_and_collect_reuse_from(
+        src_gen_clean, reuse_payloads, reuse_extra = _validate_and_collect_reuse_from(
             reuse_from,
             run_dir,
             population_seed,
@@ -1135,20 +1296,27 @@ def _start_impl(
             facts,
             input_sha256,
             merged_props,
+            repo=repo,
+            allow_code_change=allow_code_change,
         )
         facts["reused"] = {
             "files": {rel: sha for rel, _, sha in reuse_payloads},
             "generating_code": src_gen_clean,
+            **reuse_extra,
         }
 
     created_run_dir = not run_dir.exists()
     completed = False
+    # Files and folders this attempt creates inside run_dir, in creation order, so that a failure
+    # removes them (and only them) when run_dir existed before.
+    written: list[Path] = []
     run_dir.mkdir(parents=True, exist_ok=True)
     try:
         for rel, content, _ in reuse_payloads:
             dst_file = run_dir / Path(rel)
-            dst_file.parent.mkdir(parents=True, exist_ok=True)
+            _mkdirs_recorded(run_dir, dst_file.parent, written)
             with open(dst_file, "xb") as out_f:
+                written.append(dst_file)
                 out_f.write(content)
         if reuse_from is not None:
             for marker_name in (
@@ -1157,16 +1325,37 @@ def _start_impl(
                 f".activities_{run_number}.started",
             ):
                 with open(run_dir / marker_name, "xb"):
-                    pass
-        facts["pipeline_properties_sha256"] = _write_private_exclusive(props_path, props_bytes)
+                    written.append(run_dir / marker_name)
+        try:
+            facts["pipeline_properties_sha256"] = _write_private_exclusive(props_path, props_bytes)
+        except FileExistsError:
+            raise
+        except BaseException:
+            written.append(props_path)  # created by O_EXCL before the write failed (if it exists)
+            raise
+        written.append(props_path)
         facts["input_sha256"] = input_sha256
         with open(start_path, "x", encoding="utf-8", newline="") as f:
+            written.append(start_path)
             f.write(json.dumps(facts, indent=2, sort_keys=True) + "\n")
         completed = True
+        if reuse_from is not None and facts["reused"]["generating_code"]["commit"] != facts[
+            "generating_code"
+        ]["commit"]:
+            changed = facts["reused"]["changed_src_files"]
+            print(
+                f"note: --allow-code-change: reusing step 1-3 files made at commit "
+                f"{facts['reused']['generating_code']['commit']} at commit "
+                f"{facts['generating_code']['commit']}; files under src/ that differ "
+                f"({len(changed)}): {', '.join(changed) if changed else 'none'}",
+                file=sys.stderr,
+            )
         return facts
     finally:
         if not completed and created_run_dir and run_dir.exists():
             shutil.rmtree(run_dir, ignore_errors=True)
+        elif not completed:
+            _remove_written(written)
 
 
 def start(
@@ -1182,6 +1371,7 @@ def start(
     overrides: dict[str, str] | None = None,
     reuse_from: Path | None = None,
     classpath: str | None = None,
+    allow_code_change: bool = False,
 ) -> dict:
     """Validate run_dir and repo, write pipeline.properties and run_facts.start.json, and return its dict."""
     return _start_impl(
@@ -1196,6 +1386,7 @@ def start(
         overrides=overrides,
         reuse_from=reuse_from,
         classpath=classpath,
+        allow_code_change=allow_code_change,
     )
 
 
@@ -1207,7 +1398,7 @@ def parse_properties_file(path: Path) -> dict[str, str]:
     buf = ""
     for raw in text.splitlines():
         stripped = raw.lstrip()
-        if not buf and (not stripped or stripped.startswith("#") or stripped.startswith("!")):
+        if not buf and (not stripped or stripped.startswith(("#", "!"))):
             continue
         cont = buf + (stripped if buf else raw)
         # Odd number of trailing backslashes means line continuation.
@@ -1222,7 +1413,7 @@ def parse_properties_file(path: Path) -> dict[str, str]:
 
     for entry in logical_lines:
         s = entry.lstrip()
-        if not s or s.startswith("#") or s.startswith("!"):
+        if not s or s.startswith(("#", "!")):
             continue
         sep_idx = -1
         for i, ch in enumerate(s):
@@ -1766,6 +1957,14 @@ def main(argv: list[str] | None = None) -> int:
         help="existing V3.3 run folder whose step 1-3 outputs are copied and reused",
     )
     parser.add_argument(
+        "--allow-code-change",
+        action="store_true",
+        help=(
+            "with --reuse-from, allow the step 1-3 files to come from another commit; "
+            "the files under src/ that differ are recorded under reused.changed_src_files"
+        ),
+    )
+    parser.add_argument(
         "--steps",
         type=str,
         default=None,
@@ -1820,6 +2019,7 @@ def main(argv: list[str] | None = None) -> int:
             reuse_from=args.reuse_from,
             classpath=classpath,
             java_bin=java_bin,
+            allow_code_change=args.allow_code_change,
         )
         cmds = build_commands(
             java_bin,

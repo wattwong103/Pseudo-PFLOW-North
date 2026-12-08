@@ -11,27 +11,30 @@ Pure stdlib.
 from __future__ import annotations
 
 import argparse
-from collections import Counter
 import hashlib
 import json
 import math
 import os
 import re
 import sys
+from collections import Counter
 from pathlib import Path
 
 _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
-import check_tables_release as chk  # noqa: E402
-import tables_report  # noqa: E402
-from tables_schema import LAYOUT  # noqa: E402
+import check_tables_release as chk
+import tables_report
+from run_tables_pipeline import is_trip_step_only_setting
+from tables_schema import LAYOUT
 
 MANIFEST = "MANIFEST.sha256"
 RUN_FACTS = "run_facts.json"
 CAR_SHARE_REFERENCE = 0.086  # 8.60%, 2018 Tokyo PT survey, 23-ward residents
 _MANIFEST_LINE_RE = re.compile(r"([0-9a-f]{64})  (.+)")
+_PERSONS_REL_RE = re.compile(r"persons/[0-9]{2}/persons_([0-9]{5})\.csv")
+_DAYS_REL_RE = re.compile(r"days/[0-9]{2}/days_([0-9]{5})\.csv")
 CHECK_NUMBERS = tuple(str(i) for i in range(1, 9))
 
 
@@ -143,7 +146,7 @@ def _verify_and_load_release(folder: Path, label: str) -> tuple[dict[str, str], 
         raise ValueError(f"{label} ({folder}) is missing {RUN_FACTS}")
     facts = json.loads(facts_path.read_text(encoding="utf-8"))
     if not isinstance(facts, dict):
-        raise ValueError(f"{label} {RUN_FACTS} is not a JSON object")
+        raise ValueError(f"{label} {RUN_FACTS} is not a JSON object")  # noqa: TRY004
     if facts.get("layout") != LAYOUT:
         raise ValueError(f"{label} layout is {facts.get('layout')!r}; expected {LAYOUT!r}")
     if "converted_from" in facts or facts.get("trip_step") not in ("plain", "routed"):
@@ -175,6 +178,35 @@ def _verify_and_load_release(folder: Path, label: str) -> tuple[dict[str, str], 
                             f"{manifest_rel} in {MANIFEST} ({manifest.get(manifest_rel)})"
                         )
     return manifest, facts
+
+
+def _require_handoff_parts(
+    label: str, handoff: dict[str, str], manifest: dict[str, str], run_number: int
+) -> None:
+    """The hand-off map holds every step 1-3 part: the activities and daysin files of every municipality in
+    the release's days/ table, the population file of every municipality in persons/, and the three facts
+    and counts files. (The release's MANIFEST.sha256 holds no step 1-3 file, so only this map can show it.)"""
+    required: list[str] = [
+        "facts/population_facts.json",
+        "facts/person_facts.json",
+        f"days/{run_number}/activity_counts.json",
+    ]
+    day_cities = sorted(
+        m.group(1) for m in (_DAYS_REL_RE.fullmatch(rel) for rel in manifest) if m is not None
+    )
+    if not day_cities:
+        raise ValueError(f"{label} {MANIFEST} has no days/ entries")
+    for city in day_cities:
+        act_dir = f"days/{run_number}/activities/{city[:2]}"
+        required += [f"{act_dir}/activities_{city}.csv", f"{act_dir}/daysin_{city}.csv"]
+    for city in sorted(_persons_cities(manifest)):
+        required.append(f"population/{city[:2]}/population_{city}.csv")
+    missing = [rel for rel in required if rel not in handoff]
+    if missing:
+        raise ValueError(
+            f"{label}: run_facts.json hand-off hashes lack {', '.join(missing)}, so the step 1-3 "
+            f"hand-off cannot be shown identical for both runs"
+        )
 
 
 def _verify_same_people_and_handoff(
@@ -237,10 +269,17 @@ def _verify_same_people_and_handoff(
 
     b_handoff = _extract_handoff_map(b_facts, "before")
     a_handoff = _extract_handoff_map(a_facts, "after")
+    if b_handoff is None and a_handoff is None:
+        raise ValueError(
+            "Neither release records its step 1-3 hand-off hashes (handoff_sha256 / reused.files) in "
+            "run_facts.json, so the activities hand-off cannot be shown identical for both runs"
+        )
     if (b_handoff is None) != (a_handoff is None):
         raise ValueError(
             "Hand-off hashes (handoff_sha256 / reused.files) are present in only one release"
         )
+    for label, handoff, manifest in (("before", b_handoff, b_manifest), ("after", a_handoff, a_manifest)):
+        _require_handoff_parts(label, handoff, manifest, b_rn)
     if b_handoff is not None and a_handoff is not None and b_handoff != a_handoff:
         diffs = [
             rel
@@ -252,34 +291,122 @@ def _verify_same_people_and_handoff(
         )
 
 
-def _aggregate_failures(facts: dict) -> tuple[dict[str, int], dict[str, dict[str, int]]]:
+def _is_count(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _persons_cities(manifest: dict[str, str]) -> set[str]:
+    cities: set[str] = set()
+    for rel in manifest:
+        m = _PERSONS_REL_RE.fullmatch(rel)
+        if m is not None:
+            cities.add(m.group(1))
+    return cities
+
+
+def _aggregate_failures(
+    facts: dict, label: str, cities: set[str]
+) -> tuple[dict[str, int], dict[str, dict[str, int]]]:
+    """Sum run_facts.json counts over municipalities. A missing or malformed counts field is an error
+    naming the run and the field; only a reason absent from a well-formed map counts as 0."""
+
+    def bad(field: str, problem: str) -> ValueError:
+        return ValueError(f"{label}: run_facts.json field {field} {problem}")
+
     by_reason: dict[str, int] = {}
     by_car: dict[str, dict[str, int]] = {}
     counts = facts.get("counts")
     if not isinstance(counts, dict):
-        return by_reason, by_car
+        raise bad("counts", "is missing or not a JSON object of municipalities")
+    missing = sorted(cities - set(counts))
+    if missing:
+        raise bad("counts", f"has no entry for municipality {', '.join(missing)} of persons/")
     for city in sorted(counts):
         entry = counts[city]
+        field = f"counts.{city}"
         if not isinstance(entry, dict):
-            continue
+            raise bad(field, "is not a JSON object")
         failures = entry.get("failures")
-        if isinstance(failures, dict):
-            for reason, n in failures.items():
-                by_reason[reason] = by_reason.get(reason, 0) + int(n)
+        if not isinstance(failures, dict):
+            raise bad(f"{field}.failures", "is missing or not a JSON object")
         car_split = entry.get("failures_by_car_access")
-        if isinstance(car_split, dict):
-            for reason, split in car_split.items():
-                if not isinstance(split, dict):
-                    continue
-                cur = by_car.setdefault(reason, {"0": 0, "1": 0})
-                cur["0"] += int(split.get("0", 0))
-                cur["1"] += int(split.get("1", 0))
+        if not isinstance(car_split, dict):
+            raise bad(f"{field}.failures_by_car_access", "is missing or not a JSON object")
+        if set(car_split) != set(failures):
+            raise bad(
+                f"{field}.failures_by_car_access",
+                f"has reasons {sorted(car_split)}, but {field}.failures has {sorted(failures)}",
+            )
+        for reason, n in failures.items():
+            if not _is_count(n):
+                raise bad(f"{field}.failures.{reason}", f"is {n!r}, not a whole number >= 0")
+            by_reason[reason] = by_reason.get(reason, 0) + n
+        for reason, split in car_split.items():
+            if (
+                not isinstance(split, dict)
+                or set(split) != {"0", "1"}
+                or not all(_is_count(v) for v in split.values())
+            ):
+                raise bad(
+                    f"{field}.failures_by_car_access.{reason}",
+                    f"is {split!r}, not {{'0': n, '1': n}} with whole numbers >= 0",
+                )
+            cur = by_car.setdefault(reason, {"0": 0, "1": 0})
+            cur["0"] += split["0"]
+            cur["1"] += split["1"]
     return by_reason, by_car
 
 
+def _canonical_sha256(value: object) -> str:
+    return hashlib.sha256(
+        json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
+def _run_provenance(facts: dict) -> dict:
+    """generating_code.commit, classes_sha256, a hash of inputs, and the settings.resolved that are not
+    trip-step-only (run_tables_pipeline.is_trip_step_only_setting); None where the release lacks one."""
+    gen = facts.get("generating_code")
+    commit = gen.get("commit") if isinstance(gen, dict) else None
+    classes = facts.get("classes_sha256")
+    inputs = facts.get("inputs")
+    settings = facts.get("settings")
+    resolved = settings.get("resolved") if isinstance(settings, dict) else None
+    non_trip = (
+        {k: v for k, v in sorted(resolved.items()) if not is_trip_step_only_setting(k)}
+        if isinstance(resolved, dict)
+        else None
+    )
+    return {
+        "commit": commit if isinstance(commit, str) and commit else None,
+        "classes_sha256": classes if isinstance(classes, str) and classes else None,
+        "inputs_sha256": _canonical_sha256(inputs) if isinstance(inputs, dict) else None,
+        "non_trip_settings": non_trip,
+        "non_trip_settings_sha256": _canonical_sha256(non_trip) if non_trip is not None else None,
+    }
+
+
+def _compare_provenance(b_facts: dict, a_facts: dict) -> dict:
+    """Each run's provenance and what differs; a value missing from either run is never 'same'."""
+    b_prov, a_prov = _run_provenance(b_facts), _run_provenance(a_facts)
+    out: dict = {}
+    for name in ("commit", "classes_sha256", "inputs_sha256", "non_trip_settings_sha256"):
+        b_val, a_val = b_prov[name], a_prov[name]
+        out[name] = {"before": b_val, "after": a_val, "same": b_val is not None and b_val == a_val}
+    b_set, a_set = b_prov["non_trip_settings"], a_prov["non_trip_settings"]
+    out["non_trip_settings"] = {"before": b_set, "after": a_set}
+    differ: dict[str, dict] = {}
+    if b_set is not None and a_set is not None:
+        for key in sorted(set(b_set) | set(a_set)):
+            if b_set.get(key) != a_set.get(key):
+                differ[key] = {"before": b_set.get(key), "after": a_set.get(key)}
+    out["non_trip_settings_differ"] = differ
+    return out
+
+
 def _metric_entry(
-    before_val: float | int | None,
-    after_val: float | int | None,
+    before_val: float | None,
+    after_val: float | None,
     reference: float | None = None,
 ) -> dict:
     if before_val is None or after_val is None:
@@ -302,9 +429,19 @@ def compare(before: Path, after: Path) -> dict:
     """Compare two ppflow_tables_v1 engine releases or report-only folders on the same people."""
     before = Path(before)
     after = Path(after)
+    if before.resolve() == after.resolve() or (
+        before.is_dir() and after.is_dir() and os.path.samefile(before, after)
+    ):
+        raise ValueError(
+            f"before ({before}) and after ({after}) are the same folder; "
+            f"a run compared with itself shows no difference by construction"
+        )
     b_manifest, b_facts = _verify_and_load_release(before, "before")
     a_manifest, a_facts = _verify_and_load_release(after, "after")
     _verify_same_people_and_handoff(before, after, b_manifest, a_manifest, b_facts, a_facts)
+    b_fail_reason, b_fail_car = _aggregate_failures(b_facts, "before", _persons_cities(b_manifest))
+    a_fail_reason, a_fail_car = _aggregate_failures(a_facts, "after", _persons_cities(a_manifest))
+    provenance = _compare_provenance(b_facts, a_facts)
 
     b_rep = tables_report.report(before)
     a_rep = tables_report.report(after)
@@ -314,15 +451,12 @@ def compare(before: Path, after: Path) -> dict:
     b_find_counts = Counter(f.check for f in b_findings)
     a_find_counts = Counter(f.check for f in a_findings)
 
-    b_fail_reason, b_fail_car = _aggregate_failures(b_facts)
-    a_fail_reason, a_fail_car = _aggregate_failures(a_facts)
-
     rows: list[dict] = []
 
     def add_row(
         metric: str,
-        b_val: float | int | None,
-        a_val: float | int | None,
+        b_val: float | None,
+        a_val: float | None,
         kind: str,
         reference: float | None = None,
     ) -> dict:
@@ -452,6 +586,7 @@ def compare(before: Path, after: Path) -> dict:
     return {
         "before": str(before),
         "after": str(after),
+        "provenance": provenance,
         "car_share_overall": car_overall,
         "car_share_by_age_band": car_by_age,
         "car_share_by_distance_class": car_by_dist,
@@ -468,7 +603,7 @@ def compare(before: Path, after: Path) -> dict:
     }
 
 
-def _fmt_val(val: float | int | None, kind: str) -> str:
+def _fmt_val(val: float | None, kind: str) -> str:
     if val is None:
         return "—"
     if kind == "share":
@@ -478,7 +613,7 @@ def _fmt_val(val: float | int | None, kind: str) -> str:
     return f"{int(val):d}"
 
 
-def _fmt_diff(val: float | int | None, kind: str) -> str:
+def _fmt_diff(val: float | None, kind: str) -> str:
     if val is None:
         return "—"
     if kind == "share":
@@ -495,8 +630,38 @@ def _fmt_diff(val: float | int | None, kind: str) -> str:
     return "0" if n == 0 else f"{n:+d}"
 
 
-def format_markdown(result: dict) -> str:
+def _format_provenance(prov: dict) -> list[str]:
+    def shown(val: object) -> str:
+        return "missing" if val is None else str(val)
+
     lines = [
+        "| Provenance | Before | After | Same |",
+        "|---|---|---|---|",
+    ]
+    for name, label in (
+        ("commit", "generating_code.commit"),
+        ("classes_sha256", "classes_sha256"),
+        ("inputs_sha256", "inputs (sha256 of the inputs map)"),
+        ("non_trip_settings_sha256", "non-trip settings (sha256)"),
+    ):
+        row = prov[name]
+        same = "yes" if row["same"] else "no"
+        lines.append(f"| {label} | {shown(row['before'])} | {shown(row['after'])} | {same} |")
+    differ = prov["non_trip_settings_differ"]
+    if differ:
+        listed = "; ".join(
+            f"{key} ({shown(vals['before'])} -> {shown(vals['after'])})" for key, vals in differ.items()
+        )
+        lines += ["", f"Non-trip settings that differ: {listed}"]
+    elif prov["non_trip_settings"]["before"] is None or prov["non_trip_settings"]["after"] is None:
+        lines += ["", "Non-trip settings that differ: unknown (settings.resolved is missing)"]
+    else:
+        lines += ["", "Non-trip settings that differ: none"]
+    return lines + [""]
+
+
+def format_markdown(result: dict) -> str:
+    lines = _format_provenance(result["provenance"]) + [
         "| Metric | Before | After | Diff | Reference |",
         "|---|---:|---:|---:|---:|",
     ]

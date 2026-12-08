@@ -3,16 +3,16 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 from pathlib import Path
 
-import pytest
-
 import check_tables_release as chk
 import compare_tables_runs
-from make_tables_example import E, write_example, write_manifest, write_run_facts
 import make_tables_release
+import pytest
 import run_tables_pipeline
+from make_tables_example import CITY, E, write_example, write_manifest, write_run_facts
 from test_fixture_end_to_end import REPO_ROOT, _prepare_clean_metadata_repo
 
 
@@ -21,8 +21,53 @@ def _clone_release(src: Path, dst: Path) -> Path:
     return dst
 
 
+def _full_handoff(release: Path, activities_sha: str = "a" * 64) -> dict[str, str]:
+    """A complete step 1-3 hand-off map, as make_tables_release writes it, for the example release."""
+    pref = CITY[:2]
+    return {
+        f"days/1/activities/{pref}/activities_{CITY}.csv": activities_sha,
+        f"days/1/activities/{pref}/daysin_{CITY}.csv": "b" * 64,
+        "days/1/activity_counts.json": "c" * 64,
+        "facts/person_facts.json": "d" * 64,
+        "facts/population_facts.json": "e" * 64,
+        f"population/{pref}/population_{CITY}.csv": "f" * 64,
+        f"tables/households/{pref}/households_{CITY}.csv": compare_tables_runs._sha256(
+            release / "households" / pref / f"households_{CITY}.csv"
+        ),
+        f"tables/persons/{pref}/persons_{CITY}.csv": compare_tables_runs._sha256(
+            release / "persons" / pref / f"persons_{CITY}.csv"
+        ),
+    }
+
+
+def _engine_example(dest: Path) -> Path:
+    """write_example plus what make_tables_release writes into an engine release's run_facts.json:
+    the hand-off map, the car-access split of every count entry, and the provenance."""
+    rel = write_example(dest)
+    facts = json.loads((rel / "run_facts.json").read_text(encoding="utf-8"))
+    for entry in facts["counts"].values():
+        entry.setdefault("failures_by_car_access", {})
+    facts["handoff_sha256"] = _full_handoff(rel)
+    facts["generating_code"] = {
+        "branch": "main",
+        "clean": True,
+        "commit": "1" * 40,
+        "repository": "example",
+    }
+    facts["classes_sha256"] = "2" * 64
+    facts["inputs"] = {"census/pre_labor_rate.csv": "3" * 64}
+    facts["settings"]["resolved"] = {
+        "car.13": "0.220",
+        "max.walk.distance": "3000.0",
+        "population.seed": "1",
+    }
+    write_run_facts(rel, facts)
+    write_manifest(rel)
+    return rel
+
+
 def test_compare_refuses_runs_with_different_people(tmp_path, capsys):
-    before = write_example(tmp_path / "b")
+    before = _engine_example(tmp_path / "b")
 
     # 1) Changed person age (with updated MANIFEST.sha256) -> refused.
     after_person = _clone_release(before, tmp_path / "a_person")
@@ -60,22 +105,12 @@ def test_compare_refuses_runs_with_different_people(tmp_path, capsys):
         compare_tables_runs.compare(before, after_stale)
 
     # 4) Mismatched handoff_sha256 / reused hashes in run_facts.json -> refused!
-    hh_sha = compare_tables_runs._sha256(before / "households" / "13" / "households_13101.csv")
-    p_sha = compare_tables_runs._sha256(before / "persons" / "13" / "persons_13101.csv")
     b_handoff = _clone_release(before, tmp_path / "b_handoff")
     a_handoff = _clone_release(before, tmp_path / "a_handoff")
     b_facts = json.loads((b_handoff / "run_facts.json").read_text(encoding="utf-8"))
     a_facts = json.loads((a_handoff / "run_facts.json").read_text(encoding="utf-8"))
-    b_facts["handoff_sha256"] = {
-        "days/1/activities/13/activities_13101.csv": "a" * 64,
-        "tables/households/13/households_13101.csv": hh_sha,
-        "tables/persons/13/persons_13101.csv": p_sha,
-    }
-    a_facts["handoff_sha256"] = {
-        "days/1/activities/13/activities_13101.csv": "b" * 64,
-        "tables/households/13/households_13101.csv": hh_sha,
-        "tables/persons/13/persons_13101.csv": p_sha,
-    }
+    b_facts["handoff_sha256"] = _full_handoff(before, activities_sha="a" * 64)
+    a_facts["handoff_sha256"] = _full_handoff(before, activities_sha="9" * 64)
     write_run_facts(b_handoff, b_facts)
     write_manifest(b_handoff)
     write_run_facts(a_handoff, a_facts)
@@ -134,9 +169,11 @@ def test_compare_refuses_runs_with_different_people(tmp_path, capsys):
             after_unlistable.chmod(0o755)
 
 
-def test_compare_of_a_run_with_itself_is_all_zero(tmp_path, capsys):
-    rel = write_example(tmp_path)
-    res = compare_tables_runs.compare(rel, rel)
+def test_compare_of_a_run_with_an_identical_copy_is_all_zero(tmp_path, capsys):
+    # (The same folder on both sides is refused: test_compare_shows_provenance_and_refuses_a_run_compared_with_itself.)
+    rel = _engine_example(tmp_path / "b")
+    copy = _clone_release(rel, tmp_path / "copy")
+    res = compare_tables_runs.compare(rel, copy)
 
     assert res["car_share_overall"]["before"] == pytest.approx(3.0 / 9.0)
     assert res["car_share_overall"]["after"] == pytest.approx(3.0 / 9.0)
@@ -160,7 +197,7 @@ def test_compare_of_a_run_with_itself_is_all_zero(tmp_path, capsys):
     assert set(res["checker_findings_by_check"].keys()) == {
         "1", "2", "3", "4", "5", "6", "7", "8", "total"
     }
-    for chk_num, entry in res["checker_findings_by_check"].items():
+    for entry in res["checker_findings_by_check"].values():
         assert entry["before"] == 0
         assert entry["after"] == 0
         assert entry["diff"] == 0
@@ -171,16 +208,18 @@ def test_compare_of_a_run_with_itself_is_all_zero(tmp_path, capsys):
         if row["before"] is not None:
             assert row["diff"] == 0
 
-    rc = compare_tables_runs.main([str(rel), str(rel)])
+    assert all(row["same"] for name, row in res["provenance"].items() if "same" in row)
+    rc = compare_tables_runs.main([str(rel), str(copy)])
     assert rc == 0
     md = capsys.readouterr().out
     assert "| Metric |" in md
+    assert "Non-trip settings that differ: none" in md
     assert "8.60%" in md
     assert "33.33%" in md
 
 
 def test_compare_shows_a_changed_mode(tmp_path, capsys):
-    before = write_example(tmp_path / "before")
+    before = _engine_example(tmp_path / "before")
     after = _clone_release(before, tmp_path / "after" / before.name)
 
     # Change person E's second trip (seq 2) from car (passenger) to walk (mode 1, empty car_role)
@@ -252,7 +291,7 @@ def test_compare_shows_a_changed_mode(tmp_path, capsys):
 
 
 def test_compare_reports_failure_and_checker_finding_diffs(tmp_path):
-    before = write_example(tmp_path / "b_fail")
+    before = _engine_example(tmp_path / "b_fail")
     after = _clone_release(before, tmp_path / "a_fail")
 
     # Give 'before' a failure reason split by car_access and an empty car_role check-5 finding.
@@ -372,3 +411,145 @@ def test_fixture_v33_reuse_from_and_compare_end_to_end(tmp_path):
         assert row["before"] == row["after"], f"Row drifted on reuse: {row}"
         if row["before"] is not None:
             assert row["diff"] == 0, f"Non-zero diff on reuse: {row}"
+
+
+def test_compare_refuses_missing_or_malformed_failure_counts(tmp_path, capsys):
+    before = _engine_example(tmp_path / "b_counts")
+
+    def _counts_variant(tag: str, mutate) -> Path:
+        after = _clone_release(before, tmp_path / f"a_counts_{tag}")
+        facts = json.loads((after / "run_facts.json").read_text(encoding="utf-8"))
+        mutate(facts)
+        write_run_facts(after, facts)
+        write_manifest(after)
+        return after
+
+    def _drop_counts(f):
+        del f["counts"]
+
+    def _counts_list(f):
+        f["counts"] = []
+
+    def _drop_city(f):
+        f["counts"] = {}
+
+    def _drop_failures(f):
+        del f["counts"][CITY]["failures"]
+
+    def _text_count(f):
+        f["counts"][CITY]["failures"] = {"no_usable_mode": "3"}
+        f["counts"][CITY]["failures_by_car_access"] = {"no_usable_mode": {"0": 2, "1": 1}}
+
+    def _drop_car_split(f):
+        del f["counts"][CITY]["failures_by_car_access"]
+
+    def _reason_without_split(f):
+        f["counts"][CITY]["failures"] = {"no_usable_mode": 3}
+        f["counts"][CITY]["failures_by_car_access"] = {}
+
+    def _half_split(f):
+        f["counts"][CITY]["failures"] = {"no_usable_mode": 3}
+        f["counts"][CITY]["failures_by_car_access"] = {"no_usable_mode": {"0": 3}}
+
+    for tag, mutate, field in (
+        ("no_counts", _drop_counts, "counts"),
+        ("counts_list", _counts_list, "counts"),
+        ("no_city", _drop_city, CITY),
+        ("no_failures", _drop_failures, f"counts.{CITY}.failures"),
+        ("text_count", _text_count, f"counts.{CITY}.failures.no_usable_mode"),
+        ("no_car_split", _drop_car_split, f"counts.{CITY}.failures_by_car_access"),
+        ("reason_without_split", _reason_without_split, f"counts.{CITY}.failures_by_car_access"),
+        ("half_split", _half_split, f"counts.{CITY}.failures_by_car_access.no_usable_mode"),
+    ):
+        after = _counts_variant(tag, mutate)
+        with pytest.raises(ValueError, match=rf"(?=.*after)(?=.*{re.escape(field)})"):
+            compare_tables_runs.compare(before, after)
+        assert compare_tables_runs.main([str(before), str(after)]) == 1
+        err = capsys.readouterr().err
+        assert field in err, (tag, err)
+
+
+def test_compare_refuses_unless_the_activities_hand_off_is_shown_identical(tmp_path):
+    before = _engine_example(tmp_path / "b_ho")
+
+    def _variant(tag: str, mutate) -> Path:
+        out = _clone_release(before, tmp_path / tag)
+        facts = json.loads((out / "run_facts.json").read_text(encoding="utf-8"))
+        mutate(facts)
+        write_run_facts(out, facts)
+        write_manifest(out)
+        return out
+
+    # 1) Neither run records a hand-off map: households/persons alone do not show the same activities.
+    def _no_map(f):
+        del f["handoff_sha256"]
+
+    b_none, a_none = _variant("b_none", _no_map), _variant("a_none", _no_map)
+    with pytest.raises(ValueError, match="hand-off"):
+        compare_tables_runs.compare(b_none, a_none)
+
+    # 2) Equal maps that leave out a part of the hand-off are not enough either.
+    pref = CITY[:2]
+    for part in (
+        f"days/1/activities/{pref}/activities_{CITY}.csv",
+        f"days/1/activities/{pref}/daysin_{CITY}.csv",
+        "days/1/activity_counts.json",
+        "facts/person_facts.json",
+        "facts/population_facts.json",
+        f"population/{pref}/population_{CITY}.csv",
+    ):
+        def _drop_part(f, part=part):
+            del f["handoff_sha256"][part]
+
+        tag = part.replace("/", "_")
+        b_part, a_part = _variant(f"b_{tag}", _drop_part), _variant(f"a_{tag}", _drop_part)
+        with pytest.raises(ValueError, match=re.escape(part)):
+            compare_tables_runs.compare(b_part, a_part)
+
+
+def test_compare_shows_provenance_and_refuses_a_run_compared_with_itself(tmp_path, capsys):
+    before = _engine_example(tmp_path / "b_prov")
+
+    # 1) The same folder (also through another spelling of its path) is refused.
+    with pytest.raises(ValueError, match="itself"):
+        compare_tables_runs.compare(before, before)
+    with pytest.raises(ValueError, match="itself"):
+        compare_tables_runs.compare(before, before.parent / ".." / before.parent.name / before.name)
+    assert compare_tables_runs.main([str(before), str(before)]) == 1
+    assert "itself" in capsys.readouterr().err
+
+    # 2) Provenance is shown for both runs, with what differs.
+    after = _clone_release(before, tmp_path / "a_prov")
+    facts = json.loads((after / "run_facts.json").read_text(encoding="utf-8"))
+    facts["generating_code"]["commit"] = "4" * 40
+    facts["classes_sha256"] = "5" * 64
+    facts["settings"]["resolved"]["car.13"] = "0.300"  # a setting steps 1-3 read
+    facts["settings"]["resolved"]["speed.bus"] = "10.7"  # only the trip step reads it: not shown
+    write_run_facts(after, facts)
+    write_manifest(after)
+
+    res = compare_tables_runs.compare(before, after)
+    prov = res["provenance"]
+    assert prov["commit"] == {"before": "1" * 40, "after": "4" * 40, "same": False}
+    assert prov["classes_sha256"] == {"before": "2" * 64, "after": "5" * 64, "same": False}
+    assert prov["inputs_sha256"]["same"] is True
+    assert prov["inputs_sha256"]["before"] is not None
+    assert prov["non_trip_settings_differ"] == {"car.13": {"before": "0.220", "after": "0.300"}}
+    assert "speed.bus" not in prov["non_trip_settings"]["after"]
+    assert prov["non_trip_settings"]["before"]["car.13"] == "0.220"
+
+    assert compare_tables_runs.main([str(before), str(after)]) == 0
+    md = capsys.readouterr().out
+    assert "1" * 40 in md and "4" * 40 in md
+    assert "2" * 64 in md and "5" * 64 in md
+    assert "car.13" in md and "0.300" in md
+    assert "| Metric |" in md
+
+    # 3) A release without provenance shows it as missing, never as equal.
+    bare = _clone_release(before, tmp_path / "a_bare")
+    bare_facts = json.loads((bare / "run_facts.json").read_text(encoding="utf-8"))
+    del bare_facts["classes_sha256"]
+    write_run_facts(bare, bare_facts)
+    write_manifest(bare)
+    res_bare = compare_tables_runs.compare(before, bare)
+    assert res_bare["provenance"]["classes_sha256"] == {"before": "2" * 64, "after": None, "same": False}

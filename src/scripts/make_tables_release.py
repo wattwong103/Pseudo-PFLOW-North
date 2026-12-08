@@ -11,6 +11,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -23,11 +24,11 @@ _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
-from check_tables_release import Finding, _finding_line, check_release  # noqa: E402
-from make_people_release import NAME_RE  # noqa: E402
-from run_tables_pipeline import (  # noqa: E402
+import tables_report
+from check_tables_release import Finding, _finding_line, check_release
+from make_people_release import NAME_RE
+from run_tables_pipeline import (
     CENSUS_PERSON_TREE,
-    CREDENTIAL_SUBSTRINGS,
     PIPELINE_PROPS_FILE,
     RELEASES_TREE,
     START_FILE,
@@ -36,11 +37,11 @@ from run_tables_pipeline import (  # noqa: E402
     fingerprint_classes,
     is_credential_key,
     parse_properties_file,
+    resolve_real_ancestors,
     strip_url_userinfo,
     verify_reused_files,
 )
-import tables_report  # noqa: E402
-from tables_schema import LAYOUT  # noqa: E402
+from tables_schema import LAYOUT
 
 MANIFEST = "MANIFEST.sha256"
 RUN_FACTS = "run_facts.json"
@@ -129,6 +130,27 @@ def _rename_with_retry(src: Path, dst: Path) -> None:
 
 def _check_not_in_releases(path: Path) -> None:
     check_not_forbidden_tree(path, label="report_only destination", trees=(RELEASES_TREE,))
+
+
+def _dropbox_folder_above(path: Path) -> Path | None:
+    """The nearest folder at or above path (as given, and with links resolved) that holds a .dropbox file
+    or a .dropbox.cache folder, the marks of a Dropbox folder; None when there is none. A .dropbox folder
+    alone (the Dropbox app's settings in a home directory) is not one."""
+    raw = Path(os.path.abspath(os.path.expanduser(str(path))))
+    for base in (raw, resolve_real_ancestors(path)):
+        for folder in (base, *base.parents):
+            if (folder / ".dropbox").is_file() or (folder / ".dropbox.cache").is_dir():
+                return folder
+    return None
+
+
+def _check_report_only_not_in_dropbox(path: Path) -> None:
+    folder = _dropbox_folder_above(path)
+    if folder is not None:
+        raise ValueError(
+            f"report_only destination ({path}) is inside a Dropbox folder ({folder}); the "
+            f"{BASELINE_SUFFIX} folder is a full copy of the person-level tables, so write it outside Dropbox"
+        )
 
 
 def _check_not_in_census_person(path: Path) -> None:
@@ -348,15 +370,15 @@ def _merge_city_counts(
     person_cities: set[str] | None = None,
 ) -> dict[str, dict]:
     if not isinstance(activity_counts, dict):
-        raise ValueError("activity_counts.json must contain a JSON object")
+        raise ValueError("activity_counts.json must contain a JSON object")  # noqa: TRY004
     if not isinstance(trip_counts, dict):
-        raise ValueError("trip_counts.json must contain a JSON object")
+        raise ValueError("trip_counts.json must contain a JSON object")  # noqa: TRY004
     trip_cities = trip_counts.get("cities")
     if not isinstance(trip_cities, dict):
-        raise ValueError("trip_counts.json section 'cities' must be a JSON object")
+        raise ValueError("trip_counts.json section 'cities' must be a JSON object")  # noqa: TRY004
     trip_failure_counts = trip_counts.get("counts")
     if not isinstance(trip_failure_counts, dict):
-        raise ValueError("trip_counts.json section 'counts' must be a JSON object")
+        raise ValueError("trip_counts.json section 'counts' must be a JSON object")  # noqa: TRY004
 
     required = set(cities) if person_cities is None else set(person_cities)
     for city in sorted(required):
@@ -419,13 +441,17 @@ def _merge_city_counts(
 
 
 def _collect_handoff_hashes(run_dir: Path, run_number: int) -> dict[str, str]:
-    """Hash all step 1-3 hand-off files present in run_dir, refusing any symlinks."""
+    """Hash every step 1-3 hand-off file in run_dir, refusing any symlinks. A missing part (a folder, a
+    municipality's file, or a facts or counts file) is an error, not skipped."""
     run_root_real = run_dir.resolve()
     hashes: dict[str, str] = {}
 
     def _hash_pref_tree(tree: Path) -> None:
         if not tree.exists() and not _is_link(tree):
-            return
+            raise FileNotFoundError(
+                f"Missing step 1-3 hand-off folder in run folder {run_dir}: "
+                f"{tree.relative_to(run_dir).as_posix()}"
+            )
         _check_path_chain_inside_run(tree, run_dir)
         if not tree.is_dir():
             raise ValueError(f"Expected directory in run folder: {tree}")
@@ -450,13 +476,42 @@ def _collect_handoff_hashes(run_dir: Path, run_number: int) -> dict[str, str]:
         f"days/{run_number}/activity_counts.json",
     ):
         jpath = run_dir / Path(rel_json)
-        if jpath.exists() or _is_link(jpath):
-            _check_path_chain_inside_run(jpath, run_dir)
-            if not jpath.is_file():
-                raise ValueError(f"Expected regular file in run folder: {jpath}")
-            _require_inside_run_dir(jpath, run_root_real)
-            hashes[rel_json] = _sha256(jpath)
+        if not jpath.exists() and not _is_link(jpath):
+            raise FileNotFoundError(f"Missing step 1-3 hand-off file in run folder {run_dir}: {rel_json}")
+        _check_path_chain_inside_run(jpath, run_dir)
+        if not jpath.is_file():
+            raise ValueError(f"Expected regular file in run folder: {jpath}")
+        _require_inside_run_dir(jpath, run_root_real)
+        hashes[rel_json] = _sha256(jpath)
 
+    # Every municipality in tables/persons has its population and households file; every municipality
+    # with an activities or daysin file has both.
+    def _cities(prefix: str, stem: str) -> set[str]:
+        pattern = re.compile(rf"{re.escape(prefix)}[0-9]{{2}}/{stem}_([0-9]{{5}})\.csv")
+        return {m.group(1) for m in (pattern.fullmatch(rel) for rel in hashes) if m is not None}
+
+    act_prefix = f"days/{run_number}/activities/"
+    persons_cities = _cities("tables/persons/", "persons")
+    act_cities = _cities(act_prefix, "activities") | _cities(act_prefix, "daysin")
+    if not persons_cities or not act_cities:
+        empty = "tables/persons" if not persons_cities else f"days/{run_number}/activities"
+        raise FileNotFoundError(f"Missing step 1-3 hand-off files in run folder {run_dir}: {empty} is empty")
+    expected: list[str] = []
+    for city in sorted(persons_cities):
+        expected += [
+            f"population/{city[:2]}/population_{city}.csv",
+            f"tables/households/{city[:2]}/households_{city}.csv",
+        ]
+    for city in sorted(act_cities):
+        expected += [
+            f"{act_prefix}{city[:2]}/activities_{city}.csv",
+            f"{act_prefix}{city[:2]}/daysin_{city}.csv",
+        ]
+    missing = [rel for rel in expected if rel not in hashes]
+    if missing:
+        raise FileNotFoundError(
+            f"Missing step 1-3 hand-off file(s) in run folder {run_dir}: {', '.join(missing)}"
+        )
     return dict(sorted(hashes.items()))
 
 
@@ -465,7 +520,7 @@ def _verify_git_provenance(start_facts: dict, repo_override: Path | None) -> Pat
         raise ValueError("--repo is required to verify release provenance")
     gen_code = start_facts.get("generating_code")
     if not isinstance(gen_code, dict):
-        raise ValueError("run_facts.start.json is missing generating_code")
+        raise ValueError("run_facts.start.json is missing generating_code")  # noqa: TRY004
     if gen_code.get("clean") is not True:
         raise ValueError(
             "Refusing release: generating_code.clean is false in run_facts.start.json (dirty working tree)"
@@ -529,6 +584,7 @@ def build(
     _check_not_in_census_person(dest_root)
     if report_only:
         _check_not_in_releases(dest_root)
+        _check_report_only_not_in_dropbox(dest_root)
 
     if trip_step not in ("plain", "routed"):
         raise ValueError(f"trip_step must be 'plain' or 'routed', got {trip_step!r}")
@@ -578,7 +634,7 @@ def build(
         raise FileNotFoundError(f"Missing {act_counts_path}")
     activity_counts = json.loads(act_counts_path.read_text(encoding="utf-8"))
     if not isinstance(activity_counts, dict):
-        raise ValueError(f"{act_counts_path} must contain a JSON object keyed by municipality code")
+        raise ValueError(f"{act_counts_path} must contain a JSON object keyed by municipality code")  # noqa: TRY004
 
     trip_counts_path = day_dir / trip_step / "trip_counts.json"
     _check_path_chain_inside_run(trip_counts_path, run_dir)
@@ -586,11 +642,11 @@ def build(
         raise FileNotFoundError(f"Missing {trip_counts_path}")
     trip_counts = json.loads(trip_counts_path.read_text(encoding="utf-8"))
     if not isinstance(trip_counts, dict):
-        raise ValueError(f"{trip_counts_path} must contain a JSON object")
+        raise ValueError(f"{trip_counts_path} must contain a JSON object")  # noqa: TRY004
     if not isinstance(trip_counts.get("cities"), dict):
-        raise ValueError(f"{trip_counts_path} section 'cities' must be a JSON object")
+        raise ValueError(f"{trip_counts_path} section 'cities' must be a JSON object")  # noqa: TRY004
     if not isinstance(trip_counts.get("counts"), dict):
-        raise ValueError(f"{trip_counts_path} section 'counts' must be a JSON object")
+        raise ValueError(f"{trip_counts_path} section 'counts' must be a JSON object")  # noqa: TRY004
 
     population_seed = int(start_facts["population_seed"])
     sampling_fraction = float(start_facts["sampling_fraction"])
@@ -629,6 +685,12 @@ def build(
                 ),
             },
         }
+        for list_key in ("changed_src_files", "trip_settings_changed"):
+            if list_key in raw_reused:
+                listed = raw_reused[list_key]
+                if not isinstance(listed, list) or not all(isinstance(x, str) for x in listed):
+                    raise ValueError(f"{START_FILE} field 'reused.{list_key}' must be a list of strings")
+                reused_clean[list_key] = sorted(listed)
     disclosures = _load_disclosures(resolved_repo)
 
     dest_root.mkdir(parents=True, exist_ok=True)
@@ -670,6 +732,7 @@ def build(
 
         facts: dict = {
             "checks": {n: "PASS" for n in check_nums},
+            "classes_sha256": start_facts["classes_sha256"],
             "counts": merged_counts,
             "disclosures": disclosures,
             "generating_code": gen_code_clean,
@@ -725,7 +788,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dest-root", required=True, type=Path)
     parser.add_argument("--name", required=True, type=str)
     parser.add_argument("--same-people-as", type=Path, default=None)
-    parser.add_argument("--report-only", action="store_true")
+    parser.add_argument(
+        "--report-only",
+        action="store_true",
+        help=(
+            f"write <name>{BASELINE_SUFFIX} instead of a release; that folder is a full copy of the "
+            "person-level tables (households, persons, days, stays, trips, legs), so --dest-root must not "
+            "be inside 10_people/releases or a Dropbox folder"
+        ),
+    )
     parser.add_argument("--repo", required=True, type=Path)
     parser.add_argument("--references", type=Path, default=None)
     args = parser.parse_args(argv)

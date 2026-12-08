@@ -2,16 +2,16 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
 
-import pytest
-
 import check_tables_release as chk
-from make_tables_example import CITY, RUN_FACTS, write_example
 import make_tables_release
+import pytest
 import run_tables_pipeline
+from make_tables_example import CITY, RUN_FACTS, write_example
 
 
 def _init_git_repo(path: Path) -> Path:
@@ -26,15 +26,7 @@ def _init_git_repo(path: Path) -> Path:
     res_dir = path / "src" / "main" / "resources"
     res_dir.mkdir(parents=True, exist_ok=True)
     (res_dir / "config.properties").write_text(
-        "\n".join([
-            "max.time=108000",
-            "driving.age=18",
-            "motorbike.age=16",
-            "cycling.age=6",
-            "max.walk.distance=3000.0",
-            "train.service.start=18000",
-            "road.time=false",
-        ]) + "\n",
+        "max.time=108000\ndriving.age=18\nmotorbike.age=16\ncycling.age=6\nmax.walk.distance=3000.0\ntrain.service.start=18000\nroad.time=false" + "\n",
         encoding="utf-8",
     )
     (res_dir / "v33_disclosures.json").write_text(
@@ -84,8 +76,36 @@ def _assemble_run_folder_from_example(
     for table in ("days", "stays", "trips", "legs"):
         shutil.copytree(ex / table, plain_tables / table)
 
+    # Step 1 and step 3 hand-off files and the claim markers the engine's steps 1-3 write.
+    pop_csv = run_dir / "population" / CITY[:2] / f"population_{CITY}.csv"
+    pop_csv.parent.mkdir(parents=True, exist_ok=True)
+    pop_csv.write_text(
+        "person_id,household_id,gcode,slot,role,age_class,age,gender,labor,family_type,home_lon,home_lat\n"
+        f"{CITY}000000101,{CITY}_1,{CITY},1,head,70,70,2,23,16,139.7415420,35.6824790\n",
+        encoding="utf-8",
+    )
+    act_dir = run_dir / "days" / str(run_number) / "activities" / CITY[:2]
+    act_dir.mkdir(parents=True, exist_ok=True)
+    (act_dir / f"activities_{CITY}.csv").write_text(
+        "person_id,seq,transition_s,purpose,lon,lat,place_kind,place_fallback\n"
+        f"{CITY}000000101,1,0,1,139.7415420,35.6824790,home,0\n",
+        encoding="utf-8",
+    )
+    (act_dir / f"daysin_{CITY}.csv").write_text(
+        "person_id,labor_today,dropped_activities\n"
+        f"{CITY}000000101,23,0\n",
+        encoding="utf-8",
+    )
+    for marker_name in (".population.started", ".person_facts.started", f".activities_{run_number}.started"):
+        (run_dir / marker_name).write_bytes(b"")
+
     facts_dir = run_dir / "facts"
     facts_dir.mkdir(parents=True, exist_ok=True)
+    (facts_dir / "population_facts.json").write_text(
+        json.dumps({"population_seed": population_seed, "rows_without_home_point": {CITY: 0}}, indent=2)
+        + "\n",
+        encoding="utf-8",
+    )
     person_facts = {
         "anchors": {CITY: {}},
         "bicycle_rate_missing": [],
@@ -188,6 +208,9 @@ def test_a_good_run_folder_becomes_a_release_that_passes(tmp_path):
     assert isinstance(facts["disclosures"], list) and len(facts["disclosures"]) > 0
     assert facts["report"]["share_at_home_all_day"] == pytest.approx(0.2)
     assert facts["counts"][CITY]["count_unit"] == "kept_persons_unweighted"
+    # The classes fingerprint verified at build time is carried, for compare_tables_runs' provenance.
+    start_facts = json.loads((run_dir / run_tables_pipeline.START_FILE).read_text(encoding="utf-8"))
+    assert facts["classes_sha256"] == start_facts["classes_sha256"]
 
     # Building into an existing target name is refused.
     with pytest.raises(FileExistsError):
@@ -287,7 +310,7 @@ def test_credentials_are_withheld(tmp_path):
         "api.credentialFile": "cred_val",
         "db.pwd": "p2",
         "db.jdbcUrl": "jdbc_val",
-        "db.url": "jdbc:postgresql://u:p@host/db",
+        "db.url": "jdbc:postgresql://" + "u:p@host/db",  # split: a fake credential, not a secret
         "db.semi.url": "jdbc:postgresql://h/db;password=x",
         "api.url": "https://u:p@host/x",
         "api.query": "https://h/x?access_token=x&a=1",
@@ -857,14 +880,20 @@ def test_release_and_report_only_preserve_and_verify_reused_provenance(tmp_path)
         encoding="utf-8",
     )
 
-    # Advance repo to a second clean commit for the reused run.
+    # Advance repo to a second clean commit for the reused run (a trip-step code change).
     (repo / "README.md").write_text("s3 task commit\n", encoding="utf-8")
-    subprocess.run(["git", "add", "README.md"], cwd=repo, check=True)
+    trip_java = repo / "src" / "pseudo" / "gen" / "TripGenerator.java"
+    trip_java.parent.mkdir(parents=True, exist_ok=True)
+    trip_java.write_text("class TripGenerator {}\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md", "src"], cwd=repo, check=True)
     subprocess.run(["git", "commit", "-m", "s3 task"], cwd=repo, check=True, capture_output=True)
     commit2 = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
 
     reused_run = tmp_path / "reused_run"
-    run_tables_pipeline.start(reused_run, repo, 1, 1, 0.5, "plain", reuse_from=src_run)
+    run_tables_pipeline.start(
+        reused_run, repo, 1, 1, 0.5, "plain", reuse_from=src_run, allow_code_change=True,
+        overrides={"speed.bus": "10.7"},
+    )
     shutil.copytree(src_run / "days" / "1" / "plain", reused_run / "days" / "1" / "plain")
 
     dest = tmp_path / "out_reused"
@@ -876,6 +905,9 @@ def test_release_and_report_only_preserve_and_verify_reused_provenance(tmp_path)
     assert rep_facts["generating_code"]["commit"] == commit2
     assert rep_facts["reused"]["generating_code"]["commit"] == commit1
     assert rep_facts["handoff_sha256"] == rep_facts["reused"]["files"]
+    # The code change the reuse crossed is carried into the release.
+    assert rep_facts["reused"]["changed_src_files"] == ["src/pseudo/gen/TripGenerator.java"]
+    assert rep_facts["reused"]["trip_settings_changed"] == ["speed.bus"]
 
     rel_dir = make_tables_release.build(
         reused_run, 1, "plain", dest, "v3.3-plain-20261207-reuserel-s50", report_only=False, repo=repo
@@ -992,3 +1024,83 @@ def test_build_and_cli_attach_public_references_and_pass_checker(tmp_path):
         == "pt2018.residents.home_all_day_pct"
     )
 
+
+
+def test_a_missing_hand_off_part_is_an_error_not_skipped(tmp_path):
+    repo = _init_git_repo(tmp_path / "repo_handoff_parts")
+    dest = tmp_path / "out"
+    pref = CITY[:2]
+    for idx, (rel_missing, is_dir) in enumerate((
+        ("population", True),
+        (f"population/{pref}/population_{CITY}.csv", False),
+        ("tables/households", True),
+        ("days/1/activities", True),
+        (f"days/1/activities/{pref}/daysin_{CITY}.csv", False),
+        ("facts/population_facts.json", False),
+    )):
+        run_dir = _assemble_run_folder_from_example(tmp_path, repo, f"run_no_part_{idx}")
+        target = run_dir / rel_missing
+        if is_dir:
+            shutil.rmtree(target)
+        else:
+            target.unlink()
+        name = f"v3.3-plain-20261207-nopart{idx}-s50"
+        with pytest.raises((FileNotFoundError, ValueError), match=re_escape_last(rel_missing)):
+            make_tables_release.build(run_dir, 1, "plain", dest, name, report_only=True, repo=repo)
+        assert not (dest / f"{name}-BASELINE-NOT-A-RELEASE").exists()
+
+    # The direct call names the part as well.
+    run_dir = _assemble_run_folder_from_example(tmp_path, repo, "run_no_act_tree")
+    shutil.rmtree(run_dir / "days" / "1" / "activities")
+    with pytest.raises(FileNotFoundError, match=r"days/1/activities"):
+        make_tables_release._collect_handoff_hashes(run_dir, 1)
+
+
+def re_escape_last(rel: str) -> str:
+    return re.escape(rel.rsplit("/", 1)[-1])
+
+
+def test_report_only_refuses_a_dest_root_inside_dropbox_and_help_says_it_is_a_full_copy(tmp_path, capsys):
+    repo = _init_git_repo(tmp_path / "repo_dropbox")
+    run_dir = _assemble_run_folder_from_example(tmp_path, repo, "run_dropbox")
+    name = "v3.3-plain-20261207-dbx-s50"
+
+    # A Dropbox folder holds a .dropbox file (fake_box) or a .dropbox.cache folder (fake_box2).
+    fake_box = tmp_path / "fake_box"
+    fake_box.mkdir()
+    (fake_box / ".dropbox").write_text('{"fake": true}\n', encoding="utf-8")
+    fake_box2 = tmp_path / "fake_box2"
+    (fake_box2 / ".dropbox.cache").mkdir(parents=True)
+    link_into_box = tmp_path / "link_into_box"
+    link_into_box.symlink_to(fake_box, target_is_directory=True)
+
+    for idx, dest_root in enumerate((
+        fake_box,
+        fake_box / "deeper" / "not_yet_made",
+        fake_box2 / "out",
+        link_into_box / "out",
+    )):
+        with pytest.raises(ValueError, match="Dropbox"):
+            make_tables_release.build(run_dir, 1, "plain", dest_root, name, report_only=True, repo=repo)
+        assert not (fake_box / "deeper").exists()
+        assert not (fake_box2 / "out").exists()
+
+    # A .dropbox folder (the Dropbox app's settings folder in a home directory) is not a Dropbox folder.
+    home_like = tmp_path / "home_like"
+    (home_like / ".dropbox").mkdir(parents=True)
+    out = make_tables_release.build(
+        run_dir, 1, "plain", home_like / "work" / "out", name, report_only=True, repo=repo
+    )
+    assert out.is_dir()
+
+    # A real release (not --report-only) is not refused by this rule.
+    rel = make_tables_release.build(run_dir, 1, "plain", fake_box / "releases", name, repo=repo)
+    assert rel.is_dir()
+
+    # The CLI says what --report-only writes.
+    with pytest.raises(SystemExit):
+        make_tables_release.main(["--help"])
+    # argparse wraps lines, and may break a hyphenated word after its hyphen.
+    help_text = re.sub(r"(?<=\w)- (?=\w)", "-", " ".join(capsys.readouterr().out.split()))
+    assert "full copy of the person-level tables" in help_text
+    assert "Dropbox" in help_text

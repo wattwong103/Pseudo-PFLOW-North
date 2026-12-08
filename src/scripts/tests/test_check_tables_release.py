@@ -741,6 +741,47 @@ def test_bicycle_from_the_station_needs_one_ridden_to_it(tmp_path):
     assert checks(r) == ["5"]
 
 
+def round_findings(stays, trips, legs=None):
+    """Check 5's round rule alone, on one person: stays as (seq, place_kind); trips as (seq, from_seq, to_seq,
+    mode, car_role), none a fallback; legs as {trip_seq: [(mode, car_role), ...]}. Returns the messages."""
+    found = []
+    stay_at = {seq: types.SimpleNamespace(seq=seq, place_kind=kind) for seq, kind in stays}
+    rows = [types.SimpleNamespace(seq=seq, from_seq=from_seq, to_seq=to_seq, mode=mode, car_role=role, fallback=0)
+            for seq, from_seq, to_seq, mode, role in trips]
+    leg_rows = {seq: [types.SimpleNamespace(mode=mode, car_role=role) for mode, role in items]
+                for seq, items in (legs or {}).items()}
+    chk._check_rounds(D, rows, leg_rows, stay_at, lambda table, key, message: found.append(message))
+    return found
+
+
+def test_a_home_stay_followed_by_a_stay_at_its_point_ends_the_round():
+    # Stay 3 is home; stay 4 is another purpose at the same point, so no trip joins them. The engine ends the
+    # round at stay 3 (a stay with place_kind home ends it, whatever comes next), so trips 3 and 4 make a new
+    # round, by car, though trips 1 and 2 went by bicycle.
+    stays = [(1, "home"), (2, "school"), (3, "home"), (4, "building"), (5, "shop"), (6, "home")]
+    trips = [(1, 1, 2, 2, None), (2, 2, 3, 2, None), (3, 4, 5, 3, "driver"), (4, 5, 6, 3, "driver")]
+    assert round_findings(stays, trips) == []
+
+
+def test_a_stay_at_one_point_with_no_home_stay_keeps_the_round():
+    # Stays 2 and 3 are at one point and neither is home: the round runs on, so bicycle then car is check 5.
+    stays = [(1, "home"), (2, "school"), (3, "building"), (4, "home")]
+    trips = [(1, 1, 2, 2, None), (2, 3, 4, 3, "driver")]
+    found = round_findings(stays, trips)
+    assert len(found) == 1 and "the round of trips 1, 2 uses bicycle, driver on some trips only" in found[0]
+
+
+def test_a_round_from_a_stay_beside_home_brings_back_no_vehicle_it_did_not_take():
+    # The round of trips 3 and 4 starts at stay 4, which is not a home stay: walking to the station takes no
+    # vehicle there, so a bicycle ridden home from the station on trip 4 is check 5.
+    stays = [(1, "home"), (2, "school"), (3, "home"), (4, "building"), (5, "shop"), (6, "home")]
+    trips = [(1, 1, 2, 1, None), (2, 2, 3, 1, None), (3, 4, 5, 4, None), (4, 5, 6, 4, None)]
+    legs = {3: [(1, None), (4, None), (1, None)], 4: [(1, None), (4, None), (2, None)]}
+    found = round_findings(stays, trips, legs)
+    assert len(found) == 1
+    assert "the round of trips 3, 4 takes no own vehicle to the home station and brings ['bicycle'] back" in found[0]
+
+
 def test_leg_car_role_must_be_filled_exactly_for_car_legs(tmp_path):
     r = build_example(tmp_path / "a")
     mutate(r, "legs", CITY, where(C, {"car_role": ""}, trip_seq=1))

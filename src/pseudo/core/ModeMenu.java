@@ -150,9 +150,9 @@ public final class ModeMenu {
 	/**
 	 * The options a person may take on one trip or leg, renormalised to sum to 1.
 	 *
-	 * @param candidateDepS the trip's departure, tested against {@code train.service.start}. It may be null
-	 *     only on a menu where {@code closed} already holds {@link ModeOption#RAIL} (a station leg, or a redraw
-	 *     after rail was closed); a null with rail open throws, so the rail-hour limit is never skipped unseen.
+	 * <p>Rail is on offer at any hour: the menu has no rail-hour gate. The plain trip generator floors the
+	 * departure instead: a rail trip that would leave before {@code train.service.start} leaves at it and
+	 * arrives late (design 6.2, as amended on 2026-12-09).
 	 */
 	public static List<Double> allowed(
 			List<Double> shares,
@@ -160,18 +160,13 @@ public final class ModeMenu {
 			HouseholdRow h,
 			Set<ModeOption> closed,
 			Limits limits,
-			double straightDistanceM,
-			Long candidateDepS) {
+			double straightDistanceM) {
 		Objects.requireNonNull(shares, "shares");
 		Objects.requireNonNull(p, "person");
 		Objects.requireNonNull(h, "household");
 		Objects.requireNonNull(limits, "limits");
 		if (!Double.isFinite(straightDistanceM) || straightDistanceM < 0.0) {
 			throw new IllegalArgumentException("Invalid straightDistanceM: " + straightDistanceM);
-		}
-		if (candidateDepS == null && (closed == null || !closed.contains(ModeOption.RAIL))) {
-			throw new IllegalArgumentException("A mode menu with RAIL open needs the trip's departure to test "
-					+ TRAIN_SERVICE_START_KEY + " (candidateDepS is null for person " + p.personId + ")");
 		}
 		ModeOption[] options = ModeOption.values();
 		if (shares.size() != options.length) {
@@ -211,12 +206,6 @@ public final class ModeMenu {
 		// Task 8: WALK requires straight-line distance <= max.walk.distance
 		if (straightDistanceM > limits.maxWalkDistanceM()) {
 			weights[ModeOption.WALK.ordinal()] = 0.0;
-		}
-
-		// Task 8: RAIL closed when the trip's final departure is before train.service.start
-		// (a null departure is allowed only with RAIL already in closed, checked above)
-		if (candidateDepS != null && candidateDepS.longValue() < limits.trainServiceStartS()) {
-			weights[ModeOption.RAIL.ordinal()] = 0.0;
 		}
 
 		if (closed != null && !closed.isEmpty()) {

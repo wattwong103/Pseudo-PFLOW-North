@@ -51,13 +51,13 @@ public class ModeMenuTest {
 
 	/**
 	 * Explicit limits for the C2/C3 tests (S3 fix round, job C item 3c): driving.age 18 is the C2 rule under
-	 * test; motorbike.age and cycling.age 0, a walking cap no test reaches and rail open from 0 s do not bind.
+	 * test; motorbike.age and cycling.age 0, a walking cap no test reaches and rail open at any hour do not bind.
 	 * The old four-argument ModeMenu.allowed applied hidden default ages instead.
 	 */
 	private static final ModeMenu.Limits C2_C3_ONLY = new ModeMenu.Limits(18, 0, 0, 1.0e9, 0L);
 
 	private static List<Double> allowed(List<Double> raw, PersonRow p, HouseholdRow h, Set<ModeOption> closed) {
-		return ModeMenu.allowed(raw, p, h, closed, C2_C3_ONLY, 0.0, 30000L);
+		return ModeMenu.allowed(raw, p, h, closed, C2_C3_ONLY, 0.0);
 	}
 
 	@Test

@@ -1,5 +1,6 @@
 import check_tables_release as chk
-from tables_helpers import build_example, mutate, A, B, C
+from tables_helpers import A, B, C, build_example, mutate
+
 
 def checks(release, profile="engine", **kw):
     return sorted({f.check for f in chk.check_release(release, profile, **kw)})
@@ -90,9 +91,8 @@ import os
 import stat
 import types
 
-import pytest
-
 import make_tables_example as ex
+import pytest
 from tables_helpers import make_routed
 
 
@@ -815,6 +815,15 @@ def test_rail_before_the_first_train_is_check_5_on_the_plain_step_only(tmp_path)
     assert checks(r) == []
 
 
+def test_rail_departing_exactly_at_the_first_train_passes_check_5(tmp_path):
+    # rail_first_train trips depart at exactly train.service.start; the check is a strict "before".
+    r = build_example(tmp_path)
+    set_settings(train_service_start_s=27000)(r)  # person B departs at exactly 27000
+    assert checks(r) == []
+    set_settings(train_service_start_s=27001)(r)  # one second earlier than the first train
+    assert checks(r) == ["5"]
+
+
 def test_missing_limit_setting_is_check_5(tmp_path):
     r = build_example(tmp_path)
     edit_facts(r, lambda facts: facts["settings"].pop("max_walk_m"))
@@ -953,10 +962,11 @@ def test_unreadable_earlier_release_is_check_8_not_an_exception(tmp_path, damage
 
 # ---- Task 7: the converted profile and the command line ----------------------------------------------------
 
-import csv, json
-import check_tables_release as chk
+import csv
+import json
+
 import make_tables_example as ex
-from tables_helpers import mutate
+
 
 def test_converted_example_passes_its_profile(tmp_path):
     assert chk.check_release(ex.write_converted_example(tmp_path), "converted") == []
@@ -1234,7 +1244,7 @@ def test_checker_runs_by_path_from_another_folder(tmp_path, profile):
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     done = subprocess.run([sys.executable, "-B", str(script), str(release), "--profile", profile],
-                          cwd=elsewhere, capture_output=True, text=True, timeout=120)
+                          cwd=elsewhere, capture_output=True, text=True, timeout=120, check=False)
     assert done.returncode == 0, done.stderr
     assert "PASS" in done.stdout.splitlines()
 

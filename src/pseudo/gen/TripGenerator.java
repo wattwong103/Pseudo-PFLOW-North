@@ -356,6 +356,7 @@ public class TripGenerator {
 		int movedLaterCount = 0;
 		boolean dayEndsAway = false;
 		boolean tripHomeNoRoundMode = false;
+		boolean tripHomePastMaxTime = false;
 
 		if (n > 1) {
 			VehicleRule vehicleRule = new VehicleRule();
@@ -491,11 +492,7 @@ public class TripGenerator {
 						double egrDist = egrOnStation ? 0.0 : DistanceUtils.distance(homeStation, dll);
 						dur3 = DayClock.legDuration(
 								st2, dll, egrOnStation ? 0L : (long) (egrDist / Speed.get(parkedOpt.transport(), prop)));
-						long minRailDur = (accOnStation ? 0L : 1L) + dur2 + dur3;
-						long maxPossibleDepS = Math.max(minTimeS, Math.max(0L, next.transitionS() - minRailDur));
-						if (maxPossibleDepS < limits.trainServiceStartS()) {
-							railAvailable = false;
-						} else if (!accOnStation) {
+						if (!accOnStation) {
 							accDist = DistanceUtils.distance(oll, station1);
 							List<Double> accRaw = lookupModeShares(
 									cityType, gender, tPurpose, age, accDist, gcode, failureCounts);
@@ -503,7 +500,7 @@ public class TripGenerator {
 									VehicleRule.FAR_END_OPTIONS, Collections.emptySet());
 							try {
 								accAllowed = ModeMenu.allowed(
-										accRaw, person, household, farClosed, limits, accDist, null);
+										accRaw, person, household, farClosed, limits, accDist);
 							} catch (Roulette.NoWeight noFarAccess) {
 								railAvailable = false;
 							}
@@ -518,11 +515,6 @@ public class TripGenerator {
 								: modeAcs.getOption(Roulette.choice(accAllowed, stream.nextDouble()));
 						dur1 = DayClock.legDuration(
 								oll, st1, accOnStation ? 0L : (long) (accDist / Speed.get(chosenAccOpt.transport(), prop)));
-						long candidateRailDur = dur1 + dur2 + dur3;
-						long finalRailDepS = Math.max(minTimeS, Math.max(0L, next.transitionS() - candidateRailDur));
-						if (finalRailDepS < limits.trainServiceStartS()) {
-							railAvailable = false;
-						}
 					}
 
 					if (railAvailable) {
@@ -589,7 +581,6 @@ public class TripGenerator {
 					boolean accOnStation = false;
 					boolean egrOnStation = false;
 					long dur2 = 0L;
-					Long railDepHint = null;
 					boolean regularRailNoNetworkRoute = false;
 					if (!stationsDiffer) {
 						mainClosed.add(ModeOption.RAIL);
@@ -612,9 +603,6 @@ public class TripGenerator {
 						}
 						dur2 = DayClock.legDuration(
 								st1, st2, (long) (railDist / Speed.get(ModeOption.RAIL.transport(), prop)));
-						long minRailDur = (accOnStation ? 0L : 1L) + dur2 + (egrOnStation ? 0L : 1L);
-						railDepHint = Long.valueOf(
-								Math.max(minTimeS, Math.max(0L, next.transitionS() - minRailDur)));
 					}
 
 					ModeOption nextOption = null;
@@ -626,7 +614,7 @@ public class TripGenerator {
 
 					try {
 						List<Double> mainAllowed = ModeMenu.allowed(
-								mainRawShares, person, household, mainClosed, limits, distance, railDepHint);
+								mainRawShares, person, household, mainClosed, limits, distance);
 						nextOption = modeAcs.getOption(Roulette.choice(mainAllowed, stream.nextDouble()));
 					} catch (Roulette.NoWeight noMainOption) {
 						emptyMenu = true;
@@ -653,10 +641,10 @@ public class TripGenerator {
 						try {
 							List<Double> accAllowed = accOnStation
 									? null
-									: ModeMenu.allowed(accRaw, person, household, accClosed, limits, accDist, null);
+									: ModeMenu.allowed(accRaw, person, household, accClosed, limits, accDist);
 							List<Double> egrAllowed = egrOnStation
 									? null
-									: ModeMenu.allowed(egrRaw, person, household, egrClosed, limits, egrDist, null);
+									: ModeMenu.allowed(egrRaw, person, household, egrClosed, limits, egrDist);
 
 							chosenAccOpt = accOnStation
 									? ModeOption.WALK
@@ -673,18 +661,11 @@ public class TripGenerator {
 									st2, dll, egrOnStation
 											? 0L
 											: (long) (egrDist / Speed.get(chosenEgrOpt.transport(), prop)));
-
-							long candidateRailDur = dur1 + dur2 + dur3;
-							long finalRailDepS = Math.max(
-									minTimeS, Math.max(0L, next.transitionS() - candidateRailDur));
-							if (finalRailDepS < limits.trainServiceStartS()) {
-								throw new Roulette.NoWeight("Rail final departure before train.service.start");
-							}
 						} catch (Roulette.NoWeight railUnavailable) {
 							mainClosed.add(ModeOption.RAIL);
 							try {
 								List<Double> fallbackMainAllowed = ModeMenu.allowed(
-										mainRawShares, person, household, mainClosed, limits, distance, null);
+										mainRawShares, person, household, mainClosed, limits, distance);
 								nextOption = modeAcs.getOption(
 										Roulette.choice(fallbackMainAllowed, stream.nextDouble()));
 							} catch (Roulette.NoWeight noRemainingOption) {
@@ -780,6 +761,18 @@ public class TripGenerator {
 
 				long plannedDep = next.transitionS() - travelTime;
 				long depS = Math.max(minTimeS, Math.max(0L, plannedDep));
+				// moved_later (design 6.2): a departure the previous arrival pushed later; starting at 0 under
+				// dep_s >= 0 is not a move. Judged before the first-train floor below, which is counted on its own.
+				boolean movedLater = depS > Math.max(0L, plannedDep);
+				// Design 6.2, as amended on 2026-12-09 (North): rail is on offer at any hour, and a rail trip chosen
+				// from the menu that would leave before train.service.start, the walk or ride to the station
+				// included, leaves at it and arrives late. A trip-home fallback is not floored (design 6.1).
+				boolean noteRailFirstTrain = false;
+				if (chosenMode == ETransport.TRAIN.getId() && chosenFallback == 0
+						&& depS < limits.trainServiceStartS()) {
+					depS = limits.trainServiceStartS();
+					noteRailFirstTrain = true;
+				}
 				long arrS = depS + travelTime;
 
 				if (!isTripHome) {
@@ -796,16 +789,20 @@ public class TripGenerator {
 						continue;
 					}
 					if (arrS > maxTimeS) {
-						throw new IllegalStateException(
-								"Trip arrival " + arrS + " exceeds max.time " + maxTimeS
-										+ " for person " + person.personId);
+						// Design 6.2, as amended on 2026-12-09 (North): a trip home that would arrive above
+						// max.time is not made, like one that departs at or after 24:00. The stay before it runs on.
+						// A later trip home may still be made, so day_ends_away is judged at the end of the day.
+						tripHomePastMaxTime = true;
+						failureCounts.note(gcode, "trip_home_past_max_time", 1L);
+						continue;
 					}
 				}
 
-				// moved_later (design 6.2): a departure the previous arrival pushed later; starting at 0 under
-				// dep_s >= 0 is not a move.
-				if (depS > Math.max(0L, plannedDep)) {
+				if (movedLater) {
 					movedLaterCount++;
+				}
+				if (noteRailFirstTrain) {
+					failureCounts.note(gcode, "rail_first_train", 1L);
 				}
 				if (noteTripHomeFallback) {
 					failureCounts.note(gcode, "trip_home_fallback", 1L);
@@ -871,7 +868,7 @@ public class TripGenerator {
 		if (movedLaterCount > 0) {
 			failureCounts.note(gcode, "moved_later", movedLaterCount);
 		}
-		if (dayEndsAway || (tripHomeNoRoundMode && !"home".equals(curPlaceKind))) {
+		if (dayEndsAway || ((tripHomeNoRoundMode || tripHomePastMaxTime) && !"home".equals(curPlaceKind))) {
 			failureCounts.note(gcode, "day_ends_away", 1L);
 		}
 		if (tripHomeNoRoundMode) {

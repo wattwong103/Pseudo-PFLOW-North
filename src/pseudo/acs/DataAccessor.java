@@ -204,8 +204,9 @@ public class DataAccessor {
 	 * Reads a Telepoint file as CSV, in file order, and adds each row whose admin code is a city of {@code japan}
 	 * to that city's third-level mesh. A field may be quoted and hold commas: city_retail.csv has 666 such rows,
 	 * with the comma in DNKN. Splitting on every comma moved their admin code out of column 7, so they were
-	 * dropped without a word (record 19 of the V3.3 plain steps). A row that does not have exactly 22 fields stops
-	 * the load, where a short row used to be skipped and a long one read shifted.
+	 * dropped without a word (record 19 of the V3.3 plain steps). A row that does not have exactly 22 fields (a
+	 * blank line has one) or whose LON or LAT is not a number stops the load, naming the row; a short row used to
+	 * be skipped and a long one read shifted. A load that stops leaves the shops of the rows before it in place.
 	 */
 	private static void loadTelepointData(String filename, Country japan, String kind,
 			BiConsumer<GMesh, Facility> add) throws FactoryException {
@@ -215,7 +216,8 @@ public class DataAccessor {
 
 		GeometryFactory geometryFactory = (GeometryFactory) JTSFactoryFinder.getGeometryFactory();
 
-		try (CSVParser parser = CSVParser.parse(Paths.get(filename), StandardCharsets.UTF_8, CSVFormat.DEFAULT)) {
+		// RFC4180 is DEFAULT except that a blank line is a record (of one field), so it fails the field count.
+		try (CSVParser parser = CSVParser.parse(Paths.get(filename), StandardCharsets.UTF_8, CSVFormat.RFC4180)) {
 			boolean header = true;
 			for (CSVRecord row : parser) {
 				if (header) {
@@ -230,8 +232,15 @@ public class DataAccessor {
 				if (gcode.length() == 4 && Character.isDigit(gcode.charAt(0))) {
 					gcode = "0" + gcode;
 				}
-				double lon = Double.parseDouble(row.get(20));
-				double lat = Double.parseDouble(row.get(21));
+				double lon;
+				double lat;
+				try {
+					lon = Double.parseDouble(row.get(20));
+					lat = Double.parseDouble(row.get(21));
+				} catch (NumberFormatException e) {
+					throw new IllegalArgumentException("row " + row.getRecordNumber()
+							+ " (the header is row 1): LON or LAT is not a number", e);
+				}
 
 				Point point = geometryFactory.createPoint(new Coordinate(lat, lon));
 				// Transform point to the target CRS

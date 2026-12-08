@@ -437,8 +437,12 @@ EARLY_STEP_CLASSES = (
     "pseudo.pre.PersonFactsGenerator",
     "pseudo.gen.ActivityGenerator",
 )
-# Settings that only the plain trip step reads (no step 1-3 class reads them), so they may differ between a
-# --reuse-from source and the new run. Every other setting must match. Readers:
+# A --reuse-from source and the new run may differ only in the settings no step 1-3 class reads: the trip-step
+# settings and the release-only settings below (and the run folder, RUN_FOLDER_SETTING_KEYS). Every other
+# setting must match.
+#
+# Settings that only the plain trip step reads. Differences are listed under reused.trip_settings_changed.
+# Readers:
 #   TripGenerator: busStopDir, networkDir, max.station.search.distance, max.walk.distance;
 #   ModeMenu: driving.age, motorbike.age, cycling.age, max.walk.distance; DayClock: max.time;
 #   BusStops: max.busstop.search.distance; RoadRouteIndex: road.time, road.search.distance;
@@ -460,15 +464,27 @@ TRIP_STEP_ONLY_SETTING_KEYS = frozenset({
     "speed.bus",
 })
 TRIP_STEP_ONLY_SETTING_PREFIXES = ("road.prefs.",)
+# Settings no engine step reads, only the release: limit.<reason> is read by make_tables_release._build_settings
+# into run_facts.limits, which check 6 of check_tables_release holds each municipality's failure counts to. A
+# release refused by check 6 can then be redone from a --reuse-from start with other limits (gate 14f9aac,
+# finding 1). Differences are not listed under reused: the release records the new run's own limits.
+RELEASE_ONLY_SETTING_PREFIXES = ("limit.",)
 # Set by this launcher for each run folder, so it always differs between two run folders.
 RUN_FOLDER_SETTING_KEYS = frozenset({"v33.run.dir"})
 
 
+def _has_setting_prefix(key: str, prefixes: tuple[str, ...]) -> bool:
+    return any(key.startswith(prefix) and len(key) > len(prefix) for prefix in prefixes)
+
+
 def is_trip_step_only_setting(key: str) -> bool:
     """True for a setting only the plain trip step reads (see TRIP_STEP_ONLY_SETTING_KEYS)."""
-    return key in TRIP_STEP_ONLY_SETTING_KEYS or any(
-        key.startswith(prefix) and len(key) > len(prefix) for prefix in TRIP_STEP_ONLY_SETTING_PREFIXES
-    )
+    return key in TRIP_STEP_ONLY_SETTING_KEYS or _has_setting_prefix(key, TRIP_STEP_ONLY_SETTING_PREFIXES)
+
+
+def is_release_only_setting(key: str) -> bool:
+    """True for a setting no engine step reads, only the release (see RELEASE_ONLY_SETTING_PREFIXES)."""
+    return _has_setting_prefix(key, RELEASE_ONLY_SETTING_PREFIXES)
 
 
 def _shown_setting_value(key: str, value: str | None) -> str:
@@ -905,10 +921,12 @@ def _validate_and_collect_reuse_from(
         if is_trip_step_only_setting(key):
             trip_settings_changed.append(key)
             continue
+        if is_release_only_setting(key):
+            continue
         raise ValueError(
             f"Refusing --reuse-from: setting {key} differs between reuse_from "
             f"({_shown_setting_value(key, s_norm)}) and current run ({_shown_setting_value(key, c_norm)}); "
-            f"only settings the trip step alone reads may differ"
+            f"only settings the trip step alone reads, and limit.<reason>, may differ"
         )
 
     src_inputs = src_facts.get("input_sha256")
@@ -1954,7 +1972,10 @@ def main(argv: list[str] | None = None) -> int:
         "--reuse-from",
         type=Path,
         default=None,
-        help="existing V3.3 run folder whose step 1-3 outputs are copied and reused",
+        help=(
+            "existing V3.3 run folder whose step 1-3 outputs are copied and reused; its settings must match "
+            "this run's, except those only the trip step reads and limit.<reason>"
+        ),
     )
     parser.add_argument(
         "--allow-code-change",

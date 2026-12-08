@@ -620,6 +620,47 @@ def test_missing_activity_counts_refused_and_written_failures_reach_run_facts(tm
     assert city_counts["notes"] == {"dropped_activities": 2, "place_fallback": 1}
 
 
+def test_a_release_refused_by_check_6_is_redone_from_a_reuse_start_with_other_limits(tmp_path):
+    """Gate 14f9aac finding 1: a limit set too low refuses the release at check 6. A reuse start whose
+    limit.* differs from the source's is accepted (no engine step reads limit.*), its release records its
+    own limits, and the reused hand-off files still match reused.files."""
+    repo = _init_git_repo(tmp_path / "repo_reuse_limits")
+    act_counts = {
+        CITY: {
+            "failures": {"no_destination": 2},
+            "failures_by_car_access": {"no_destination": {"0": 1, "1": 1}},
+            "notes": {"dropped_activities": 2, "place_fallback": 1},
+        }
+    }
+    src_run = _assemble_run_folder_from_example(
+        tmp_path, repo, "src_low_limit", activity_counts=act_counts,
+        extra_props={"limit.no_destination": "1"},
+    )
+    dest = tmp_path / "out_reuse_limits"
+    with pytest.raises(make_tables_release.ReleaseCheckError) as exc_info:
+        make_tables_release.build(
+            src_run, 1, "plain", dest, "v3.3-plain-20261208-lowlimit-s50", repo=repo
+        )
+    assert {f.check for f in exc_info.value.findings} == {"6"}
+
+    reused_run = tmp_path / "reused_higher_limit"
+    run_tables_pipeline.start(
+        reused_run, repo, 1, 1, 0.5, "plain", reuse_from=src_run,
+        overrides={"limit.no_destination": "5", "limit.no_route": "0"},
+    )
+    shutil.copytree(src_run / "days" / "1" / "plain", reused_run / "days" / "1" / "plain")
+
+    rel = make_tables_release.build(
+        reused_run, 1, "plain", dest, "v3.3-plain-20261208-reuselimit-s50", repo=repo
+    )
+    assert chk.check_release(rel, "engine") == []
+    facts = json.loads((rel / "run_facts.json").read_text(encoding="utf-8"))
+    assert facts["limits"] == {"no_destination": 5, "no_route": 0}
+    assert facts["counts"][CITY]["failures"] == {"no_destination": 2}
+    assert facts["handoff_sha256"] == facts["reused"]["files"]
+    assert facts["reused"]["trip_settings_changed"] == []
+
+
 def test_repo_required_and_must_match_recorded_repo_dir(tmp_path, monkeypatch):
     repo = _init_git_repo(tmp_path / "repo_a")
     other_repo = _init_git_repo(tmp_path / "repo_b")

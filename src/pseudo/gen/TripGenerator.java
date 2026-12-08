@@ -796,9 +796,13 @@ public class TripGenerator {
 						continue;
 					}
 					if (arrS > maxTimeS) {
-						throw new IllegalStateException(
-								"Trip arrival " + arrS + " exceeds max.time " + maxTimeS
-										+ " for person " + person.personId);
+						// Design 6.2, as amended on 2026-12-09 (North): a trip home that would arrive above
+						// max.time is not made, like one that departs at or after 24:00. The stay before it runs on.
+						if (!"home".equals(curPlaceKind)) {
+							dayEndsAway = true;
+						}
+						failureCounts.note(gcode, "trip_home_past_max_time", 1L);
+						continue;
 					}
 				}
 

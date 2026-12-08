@@ -540,4 +540,72 @@ public class ModeMenuLimitsTest {
 		assertEquals(0.0, railClosed.get(ModeOption.RAIL.ordinal()), 1e-12);
 		assertEquals(1.0, railClosed.get(ModeOption.WALK.ordinal()), 1e-12);
 	}
+
+	// Design 6.2, as amended on 2026-12-09 (North): a trip home that would arrive above max.time is not made, like a
+	// trip home that would depart at or after 24:00. The stay before it runs on; the run does not stop.
+	@Test
+	public void a_trip_home_past_max_time_is_not_made_and_the_run_goes_on(@TempDir Path tmp) throws IOException {
+		// Bus only, 1.0 at every distance. speed.bus 0.18 km/h = 0.05 m/s, so 2 km takes about 40000 s.
+		ModeAccessor modes = buildModeTable(tmp.resolve("m_past_max.csv"),
+				(dist, purp) -> new double[]{0, 0, 0, 0, 0, 1.0, 0});
+		Path runDir = tmp.resolve("run_past_max");
+		Files.createDirectories(runDir);
+		Files.writeString(runDir.resolve("run_facts.start.json"), "{\"clean\":true}\n", StandardCharsets.UTF_8);
+		Properties p = plainProps(runDir);
+		p.setProperty("speed.bus", "0.18");
+		RunFolder rf = RunFolder.open(p);
+		Country country = new Country();
+		new City(country, GCODE, EPTCity.BIG3, ECity.UPPER50, 10.0, 0.5, 0.5, new LonLat(139.74, 35.68));
+		country.setStation(new Network(true, false));
+		PersonsTableAccessor.writeHouseholds(rf.householdsFile(GCODE), List.of(
+				household("13101_1", 1, 0), household("13101_2", 1, 0)));
+		PersonsTableAccessor.writePersons(rf.personsFile(GCODE), List.of(
+				person(PID, "13101_1", 30, 0, 0), person(PID_CAR, "13101_2", 30, 0, 0)));
+		// PID: home, work about 2 km away (leaves at about 40000, arrives 80000), home at 86000 (the trip home
+		// leaves at 80000 and would arrive at about 120000 > 108000: not made), then a shop 0.3 km from work at
+		// 86300 (leaves at about 80300, arrives 86300: made).
+		// PID_CAR: a normal day, home, shop 0.5 km away at 36000, home at 40000.
+		ActivityHandoffAccessor.write(
+				rf.activitiesFile(1L, GCODE),
+				rf.daysInFile(1L, GCODE),
+				List.of(
+						new PersonDayInput(PID, 21, 0, List.of(
+								new ActivityRow(PID, 1, 0L, 1, 139.7400000, 35.6800000, "home", 0),
+								new ActivityRow(PID, 2, 80000L, 2, 139.7621000, 35.6800000, "work", 0),
+								new ActivityRow(PID, 3, 86000L, 1, 139.7400000, 35.6800000, "home", 0),
+								new ActivityRow(PID, 4, 86300L, 100, 139.7654000, 35.6800000, "shop", 0))),
+						new PersonDayInput(PID_CAR, 21, 0, List.of(
+								new ActivityRow(PID_CAR, 1, 0L, 1, 139.7400000, 35.6800000, "home", 0),
+								new ActivityRow(PID_CAR, 2, 36000L, 100, 139.7455000, 35.6800000, "shop", 0),
+								new ActivityRow(PID_CAR, 3, 40000L, 1, 139.7400000, 35.6800000, "home", 0)))));
+
+		TripGenerator.PlainRunResult res = TripGenerator.generatePlain(rf, p, 1L, country, modes, -1); // no throw
+		assertEquals(1L, res.failureCounts().noteCount(GCODE, "trip_home_past_max_time"));
+		assertEquals(1L, res.failureCounts().noteCount(GCODE, "day_ends_away"));
+		assertEquals(0L, res.failureCounts().failureCount(GCODE, "not_in_time"));
+
+		List<String> tripHeader = Files.readAllLines(rf.plainTablesDir(1L).resolve("trips/13/trips_13101.csv"))
+				.get(0).lines().map(String::trim).collect(Collectors.toList());
+		List<String[]> trips = readCsvRows(rf.plainTablesDir(1L).resolve("trips/13/trips_13101.csv"));
+		List<String> stayHeader = Arrays.asList(
+				Files.readAllLines(rf.plainTablesDir(1L).resolve("stays/13/stays_13101.csv")).get(0).split(",", -1));
+		List<String[]> stays = readCsvRows(rf.plainTablesDir(1L).resolve("stays/13/stays_13101.csv"));
+		int tPid = Arrays.asList(tripHeader.get(0).split(",", -1)).indexOf("person_id");
+		int tArr = Arrays.asList(tripHeader.get(0).split(",", -1)).indexOf("arr_s");
+		int sStart = stayHeader.indexOf("start_s");
+		int sEnd = stayHeader.indexOf("end_s");
+		assertTrue(tPid >= 0 && tArr >= 0 && sStart >= 0 && sEnd >= 0, "expected columns in the tables");
+
+		long pidTrips = trips.stream().filter(t -> t[tPid].equals(Long.toString(PID))).count();
+		long carTrips = trips.stream().filter(t -> t[tPid].equals(Long.toString(PID_CAR))).count();
+		assertEquals(2L, pidTrips, "PID: to work and to the shop, none home");
+		assertEquals(2L, carTrips, "PID_CAR: both trips written");
+		for (String[] t : trips) {
+			assertTrue(Long.parseLong(t[tArr]) <= 108000L, "trip arr_s above max.time: " + String.join(",", t));
+		}
+		for (String[] s : stays) {
+			assertTrue(Long.parseLong(s[sStart]) <= 108000L, "stay start_s above max.time");
+			assertTrue(Long.parseLong(s[sEnd]) <= 108000L, "stay end_s above max.time");
+		}
+	}
 }

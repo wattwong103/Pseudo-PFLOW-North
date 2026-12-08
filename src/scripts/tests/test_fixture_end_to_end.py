@@ -285,6 +285,7 @@ def test_fixture_end_to_end(tmp_path):
         "S3-time-order",
         "S3-timing-convention-open",
         "S3-hard-limits-and-fallback",
+        "S3-trip-home-past-max-time",
     }
     assert required_disclosures.issubset(disclosure_ids), (
         f"Missing S2d/S2-fix disclosures: {required_disclosures - disclosure_ids}"

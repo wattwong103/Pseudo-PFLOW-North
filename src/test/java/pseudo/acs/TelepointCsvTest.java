@@ -28,7 +28,8 @@ import pseudo.res.GMesh;
  * may hold commas: {@code city_retail.csv} has 666 such rows, all with the comma in {@code DNKN} (column 2). The
  * loaders split each line on every comma, so in such a row the city code moved out of column 7, no city matched,
  * and the shop was dropped without a word. A row with too many fields was read shifted, and one with too few was
- * skipped. The loaders now parse CSV, and a row that does not have the 22 Telepoint fields stops the load.
+ * skipped. The loaders now parse CSV, and a row that does not have the 22 Telepoint fields, a blank line, or a LON
+ * or LAT that is not a number stops the load, naming the file and the row.
  * (Record 19, {@code 10_people/analysis/v33-plain-steps/19-loader-comma-split.md}.)
  */
 public class TelepointCsvTest {
@@ -42,6 +43,12 @@ public class TelepointCsvTest {
 
 	private static final String LON = "139.7345000";
 	private static final String LAT = "35.6855000";
+
+	/**
+	 * Where the loader before this change (da618e9) put the plain row: mesh, city code, lon and lat after the Tokyo
+	 * datum to WGS84 transform. Taken from that code's output in the RED run, so it is independent of the new loader.
+	 */
+	private static final String LEGACY_PLAIN = "53394528|13101|139.73128407344404|35.68878728261939";
 
 	/** A 22-field Telepoint row: admin code in column 7, lon in 20, lat in 21. */
 	private static String[] row(String gcode, String lon, String lat) {
@@ -62,9 +69,14 @@ public class TelepointCsvTest {
 		return String.join(",", q);
 	}
 
+	/** Writes a header and the rows, each line ended by LF, the last one too (as the real files are). */
 	private Path write(String name, String... rows) throws Exception {
+		return writeWith("\n", name, rows);
+	}
+
+	private Path writeWith(String eol, String name, String... rows) throws Exception {
 		Path p = tmp.resolve(name);
-		Files.write(p, ("h\n" + String.join("\n", rows) + "\n").getBytes(StandardCharsets.UTF_8));
+		Files.write(p, ("h" + eol + String.join(eol, rows) + eol).getBytes(StandardCharsets.UTF_8));
 		return p;
 	}
 
@@ -93,12 +105,7 @@ public class TelepointCsvTest {
 
 	private void quotedRowLandsLikeItsPlainTwin(Loader loader, Function<GMesh, List<Facility>> kind) throws Exception {
 		List<String> plain = loadOne(loader, kind, "plain.csv", String.join(",", row("13101", LON, LAT)));
-		assertEquals(1, plain.size(), "the plain row is loaded");
-		String[] p = plain.get(0).split("\\|");
-		assertEquals("13101", p[1], "city code of the plain row");
-		// Tokyo datum to WGS84 moves a point in Tokyo by about 0.003 degrees; the input is the independent reference.
-		assertEquals(Double.parseDouble(LON), Double.parseDouble(p[2]), 0.01, "lon near the input");
-		assertEquals(Double.parseDouble(LAT), Double.parseDouble(p[3]), 0.01, "lat near the input");
+		assertEquals(List.of(LEGACY_PLAIN), plain, "the plain row lands where the old loader put it");
 
 		List<String> quoted = loadOne(loader, kind, "quoted.csv", withQuotedComma(row("13101", LON, LAT)));
 		assertEquals(plain, quoted, "a quoted comma in DNKN must not move or drop the shop");
@@ -114,13 +121,21 @@ public class TelepointCsvTest {
 		quotedRowLandsLikeItsPlainTwin(DataAccessor::loadRestaurantData, GMesh::getRestaurants);
 	}
 
-	private void wrongFieldCountStopsTheLoad(Loader loader, String line, String got) throws Exception {
+	/** Loads a good row, then {@code line} as row 3 (the header is row 1), then a good row; the load must stop. */
+	private String stopsTheLoadAtRow3(Loader loader, String line) throws Exception {
 		Country country = new Country();
 		tokyo13101(country);
-		Path file = write("bad.csv", String.join(",", row("13101", LON, LAT)), line);
+		String good = String.join(",", row("13101", LON, LAT));
+		Path file = write("bad.csv", good, line, good);
 		RuntimeException e = assertThrows(RuntimeException.class, () -> loader.load(file.toString(), country));
 		String all = e.getMessage() + " / " + (e.getCause() == null ? "" : e.getCause().getMessage());
 		assertTrue(all.contains(file.toString()), "names the file: " + all);
+		assertTrue(all.contains("row 3 "), "names the row: " + all);
+		return all;
+	}
+
+	private void wrongFieldCountStopsTheLoad(Loader loader, String line, String got) throws Exception {
+		String all = stopsTheLoadAtRow3(loader, line);
 		assertTrue(all.contains("expected 22 fields, got " + got), "says the field count: " + all);
 	}
 
@@ -148,5 +163,48 @@ public class TelepointCsvTest {
 		String[] c = row("13101", LON, LAT);
 		wrongFieldCountStopsTheLoad(DataAccessor::loadRestaurantData,
 				String.join(",", Arrays.copyOf(c, 21)), "21");
+	}
+
+	@Test
+	public void retailBlankLineStopsTheLoad() throws Exception {
+		wrongFieldCountStopsTheLoad(DataAccessor::loadRetailData, "", "1");
+	}
+
+	@Test
+	public void restaurantBlankLineStopsTheLoad() throws Exception {
+		wrongFieldCountStopsTheLoad(DataAccessor::loadRestaurantData, "", "1");
+	}
+
+	@Test
+	public void retailEmptyLatStopsTheLoad() throws Exception {
+		String all = stopsTheLoadAtRow3(DataAccessor::loadRetailData, String.join(",", row("13101", LON, "")));
+		assertTrue(all.contains("LON or LAT is not a number"), "says what is wrong: " + all);
+	}
+
+	@Test
+	public void restaurantLonThatIsNotANumberStopsTheLoad() throws Exception {
+		String all = stopsTheLoadAtRow3(DataAccessor::loadRestaurantData, String.join(",", row("13101", "x", LAT)));
+		assertTrue(all.contains("LON or LAT is not a number"), "says what is wrong: " + all);
+	}
+
+	/**
+	 * Rows without a quoted comma load as before: CRLF line ends, file order kept, a code with no city in the country
+	 * dropped without a word. The first shop is where the old loader put it.
+	 */
+	@Test
+	public void retailCrlfRowsLoadInFileOrderAndUnknownCitiesAreDropped() throws Exception {
+		Country country = new Country();
+		City city = tokyo13101(country);
+		Path file = writeWith("\r\n", "crlf.csv",
+				String.join(",", row("13101", LON, LAT)),
+				String.join(",", row("99999", LON, LAT)),
+				String.join(",", row("13101", "139.7346000", LAT)));
+		DataAccessor.loadRetailData(file.toString(), country);
+		List<String> got = placed(city, GMesh::getRetails);
+		assertEquals(2, got.size(), "two shops in 13101, the 99999 row dropped: " + got);
+		assertEquals(LEGACY_PLAIN, got.get(0));
+		double lon0 = Double.parseDouble(got.get(0).split("\\|")[2]);
+		double lon1 = Double.parseDouble(got.get(1).split("\\|")[2]);
+		assertTrue(lon1 > lon0, "file order kept: " + got);
 	}
 }

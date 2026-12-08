@@ -125,6 +125,101 @@ public class TripHomeModeTest {
 		return rf;
 	}
 
+	private static final class Ran {
+		private final RunFolder rf;
+		private final TripGenerator.PlainRunResult res;
+
+		Ran(RunFolder rf, TripGenerator.PlainRunResult res) {
+			this.rf = rf;
+			this.res = res;
+		}
+
+		RunFolder rf() {
+			return rf;
+		}
+
+		TripGenerator.PlainRunResult res() {
+			return res;
+		}
+	}
+
+	private static Ran runOnePersonWithCounts(
+			Path tmp,
+			String name,
+			ModeAccessor modes,
+			Network stations,
+			HouseholdRow hh,
+			PersonRow person,
+			int laborToday,
+			List<ActivityRow> activities) throws IOException {
+		Path runDir = tmp.resolve(name);
+		Files.createDirectories(runDir);
+		Files.writeString(runDir.resolve("run_facts.start.json"), "{\"clean\":true}\n", StandardCharsets.UTF_8);
+
+		Country country = new Country();
+		new City(country, GCODE, EPTCity.BIG3, ECity.UPPER50, 10.0, 0.5, 0.5, new LonLat(139.74, 35.68));
+		country.setStation(stations);
+
+		Properties p = plainProps(runDir);
+		RunFolder rf = RunFolder.open(p);
+		PersonsTableAccessor.writeHouseholds(rf.householdsFile(GCODE), List.of(hh));
+		PersonsTableAccessor.writePersons(rf.personsFile(GCODE), List.of(person));
+		ActivityHandoffAccessor.write(
+				rf.activitiesFile(1L, GCODE),
+				rf.daysInFile(1L, GCODE),
+				List.of(new PersonDayInput(person.personId, laborToday, 0, activities)));
+
+		return new Ran(rf, TripGenerator.generatePlain(rf, p, 1L, country, modes, -1));
+	}
+
+	/**
+	 * Design 6.1 and 6.2: a bicycle ridden to the home station must bring the person home from it. When the trip
+	 * home starts next to the home station there is no train to take, the trip-home fallback gets the person home
+	 * (getting home wins) and the bicycle left at the station is counted as a breach.
+	 */
+	@Test
+	public void a_fallback_that_leaves_the_parked_bicycle_at_the_home_station_is_counted(@TempDir Path tmp)
+			throws IOException {
+		// purp 1 (outbound and trip home): BICYCLE to ST_HOME (dist 2), WALK at the far station (dist 3/4), RAIL far.
+		// purp 5 (work -> restaurant next to ST_HOME, ~4.3 km): BUS only.
+		ModeAccessor modes = buildModeTable(tmp.resolve("m_left_bike.csv"), (dist, purp) -> {
+			if (purp == 1) {
+				if (dist == 2) return new double[]{0, 1, 0, 0, 0, 0, 0};
+				if (dist <= 4) return new double[]{1, 0, 0, 0, 0, 0, 0};
+				return new double[]{0, 0, 0, 0, 0, 0, 1};
+			}
+			return new double[]{0, 0, 0, 0, 0, 1, 0};
+		});
+
+		Network stations = new Network(true, false);
+		stations.addNode(new Node("ST_HOME", 139.7410000, 35.6800000));
+		stations.addNode(new Node("ST_WORK", 139.7865000, 35.6800000));
+
+		HouseholdRow hh = new HouseholdRow("13101_1", GCODE, 139.7400000, 35.6800000, 16, 1, 0);
+		PersonRow person = new PersonRow(PID, "13101_1", GCODE, 30, 1, 30, "head", 21, 0, 1,
+				"work", 139.7900000, 35.6800000, GCODE, 1.0);
+		List<ActivityRow> acts = List.of(
+				new ActivityRow(PID, 1, 0L, 1, 139.7400000, 35.6800000, "home", 0),
+				new ActivityRow(PID, 2, 32400L, 2, 139.7900000, 35.6800000, "work", 0),
+				new ActivityRow(PID, 3, 61200L, 200, 139.7420000, 35.6810000, "restaurant", 0),
+				new ActivityRow(PID, 4, 72000L, 1, 139.7400000, 35.6800000, "home", 0));
+
+		Ran ran = runOnePersonWithCounts(tmp, "left_bike", modes, stations, hh, person, 21, acts);
+		List<String[]> trips = readCsvRows(ran.rf().plainTablesDir(1L).resolve("trips/13/trips_13101.csv"));
+		List<String[]> legs = readCsvRows(ran.rf().plainTablesDir(1L).resolve("legs/13/legs_13101.csv"));
+		assertEquals(3, trips.size());
+		assertEquals("4", trips.get(0)[6]); // train out
+		assertEquals("2", legs.get(0)[3]); // with the bicycle to ST_HOME
+		assertEquals("5", trips.get(1)[6]); // bus to the restaurant next to ST_HOME
+		assertEquals("4", trips.get(2)[6]); // the fallback takes the round's best mode, rail
+		assertEquals("1", trips.get(2)[10]); // fallback
+		assertEquals("1", trips.get(2)[11]); // one leg: the bicycle is not ridden home
+		assertEquals(1L, ran.res().failureCounts().noteCount(GCODE, "trip_home_fallback"));
+		assertEquals(1L, ran.res().failureCounts().noteCount(GCODE, "trip_home_fallback_vehicle_left"));
+		assertEquals(0L, ran.res().failureCounts().noteCount(GCODE, "trip_home_fallback_over_walk_cap"));
+		assertEquals(0L, ran.res().failureCounts().noteCount(GCODE, "trip_home_fallback_before_first_train"));
+	}
+
 	private static List<String[]> readCsvRows(Path csv) throws IOException {
 		List<String> lines = Files.readAllLines(csv, StandardCharsets.UTF_8);
 		return lines.subList(1, lines.size()).stream()

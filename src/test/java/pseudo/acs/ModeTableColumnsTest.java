@@ -111,6 +111,22 @@ public class ModeTableColumnsTest {
 		assertEquals(10.7 * 1000.0 / 3600.0, Speed.get(ETransport.BUS, prop107), 1e-12);
 	}
 
+	/**
+	 * North, 8 Dec 2026: the shipped bus speed is 10.7 km/h, Toei Bus's commercial speed for FY2018-21, the period
+	 * of the 2018 person-trip survey (records 05-11 of the plain steps were made with 11.0).
+	 */
+	@Test
+	public void the_shipped_bus_speed_is_10_7_kmh() throws IOException {
+		Properties shipped = new Properties();
+		try (java.io.InputStream in = ModeTableColumnsTest.class.getClassLoader()
+				.getResourceAsStream("config.properties")) {
+			assertTrue(in != null, "config.properties must be on the classpath");
+			shipped.load(in);
+		}
+		assertEquals("10.7", shipped.getProperty("speed.bus"));
+		assertEquals(10.7 * 1000.0 / 3600.0, Speed.get(ETransport.BUS, shipped), 1e-12);
+	}
+
 	@Test
 	public void missing_bus_speed_stops_the_run(@TempDir Path tmp) throws IOException {
 		assertThrows(RuntimeException.class, () -> Speed.get(ETransport.BUS, new Properties()));

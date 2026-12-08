@@ -208,6 +208,8 @@ public class TripHomeFallbackTest {
 
 		TripGenerator.PlainRunResult res = TripGenerator.generatePlain(rf, p, 1L, country, modes, -1);
 		assertEquals(1L, res.failureCounts().noteCount(GCODE, "trip_home_fallback"));
+		// A bus fallback breaks no hard limit of 6.2 (no bus stop is needed on the plain step without stops).
+		assertEquals(0L, res.failureCounts().noteCount(GCODE, "trip_home_fallback_over_walk_cap"));
 		List<String[]> trips = readCsvRows(rf.plainTablesDir(1L).resolve("trips/13/trips_13101.csv"));
 		assertEquals(3, trips.size());
 		assertEquals("5", trips.get(0)[6]); // BUS out
@@ -432,6 +434,91 @@ public class TripHomeFallbackTest {
 		assertEquals("home", away.get(1)[5]);
 		assertEquals("shop", away.get(2)[5]);
 		assertEquals("86400", away.get(2)[8]);
+	}
+
+	/**
+	 * Design 6.1 (North, 8 Dec 2026: spec 6.1 stands): a trip-home fallback gets the person home even where it
+	 * breaks a hard limit of 6.2, and each breach is counted under a note naming the limit.
+	 */
+	@Test
+	public void a_fallback_that_breaks_a_hard_limit_names_the_limit() {
+		ModeMenu.Limits limits = new ModeMenu.Limits(18, 16, 6, 3000.0, 18000L);
+		int walk = ETransport.WALK.getId();
+		int train = ETransport.TRAIN.getId();
+		int bus = ETransport.BUS.getId();
+		int bicycle = ETransport.BICYCLE.getId();
+
+		// Walking: a walk longer than max.walk.distance.
+		assertEquals(List.of("trip_home_fallback_over_walk_cap"),
+				TripHomeFallback.limitBreaches(walk, 3000.5, 60000L, limits, false));
+		assertEquals(List.of(), TripHomeFallback.limitBreaches(walk, 3000.0, 60000L, limits, false));
+
+		// Rail hours: a rail trip departing before train.service.start.
+		assertEquals(List.of("trip_home_fallback_before_first_train"),
+				TripHomeFallback.limitBreaches(train, 9000.0, 17999L, limits, false));
+		assertEquals(List.of(), TripHomeFallback.limitBreaches(train, 9000.0, 18000L, limits, false));
+
+		// A vehicle stays with its person: a vehicle left at the home station is not brought home.
+		assertEquals(List.of("trip_home_fallback_vehicle_left"),
+				TripHomeFallback.limitBreaches(train, 9000.0, 60000L, limits, true));
+		assertEquals(List.of("trip_home_fallback_before_first_train", "trip_home_fallback_vehicle_left"),
+				TripHomeFallback.limitBreaches(train, 9000.0, 17000L, limits, true));
+
+		// No limit of 6.2 is broken by a long bus or bicycle fallback, nor by a short walk.
+		assertEquals(List.of(), TripHomeFallback.limitBreaches(bus, 9000.0, 60000L, limits, false));
+		assertEquals(List.of(), TripHomeFallback.limitBreaches(bicycle, 9000.0, 60000L, limits, false));
+		assertEquals(List.of(), TripHomeFallback.limitBreaches(walk, 450.0, 1000L, limits, false));
+	}
+
+	/**
+	 * A round made on foot whose trip home is beyond the walking cap with no other mode open: the fallback walks
+	 * the person home (getting home wins) and the breach of max.walk.distance is counted.
+	 */
+	@Test
+	public void a_walk_fallback_over_the_walk_cap_is_counted(@TempDir Path tmp) throws IOException {
+		// purp 5 (shop, restaurant): WALK only. purp 1 (trip home of a worker): WALK 0.5 + RAIL 0.5, and with no
+		// station RAIL is closed, so a trip home over 3000 m has an empty menu.
+		ModeAccessor modes = buildModeTable(tmp.resolve("m_walk_cap.csv"), (dist, purp) -> purp == 5
+				? new double[]{1, 0, 0, 0, 0, 0, 0}
+				: new double[]{0.5, 0, 0, 0, 0, 0, 0.5});
+		Path runDir = tmp.resolve("run_walk_cap");
+		Files.createDirectories(runDir);
+		Files.writeString(runDir.resolve("run_facts.start.json"), "{\"clean\":true}\n", StandardCharsets.UTF_8);
+		Properties p = fallbackProps(runDir);
+		RunFolder rf = RunFolder.open(p);
+		Country country = new Country();
+		new City(country, GCODE, EPTCity.BIG3, ECity.UPPER50, 10.0, 0.5, 0.5, new LonLat(139.74, 35.68));
+		country.setStation(new Network(true, false));
+
+		PersonsTableAccessor.writeHouseholds(rf.householdsFile(GCODE), List.of(
+				new HouseholdRow("13101_1", GCODE, 139.7400000, 35.6800000, 16, 1, 0)));
+		PersonsTableAccessor.writePersons(rf.personsFile(GCODE), List.of(
+				new PersonRow(PID, "13101_1", GCODE, 35, 1, 35, "head", 21, 0, 0,
+						"work", 139.7900000, 35.6800000, GCODE, 1.0)));
+		// Home -> shop 2.26 km -> restaurant 2.26 km further: both walks are under the cap; home is 4.52 km away.
+		ActivityHandoffAccessor.write(
+				rf.activitiesFile(1L, GCODE),
+				rf.daysInFile(1L, GCODE),
+				List.of(new PersonDayInput(PID, 21, 0, List.of(
+						new ActivityRow(PID, 1, 0L, 1, 139.7400000, 35.6800000, "home", 0),
+						new ActivityRow(PID, 2, 36000L, 100, 139.7650000, 35.6800000, "shop", 0),
+						new ActivityRow(PID, 3, 45000L, 200, 139.7900000, 35.6800000, "restaurant", 0),
+						new ActivityRow(PID, 4, 68400L, 1, 139.7400000, 35.6800000, "home", 0)))));
+
+		TripGenerator.PlainRunResult res = TripGenerator.generatePlain(rf, p, 1L, country, modes, -1);
+		List<String[]> trips = readCsvRows(rf.plainTablesDir(1L).resolve("trips/13/trips_13101.csv"));
+		assertEquals(3, trips.size());
+		assertEquals("1", trips.get(0)[6]);
+		assertEquals("1", trips.get(1)[6]);
+		assertEquals("1", trips.get(2)[6]); // walked home
+		assertEquals("1", trips.get(2)[10]); // as a fallback
+		assertTrue(Double.parseDouble(trips.get(2)[8]) > 3000.0, "the walk home is over the cap"); // straight_m
+		assertEquals(1L, res.failureCounts().noteCount(GCODE, "trip_home_fallback"));
+		assertEquals(1L, res.failureCounts().noteCount(GCODE, "trip_home_fallback_over_walk_cap"));
+		assertEquals(0L, res.failureCounts().noteCount(GCODE, "trip_home_fallback_before_first_train"));
+		assertEquals(0L, res.failureCounts().noteCount(GCODE, "trip_home_fallback_vehicle_left"));
+		// The breach is a note, not a failure reason: nobody failed, the person got home.
+		assertEquals(0L, res.failureCounts().failureCount(GCODE, "trip_home_fallback_over_walk_cap"));
 	}
 
 	private static String[] dayRow(List<String[]> days, long pid) {

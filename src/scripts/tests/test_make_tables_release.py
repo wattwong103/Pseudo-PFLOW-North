@@ -793,6 +793,51 @@ def test_missing_municipality_or_bad_type_in_count_files_is_refused(tmp_path):
         assert list(dest.iterdir()) == []
 
 
+def test_bus_stop_prefectures_reach_run_facts_and_a_bad_record_is_refused(tmp_path):
+    """North, 8 Dec 2026: neighbour bus-stop files are loaded when present and each missing one is recorded.
+    The plain step writes the record into trip_counts.json; the release carries it into run_facts.json."""
+    repo = _init_git_repo(tmp_path / "repo_bus_prefs")
+    dest = tmp_path / "out"
+
+    # No record (a run that loaded no bus stops): nothing is written.
+    run_none = _assemble_run_folder_from_example(tmp_path, repo, "run_bus_none")
+    rel_none = make_tables_release.build(
+        run_none, 1, "plain", dest, "v3.3-plain-20261208-busnone-s50", repo=repo
+    )
+    assert "bus_stop_prefs" not in json.loads((rel_none / "run_facts.json").read_text(encoding="utf-8"))
+
+    record = {"loaded": ["13", "14"], "missing": ["11", "12"]}
+    run_rec = _assemble_run_folder_from_example(tmp_path, repo, "run_bus_rec")
+    tc_path = run_rec / "days" / "1" / "plain" / "trip_counts.json"
+    tc = json.loads(tc_path.read_text(encoding="utf-8"))
+    tc["bus_stop_prefs"] = record
+    tc_path.write_text(json.dumps(tc, indent=2) + "\n", encoding="utf-8")
+    rel = make_tables_release.build(run_rec, 1, "plain", dest, "v3.3-plain-20261208-busrec-s50", repo=repo)
+    assert chk.check_release(rel, "engine") == []
+    facts = json.loads((rel / "run_facts.json").read_text(encoding="utf-8"))
+    assert facts["bus_stop_prefs"] == record
+
+    for tag, bad in (
+        ("notobj", ["13"]),
+        ("nokey", {"loaded": ["13"]}),
+        ("extra", {"loaded": ["13"], "missing": [], "other": []}),
+        ("notlist", {"loaded": "13", "missing": []}),
+        ("badcode", {"loaded": ["13"], "missing": ["1"]}),
+        ("both", {"loaded": ["13", "14"], "missing": ["14"]}),
+        ("noloaded", {"loaded": [], "missing": ["14"]}),
+    ):
+        run_bad = _assemble_run_folder_from_example(tmp_path, repo, f"run_bus_{tag}")
+        bad_path = run_bad / "days" / "1" / "plain" / "trip_counts.json"
+        bad_tc = json.loads(bad_path.read_text(encoding="utf-8"))
+        bad_tc["bus_stop_prefs"] = bad
+        bad_path.write_text(json.dumps(bad_tc, indent=2) + "\n", encoding="utf-8")
+        with pytest.raises(ValueError, match=r"(?=.*trip_counts\.json)(?=.*bus_stop_prefs)"):
+            make_tables_release.build(
+                run_bad, 1, "plain", dest, f"v3.3-plain-20261208-bus{tag}-s50", repo=repo
+            )
+        assert not (dest / f"v3.3-plain-20261208-bus{tag}-s50").exists()
+
+
 def test_input_hashes_bound_to_start_refuse_post_start_changes(tmp_path, monkeypatch):
     repo = _init_git_repo(tmp_path / "repo_inp_bind")
     fake_pflow_home = tmp_path / "pflow_home"

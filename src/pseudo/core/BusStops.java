@@ -20,6 +20,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Properties;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
@@ -45,8 +46,18 @@ public final class BusStops {
 	private final double[] stopLons;
 	private final double[] stopLats;
 	private final Map<Long, int[]> grid;
+	/** Prefectures whose stop file was loaded, sorted; null for an index built in memory ({@link #of}). */
+	private final List<String> loadedPrefs;
+	/** Neighbour prefectures whose stop file was absent, sorted; null for an index built in memory. */
+	private final List<String> missingPrefs;
 
 	private BusStops(List<GLonLat> deduplicated) {
+		this(deduplicated, null, null);
+	}
+
+	private BusStops(List<GLonLat> deduplicated, List<String> loadedPrefs, List<String> missingPrefs) {
+		this.loadedPrefs = loadedPrefs == null ? null : List.copyOf(loadedPrefs);
+		this.missingPrefs = missingPrefs == null ? null : List.copyOf(missingPrefs);
 		int n = deduplicated.size();
 		this.stops = deduplicated.toArray(new GLonLat[0]);
 		this.stopLons = new double[n];
@@ -151,31 +162,85 @@ public final class BusStops {
 	 * holds no {@code <gml:pos>} stop (register R9).
 	 */
 	public static BusStops load(Path busStopDir, List<String> prefs) {
+		return load(busStopDir, prefs, List.of());
+	}
+
+	/**
+	 * Load the stop files of the run's own prefectures ({@code requiredPrefs}, each required as in
+	 * {@link #load(Path, List)}) and of the neighbour prefectures ({@code optionalPrefs}) whose file is present
+	 * (North, 8 Dec 2026: stops across the border are loaded when present, and each missing file is recorded; no
+	 * run stops for one). A neighbour file that is present but unreadable, without its entry or without a stop
+	 * stops the run like a required one. A neighbour also listed as required is required.
+	 *
+	 * <p>Stops are read in the order: required prefectures as given, then the present neighbours by code, so a run
+	 * whose neighbour files are all absent reads exactly the stops it read before.
+	 */
+	public static BusStops load(Path busStopDir, List<String> requiredPrefs, List<String> optionalPrefs) {
 		Objects.requireNonNull(busStopDir, "busStopDir");
-		Objects.requireNonNull(prefs, "prefs");
-		if (prefs.isEmpty()) {
+		Objects.requireNonNull(requiredPrefs, "requiredPrefs");
+		Objects.requireNonNull(optionalPrefs, "optionalPrefs");
+		if (requiredPrefs.isEmpty()) {
 			throw new IllegalArgumentException("prefs must not be empty");
 		}
 
-		Set<String> normalized = new LinkedHashSet<>(prefs.size() * 2);
-		for (String pref : prefs) {
-			normalized.add(normalizePref(pref));
+		Set<String> required = new LinkedHashSet<>(requiredPrefs.size() * 2);
+		for (String pref : requiredPrefs) {
+			required.add(normalizePref(pref));
+		}
+		Set<String> optional = new TreeSet<>();
+		for (String pref : optionalPrefs) {
+			String code = normalizePref(pref);
+			if (!required.contains(code)) {
+				optional.add(code);
+			}
 		}
 
-		Map<String, Path> zipFiles = new LinkedHashMap<>(normalized.size() * 2);
-		for (String pref : normalized) {
-			Path zipPath = busStopDir.resolve("P11-22_" + pref + "_GML.zip");
+		Map<String, Path> zipFiles = new LinkedHashMap<>((required.size() + optional.size()) * 2);
+		for (String pref : required) {
+			Path zipPath = zipPathOf(busStopDir, pref);
 			if (!Files.isRegularFile(zipPath)) {
 				throw new IllegalStateException("Missing bus-stop file: " + zipPath);
 			}
 			zipFiles.put(pref, zipPath);
+		}
+		List<String> missing = new ArrayList<>();
+		for (String pref : optional) {
+			Path zipPath = zipPathOf(busStopDir, pref);
+			if (Files.isRegularFile(zipPath)) {
+				zipFiles.put(pref, zipPath);
+			} else {
+				missing.add(pref);
+				System.err.println("NOTE bus stops: no " + zipPath.getFileName() + " in " + busStopDir
+						+ "; stops in prefecture " + pref + " across the border are not loaded (recorded in"
+						+ " trip_counts.json bus_stop_prefs.missing)");
+			}
 		}
 
 		Map<String, GLonLat> unique = new LinkedHashMap<>();
 		for (Map.Entry<String, Path> e : zipFiles.entrySet()) {
 			loadZipInto(e.getValue(), e.getKey(), unique);
 		}
-		return new BusStops(new ArrayList<>(unique.values()));
+		List<String> loaded = new ArrayList<>(new TreeSet<>(zipFiles.keySet()));
+		return new BusStops(new ArrayList<>(unique.values()), loaded, missing);
+	}
+
+	private static Path zipPathOf(Path busStopDir, String pref) {
+		return busStopDir.resolve("P11-22_" + pref + "_GML.zip");
+	}
+
+	/**
+	 * Prefectures whose stop file was loaded, sorted by code; null when this index was built in memory
+	 * ({@link #of}), so no file was read.
+	 */
+	public List<String> loadedPrefs() {
+		return loadedPrefs;
+	}
+
+	/**
+	 * Neighbour prefectures whose stop file was absent, sorted by code; null when this index was built in memory.
+	 */
+	public List<String> missingPrefs() {
+		return missingPrefs;
 	}
 
 	private static void loadZipInto(Path zipPath, String pref, Map<String, GLonLat> unique) {

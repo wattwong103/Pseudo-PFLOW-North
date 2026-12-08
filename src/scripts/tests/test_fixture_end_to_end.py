@@ -1,18 +1,17 @@
 """End-to-end test running all four Java steps via run_tables_pipeline.py on fixture_v33 (S2 Task 15)."""
 from __future__ import annotations
 
-from collections import Counter
 import json
 import os
 import re
 import shutil
 import subprocess
+from collections import Counter
 from pathlib import Path
-
-import pytest
 
 import check_tables_release as chk
 import make_tables_release
+import pytest
 import run_tables_pipeline
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -212,6 +211,11 @@ def test_fixture_end_to_end(tmp_path):
         repo=clean_repo,
     )
     assert out_dir == dest_root / "v3.3-plain-20261207-fixture-s50-BASELINE-NOT-A-RELEASE"
+
+    # North, 8 Dec 2026: the shipped road.prefs.13 lists Saitama, Chiba, Tokyo and Kanagawa; the fixture has only
+    # Tokyo's bus-stop file, so the three neighbour files are recorded as missing and the run goes on.
+    e2e_facts = json.loads((out_dir / "run_facts.json").read_text(encoding="utf-8"))
+    assert e2e_facts["bus_stop_prefs"] == {"loaded": ["13"], "missing": ["11", "12", "14"]}
 
     findings = chk.check_release(out_dir, "engine")
 

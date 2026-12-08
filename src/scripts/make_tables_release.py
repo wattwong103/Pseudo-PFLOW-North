@@ -361,6 +361,35 @@ def _load_disclosures(repo: Path) -> list[dict]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+_PREF_CODE_RE = re.compile(r"[0-9]{2}")
+
+
+def _bus_stop_prefs(trip_counts: dict, path: Path) -> dict | None:
+    """The plain step's record of the bus-stop files it read, or None when it read none (North, 8 Dec 2026: stops
+    across the border are loaded when their file is present; each missing neighbour file is recorded). The record
+    is carried into run_facts.json unchanged; a malformed one refuses the release."""
+    if "bus_stop_prefs" not in trip_counts:
+        return None
+    rec = trip_counts["bus_stop_prefs"]
+    where = f"{path} section 'bus_stop_prefs'"
+    if not isinstance(rec, dict) or set(rec) != {"loaded", "missing"}:
+        raise ValueError(f"{where} must be a JSON object with exactly the keys 'loaded' and 'missing'")
+    for key in ("loaded", "missing"):
+        codes = rec[key]
+        if not isinstance(codes, list) or not all(
+            isinstance(c, str) and _PREF_CODE_RE.fullmatch(c) for c in codes
+        ):
+            raise ValueError(f"{where} field '{key}' must be a list of two-digit prefecture codes")
+        if codes != sorted(set(codes)):
+            raise ValueError(f"{where} field '{key}' must be sorted with no repeats")
+    if not rec["loaded"]:
+        raise ValueError(f"{where} field 'loaded' must name at least the run's own prefecture")
+    both = sorted(set(rec["loaded"]) & set(rec["missing"]))
+    if both:
+        raise ValueError(f"{where} lists {', '.join(both)} as both loaded and missing")
+    return {"loaded": list(rec["loaded"]), "missing": list(rec["missing"])}
+
+
 def _merge_city_counts(
     cities: list[str],
     person_facts: dict,
@@ -647,6 +676,7 @@ def build(
         raise ValueError(f"{trip_counts_path} section 'cities' must be a JSON object")  # noqa: TRY004
     if not isinstance(trip_counts.get("counts"), dict):
         raise ValueError(f"{trip_counts_path} section 'counts' must be a JSON object")  # noqa: TRY004
+    bus_stop_prefs = _bus_stop_prefs(trip_counts, trip_counts_path)
 
     population_seed = int(start_facts["population_seed"])
     sampling_fraction = float(start_facts["sampling_fraction"])
@@ -753,6 +783,8 @@ def build(
         }
         if reused_clean is not None:
             facts["reused"] = reused_clean
+        if bus_stop_prefs is not None:
+            facts["bus_stop_prefs"] = bus_stop_prefs
 
         _write_json(partial_dir / RUN_FACTS, facts)
         _write_manifest(partial_dir)

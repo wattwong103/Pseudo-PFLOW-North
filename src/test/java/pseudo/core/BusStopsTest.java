@@ -223,4 +223,127 @@ public class BusStopsTest {
 		assertTrue(runEx.getMessage().contains("P11-22_13_GML.zip"),
 				"Expected missing P11-22_13_GML.zip in error, got: " + runEx.getMessage());
 	}
+
+	/** A one-person plain run folder whose inputs need no data; bus stops are read from {@code busDir}. */
+	private static Properties plainRunSettings(Path tmp, String name, Path busDir) throws IOException {
+		Path procDir = tmp.resolve(name + "_proc");
+		Files.createDirectories(procDir.resolve("network"));
+		Files.writeString(procDir.resolve("city_boundary.csv"),
+				"gcode,daitoshi,pop,area,pop_ratio,office_ratio,lon,lat\n"
+						+ "13101,t,100000,10.0,10000.0,10000.0,139.7400000,35.6800000\n",
+				StandardCharsets.UTF_8);
+		Files.writeString(procDir.resolve("base_station.csv"),
+				"station_id,lon,lat\nST1,139.7400000,35.6800000\n",
+				StandardCharsets.UTF_8);
+		Files.writeString(procDir.resolve("network/railnetwork.tsv"),
+				"1\t101\t102\t1200.0\t139.7400000\t35.6800000\t139.7500000\t35.6800000\t"
+						+ "LINESTRING (139.7400000 35.6800000, 139.7500000 35.6800000)\n",
+				StandardCharsets.UTF_8);
+		StringBuilder modeCsv = new StringBuilder(
+				"h0,city,gender,age,dist,purpose,c6,c7,c8,c9,c10,c11,rail,car_total,bus,driver,passenger,motorbike,bicycle,walk\n");
+		for (int c : new int[]{1, 2}) {
+			for (int g : new int[]{1, 2}) {
+				for (int a = 1; a <= 4; a++) {
+					for (int d = 2; d <= 13; d++) {
+						for (int p : new int[]{1, 2, 5}) {
+							modeCsv.append(String.format(
+									"1,%d,%d,%d,%d,%d,0,0,0,0,0,0,0,0,0,0,0,0,0,1.0\n", c, g, a, d, p));
+						}
+					}
+				}
+			}
+		}
+		Files.writeString(procDir.resolve("act_transport.csv"), modeCsv.toString(), StandardCharsets.UTF_8);
+
+		Path runDir = tmp.resolve(name + "_run");
+		Files.createDirectories(runDir);
+		Files.writeString(runDir.resolve("run_facts.start.json"), "{\"clean\":true}\n", StandardCharsets.UTF_8);
+
+		Properties prop = new Properties();
+		prop.setProperty("v33.run.dir", runDir.toAbsolutePath().toString());
+		prop.setProperty("inputDir", procDir.toAbsolutePath().toString());
+		prop.setProperty("busStopDir", busDir.toAbsolutePath().toString());
+		prop.setProperty("run.number", "1");
+		prop.setProperty("numThreads", "1");
+		prop.setProperty("max.walk.distance", "3000");
+		prop.setProperty("max.station.search.distance", "5000");
+		prop.setProperty("max.busstop.search.distance", "500.0");
+		prop.setProperty("driving.age", "18");
+		prop.setProperty("motorbike.age", "16");
+		prop.setProperty("cycling.age", "6");
+		prop.setProperty("train.service.start", "18000");
+		prop.setProperty("speed.bus", "11.0");
+		prop.setProperty("max.time", "108000");
+		prop.setProperty("road.prefs.13", "11,12,13,14");
+
+		RunFolder rf = RunFolder.open(prop);
+		long pid = 13101000000101L;
+		PersonsTableAccessor.writeHouseholds(rf.householdsFile("13101"), List.of(
+				new HouseholdRow("13101_1", "13101", 139.7400000, 35.6800000, 16, 1, 0)));
+		PersonsTableAccessor.writePersons(rf.personsFile("13101"), List.of(
+				new PersonRow(pid, "13101_1", "13101", 35, 1, 35, "head", 21, 0, 0,
+						"work", 139.7500000, 35.6800000, "13101", 1.0)));
+		ActivityHandoffAccessor.write(
+				rf.activitiesFile(1L, "13101"),
+				rf.daysInFile(1L, "13101"),
+				List.of(new PersonDayInput(pid, 21, 0, List.of(
+						new ActivityRow(pid, 1, 0L, 1, 139.7400000, 35.6800000, "home", 0),
+						new ActivityRow(pid, 2, 32400L, 2, 139.7500000, 35.6800000, "work", 0),
+						new ActivityRow(pid, 3, 64800L, 1, 139.7400000, 35.6800000, "home", 0)))));
+		return prop;
+	}
+
+	/**
+	 * North, 8 Dec 2026: stops across the prefecture border are loaded when their file is present; a missing
+	 * neighbour file is recorded and the run goes on. The neighbours are road.prefs.&lt;pref&gt;; the run's own
+	 * prefectures stay required.
+	 */
+	@Test
+	public void neighbour_bus_stop_files_are_loaded_when_present_and_recorded_when_missing(@TempDir Path tmp)
+			throws IOException {
+		Path busDir = tmp.resolve("bus_13_14");
+		writeBusStopZip(busDir.resolve("P11-22_13_GML.zip"), "P11-22_13.xml",
+				List.of(new double[]{35.6800000, 139.7400000}));
+		writeBusStopZip(busDir.resolve("P11-22_14_GML.zip"), "P11-22_14.xml",
+				List.of(new double[]{35.4500000, 139.6300000}));
+
+		BusStops direct = BusStops.load(busDir, List.of("13"), List.of("11", "12", "14"));
+		assertEquals(2, direct.size());
+		assertEquals(List.of("13", "14"), direct.loadedPrefs());
+		assertEquals(List.of("11", "12"), direct.missingPrefs());
+		assertNotNull(direct.nearest(139.6300000, 35.4500000, 50.0), "a stop from the neighbour file is used");
+
+		Properties prop = plainRunSettings(tmp, "neighbours", busDir);
+		RunFolder rf = RunFolder.open(prop);
+		TripGenerator.generatePlain(rf, prop, 1L);
+		String tripCounts = Files.readString(rf.plainTripCountsFile(1L), StandardCharsets.UTF_8);
+		assertTrue(tripCounts.contains(
+				"\"bus_stop_prefs\": {\n    \"loaded\": [\"13\", \"14\"],\n    \"missing\": [\"11\", \"12\"]\n  }"),
+				"trip_counts.json records the loaded and missing bus-stop prefectures, got:\n" + tripCounts);
+	}
+
+	@Test
+	public void the_runs_own_prefecture_file_stays_required_and_a_broken_neighbour_file_stops_the_run(
+			@TempDir Path tmp) throws IOException {
+		Path onlyNeighbour = tmp.resolve("bus_14_only");
+		writeBusStopZip(onlyNeighbour.resolve("P11-22_14_GML.zip"), "P11-22_14.xml",
+				List.of(new double[]{35.4500000, 139.6300000}));
+		IllegalStateException own = assertThrows(IllegalStateException.class,
+				() -> BusStops.load(onlyNeighbour, List.of("13"), List.of("14")));
+		assertTrue(own.getMessage().contains("P11-22_13_GML.zip"), own.getMessage());
+
+		Path brokenNeighbour = tmp.resolve("bus_14_broken");
+		writeBusStopZip(brokenNeighbour.resolve("P11-22_13_GML.zip"), "P11-22_13.xml",
+				List.of(new double[]{35.6800000, 139.7400000}));
+		writeBusStopZip(brokenNeighbour.resolve("P11-22_14_GML.zip"), "P11-22_14.xml", List.of());
+		IllegalStateException broken = assertThrows(IllegalStateException.class,
+				() -> BusStops.load(brokenNeighbour, List.of("13"), List.of("14")));
+		assertTrue(broken.getMessage().contains("P11-22_14_GML.zip"), broken.getMessage());
+
+		Properties prop = plainRunSettings(tmp, "broken_neighbour", brokenNeighbour);
+		RunFolder rf = RunFolder.open(prop);
+		IllegalStateException run = assertThrows(IllegalStateException.class,
+				() -> TripGenerator.generatePlain(rf, prop, 1L));
+		assertTrue(run.getMessage().contains("P11-22_14_GML.zip"), run.getMessage());
+	}
 }

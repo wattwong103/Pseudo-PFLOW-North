@@ -1,5 +1,6 @@
 package pseudo.core;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Properties;
@@ -54,6 +55,46 @@ public final class TripHomeFallback {
 							+ " out of stay bounds 1.." + staysThroughFrom.size());
 		}
 		return !"home".equals(staysThroughFrom.get(lastPrior.toSeq() - 1).placeKind());
+	}
+
+	/** Note: a walk fallback longer than {@code max.walk.distance} (design 6.2, walking). */
+	public static final String NOTE_OVER_WALK_CAP = "trip_home_fallback_over_walk_cap";
+	/** Note: a rail fallback departing before {@code train.service.start} (design 6.2, rail hours). */
+	public static final String NOTE_BEFORE_FIRST_TRAIN = "trip_home_fallback_before_first_train";
+	/**
+	 * Note: a fallback on a round whose own vehicle was left at the home station, which then is not brought home
+	 * (design 6.2, a vehicle stays with its person).
+	 */
+	public static final String NOTE_VEHICLE_LEFT = "trip_home_fallback_vehicle_left";
+
+	/**
+	 * The hard limits of design 6.2 that a trip-home fallback breaks, as note names in a fixed order. Design 6.1
+	 * (North, 8 Dec 2026: it stands): getting home wins, and each breach is counted.
+	 *
+	 * <p>The ages of 6.2 are not tested: a fallback takes a mode the same person already took on the round, under
+	 * the same age gates. A rail fallback is tested against the first train although the generator cannot
+	 * produce one before it (its departure follows the round's own rail trip, which passed that test).
+	 *
+	 * @param mode the fallback trip's mode
+	 * @param straightM the fallback trip's straight-line length in metres
+	 * @param depS the fallback trip's written departure (after the time-order rule)
+	 * @param limits the run's limits
+	 * @param vehicleParkedAtHomeStation whether the round left an own vehicle at the home station
+	 */
+	public static List<String> limitBreaches(
+			int mode, double straightM, long depS, ModeMenu.Limits limits, boolean vehicleParkedAtHomeStation) {
+		Objects.requireNonNull(limits, "limits");
+		List<String> breaches = new ArrayList<>(2);
+		if (mode == ETransport.WALK.getId() && straightM > limits.maxWalkDistanceM()) {
+			breaches.add(NOTE_OVER_WALK_CAP);
+		}
+		if (mode == ETransport.TRAIN.getId() && depS < limits.trainServiceStartS()) {
+			breaches.add(NOTE_BEFORE_FIRST_TRAIN);
+		}
+		if (vehicleParkedAtHomeStation) {
+			breaches.add(NOTE_VEHICLE_LEFT);
+		}
+		return List.copyOf(breaches);
 	}
 
 	public static TripRow make(

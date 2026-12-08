@@ -20,6 +20,7 @@ import java.util.Objects;
 import java.util.Properties;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -430,6 +431,7 @@ public class TripGenerator {
 				ModeOption roundRailAccTook = null;
 				Node roundRailStation = null;
 				boolean noteTripHomeFallback = false;
+				boolean fallbackLeftVehicle = false;
 				boolean noteRailNoNetworkRoute = false;
 				boolean noteBusClosed = false;
 				String noteRoadFallback = null;
@@ -544,6 +546,8 @@ public class TripGenerator {
 						}
 						long fbDur = fb.arrS() - fb.depS();
 						noteTripHomeFallback = true;
+						// The vehicle parked at the home station is not brought home by the fallback (design 6.2).
+						fallbackLeftVehicle = true;
 						chosenMode = fb.mode();
 						chosenCarRole = fb.carRole();
 						chosenFallback = 1;
@@ -805,6 +809,11 @@ public class TripGenerator {
 				}
 				if (noteTripHomeFallback) {
 					failureCounts.note(gcode, "trip_home_fallback", 1L);
+					// Design 6.1: getting home wins; each hard limit of 6.2 the fallback breaks is counted by name.
+					for (String breach : TripHomeFallback.limitBreaches(
+							chosenMode, distance, depS, limits, fallbackLeftVehicle)) {
+						failureCounts.note(gcode, breach, 1L);
+					}
 				}
 				if (noteRailNoNetworkRoute) {
 					failureCounts.note(gcode, "rail_no_network_route", 1L);
@@ -1012,7 +1021,14 @@ public class TripGenerator {
 		Path networkDir = resolveNetworkDir(prop, inputDir);
 
 		List<String> targetPrefs = targetPrefectures(targetFiles);
-		BusStops busStops = BusStops.load(busStopDir, targetPrefs);
+		// North, 8 Dec 2026: bus stops across the border (the road.prefs.<pref> neighbours) are loaded when their
+		// file is present; each missing one is recorded in trip_counts.json and the run goes on.
+		Set<String> busNeighbourPrefs = new TreeSet<>();
+		for (String pref : targetPrefs) {
+			busNeighbourPrefs.addAll(RoadNetworks.neighbours(pref, prop));
+		}
+		busNeighbourPrefs.removeAll(targetPrefs);
+		BusStops busStops = BusStops.load(busStopDir, targetPrefs, new ArrayList<>(busNeighbourPrefs));
 		RailNetwork railNetwork = RailNetwork.load(networkDir.resolve("railnetwork.tsv"));
 		RoadRouteIndex roadRoutes = null;
 		if (roadTimeEnabled) {
@@ -1202,11 +1218,11 @@ public class TripGenerator {
 
 		PlainRunResult result = new PlainRunResult(
 				runNumber, citySummaries, failureCounts, hasAnyTime ? overallLargestTime : 0L);
-		writeTripCountsJson(run.plainTripCountsFile(runNumber), result);
+		writeTripCountsJson(run.plainTripCountsFile(runNumber), result, generator.busStops);
 		return result;
 	}
 
-	private static void writeTripCountsJson(Path path, PlainRunResult result) {
+	private static void writeTripCountsJson(Path path, PlainRunResult result, BusStops busStops) {
 		long totalHomeAllDay = 0L;
 		long totalEndingAway = 0L;
 		Map<Integer, Long> totalTripsByMode = new TreeMap<>();
@@ -1228,6 +1244,14 @@ public class TripGenerator {
 
 		StringBuilder sb = new StringBuilder(1024);
 		sb.append("{\n");
+		if (busStops != null && busStops.loadedPrefs() != null) {
+			sb.append("  \"bus_stop_prefs\": {\n");
+			sb.append("    \"loaded\": ");
+			appendCodeList(sb, busStops.loadedPrefs());
+			sb.append(",\n    \"missing\": ");
+			appendCodeList(sb, busStops.missingPrefs());
+			sb.append("\n  },\n");
+		}
 		sb.append("  \"cities\": {");
 		int cityIdx = 0;
 		for (Map.Entry<String, CityTripSummary> entry : result.cities().entrySet()) {
@@ -1276,6 +1300,17 @@ public class TripGenerator {
 		} catch (IOException e) {
 			throw new UncheckedIOException("Failed to write " + path, e);
 		}
+	}
+
+	private static void appendCodeList(StringBuilder sb, List<String> codes) {
+		sb.append('[');
+		for (int i = 0; i < codes.size(); i++) {
+			if (i > 0) {
+				sb.append(", ");
+			}
+			sb.append('"').append(codes.get(i)).append('"');
+		}
+		sb.append(']');
 	}
 
 	private static void appendModeMap(StringBuilder sb, Map<Integer, Long> map, String baseIndent) {

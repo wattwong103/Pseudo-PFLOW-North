@@ -2,14 +2,20 @@ package pseudo.acs;
 
 import java.io.BufferedReader;
 import java.io.FileReader;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.BiConsumer;
 
 import jp.ac.ut.csis.pflow.geom2.LonLat;
 import jp.ac.ut.csis.pflow.geom2.Mesh;
 import jp.ac.ut.csis.pflow.geom2.MeshUtils;
 import jp.ac.ut.csis.pflow.routing4.res.Network;
 import jp.ac.ut.csis.pflow.routing4.res.Node;
+import org.apache.commons.csv.CSVFormat;
+import org.apache.commons.csv.CSVParser;
+import org.apache.commons.csv.CSVRecord;
 import org.geotools.geometry.jts.JTS;
 import org.geotools.geometry.jts.JTSFactoryFinder;
 import org.geotools.referencing.CRS;
@@ -183,79 +189,58 @@ public class DataAccessor {
 		return 1;
 	}
 
+	/** Telepoint rows (TelePointDB: restaurants and retail) have 22 fields: admin code in 7, lon in 20, lat in 21. */
+	static final int TELEPOINT_FIELDS = 22;
+
 	public static void loadRestaurantData(String filename, Country japan) throws FactoryException {
-		CoordinateReferenceSystem sourceCRS = CRS.decode("EPSG:4301"); // Replace <sourceCRSCode> with your original CRS code
-		CoordinateReferenceSystem targetCRS = CRS.decode("EPSG:4326");
-		MathTransform transform = CRS.findMathTransform(sourceCRS, targetCRS, true);
-
-		GeometryFactory geometryFactory = (GeometryFactory) JTSFactoryFinder.getGeometryFactory();
-
-		// restaurant data from TelePointDB 2018
-		try(BufferedReader br = new BufferedReader((new FileReader(filename)));){
-			String line;
-			br.readLine();
-			while((line = br.readLine()) != null){
-				String[] items = line.split(",");
-				if (items.length < 22) {
-					System.err.println("DataAccessor.loadRestaurantData: skipping short row (" + items.length + " cols)");
-					continue;
-				}
-				String gcode = items[7];  // admin code (Telepoint uses 4-digit for prefs 01-09)
-				if (gcode.length() == 4 && Character.isDigit(gcode.charAt(0))) {
-					gcode = "0" + gcode;
-				}
-				double lon = Double.parseDouble(items[20]);
-				double lat = Double.parseDouble(items[21]);
-
-				Coordinate coord = new Coordinate(lat, lon);
-				Point point = geometryFactory.createPoint(coord);
-
-				// Transform point
-				Point transformedPoint = (Point) JTS.transform(point, transform);
-
-				// Extract transformed coordinates
-				double transformedLon = transformedPoint.getCoordinate().y;
-				double transformedLat = transformedPoint.getCoordinate().x;
-
-				Mesh mesh = MeshUtils.createMesh(3, transformedLon, transformedLat);
-				String mcode = mesh.getCode();
-
-				City city = japan.getCity(gcode);
-				if (city != null) {
-					GMesh gmesh = city.hasMesh(mcode) ? city.getMesh(mcode) : new GMesh(mesh);
-					double capacity = 10000;
-					Facility fac = new Facility(0, transformedLon, transformedLat, gcode, capacity);
-					gmesh.addRestaurant(fac);
-					city.addMesh(gmesh);
-				}
-			};
-		} catch (Exception e) {
-			throw new RuntimeException("Failed to load restaurant data: " + filename, e);
-		}
-	};
+		loadTelepointData(filename, japan, "restaurant", GMesh::addRestaurant);
+	}
 
 	public static void loadRetailData(String filename, Country japan) throws FactoryException {
-		CoordinateReferenceSystem sourceCRS = CRS.decode("EPSG:4301"); // Replace <sourceCRSCode> with your original CRS code
+		loadTelepointData(filename, japan, "retail", GMesh::addRetail);
+	}
+
+	/**
+	 * Reads a Telepoint file as CSV, in file order, and adds each row whose admin code is a city of {@code japan}
+	 * to that city's third-level mesh. A field may be quoted and hold commas: city_retail.csv has 666 such rows,
+	 * with the comma in DNKN. Splitting on every comma moved their admin code out of column 7, so they were
+	 * dropped without a word (record 19 of the V3.3 plain steps). A row that does not have exactly 22 fields (a
+	 * blank line has one) or whose LON or LAT is not a number stops the load, naming the row; a short row used to
+	 * be skipped and a long one read shifted. A load that stops leaves the shops of the rows before it in place.
+	 */
+	private static void loadTelepointData(String filename, Country japan, String kind,
+			BiConsumer<GMesh, Facility> add) throws FactoryException {
+		CoordinateReferenceSystem sourceCRS = CRS.decode("EPSG:4301"); // Tokyo datum, as Telepoint gives it
 		CoordinateReferenceSystem targetCRS = CRS.decode("EPSG:4326");
 		MathTransform transform = CRS.findMathTransform(sourceCRS, targetCRS, true);
 
 		GeometryFactory geometryFactory = (GeometryFactory) JTSFactoryFinder.getGeometryFactory();
-		// restaurant data from TelePointDB 2018
-		try(BufferedReader br = new BufferedReader((new FileReader(filename)));){
-			String line;
-			br.readLine();
-			while((line = br.readLine()) != null){
-				String[] items = line.split(",");
-				if (items.length < 22) {
-					System.err.println("DataAccessor.loadRetailData: skipping short row (" + items.length + " cols)");
+
+		// RFC4180 is DEFAULT except that a blank line is a record (of one field), so it fails the field count.
+		try (CSVParser parser = CSVParser.parse(Paths.get(filename), StandardCharsets.UTF_8, CSVFormat.RFC4180)) {
+			boolean header = true;
+			for (CSVRecord row : parser) {
+				if (header) {
+					header = false;
 					continue;
 				}
-				String gcode = items[7];  // admin code (Telepoint uses 4-digit for prefs 01-09)
+				if (row.size() != TELEPOINT_FIELDS) {
+					throw new IllegalArgumentException("row " + row.getRecordNumber() + " (the header is row 1): expected "
+							+ TELEPOINT_FIELDS + " fields, got " + row.size());
+				}
+				String gcode = row.get(7);  // admin code (Telepoint uses 4-digit for prefs 01-09)
 				if (gcode.length() == 4 && Character.isDigit(gcode.charAt(0))) {
 					gcode = "0" + gcode;
 				}
-				double lon = Double.parseDouble(items[20]);
-				double lat = Double.parseDouble(items[21]);
+				double lon;
+				double lat;
+				try {
+					lon = Double.parseDouble(row.get(20));
+					lat = Double.parseDouble(row.get(21));
+				} catch (NumberFormatException e) {
+					throw new IllegalArgumentException("row " + row.getRecordNumber()
+							+ " (the header is row 1): LON or LAT is not a number", e);
+				}
 
 				Point point = geometryFactory.createPoint(new Coordinate(lat, lon));
 				// Transform point to the target CRS
@@ -273,14 +258,14 @@ public class DataAccessor {
 					GMesh gmesh = city.hasMesh(mcode) ? city.getMesh(mcode) : new GMesh(mesh);
 					double capacity = 10000;
 					Facility fac = new Facility(0, transformedLon, transformedLat, gcode, capacity);
-					gmesh.addRetail(fac);
+					add.accept(gmesh, fac);
 					city.addMesh(gmesh);
 				}
-			};
+			}
 		} catch (Exception e) {
-			throw new RuntimeException("Failed to load retail data: " + filename, e);
+			throw new RuntimeException("Failed to load " + kind + " data: " + filename, e);
 		}
-	};
+	}
 
 	public static int loadZenrinTatemono(String filename, Country japan, int scale){
 		try (BufferedReader br = new BufferedReader(new FileReader(filename));){

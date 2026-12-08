@@ -107,6 +107,39 @@ public class BusStopsTest {
 	}
 
 	@Test
+	public void a_zip_with_no_stops_stops_the_run(@TempDir Path tmp) throws IOException {
+		// The prefecture XML is there but carries no <gml:pos>: every bus trip would be closed.
+		Path busDir = tmp.resolve("bus_stop_empty");
+		writeBusStopZip(busDir.resolve("P11-22_13_GML.zip"), "P11-22_13_GML/P11-22_13.xml", List.of());
+
+		IllegalStateException ex = assertThrows(
+				IllegalStateException.class,
+				() -> BusStops.load(busDir, List.of("13")));
+		assertTrue(ex.getMessage().contains("P11-22_13_GML.zip"),
+				"Expected the archive name in the message, got: " + ex.getMessage());
+	}
+
+	@Test
+	public void a_zip_without_the_prefecture_xml_stops_the_run(@TempDir Path tmp) throws IOException {
+		// P11-22_13_GML.zip holding only another prefecture's XML must not load that prefecture's stops as 13's.
+		Path busDir = tmp.resolve("bus_stop_wrong_entry");
+		writeBusStopZip(busDir.resolve("P11-22_13_GML.zip"), "P11-22_14_GML/P11-22_14.xml", List.of(
+				new double[]{35.4500000, 139.6300000}));
+
+		IllegalStateException ex = assertThrows(
+				IllegalStateException.class,
+				() -> BusStops.load(busDir, List.of("13")));
+		assertTrue(ex.getMessage().contains("P11-22_13_GML.zip") && ex.getMessage().contains("P11-22_13.xml"),
+				"Expected the archive and the missing entry name in the message, got: " + ex.getMessage());
+
+		// The entry may sit at the archive root (as in the engine fixture) or in a folder (as in the MLIT download).
+		Path rootDir = tmp.resolve("bus_stop_root_entry");
+		writeBusStopZip(rootDir.resolve("P11-22_13_GML.zip"), "P11-22_13.xml", List.of(
+				new double[]{35.6800000, 139.7400000}));
+		assertEquals(1, BusStops.load(rootDir, List.of("13")).size());
+	}
+
+	@Test
 	public void missing_bus_stop_file_stops_the_run(@TempDir Path tmp) throws IOException {
 		Path emptyBusDir = tmp.resolve("missing_bus_dir");
 		Files.createDirectories(emptyBusDir);

@@ -34,10 +34,19 @@ public final class RoadRouteIndex {
 	public static final String ROAD_SEARCH_DISTANCE_KEY = "road.search.distance";
 	public static final double DEFAULT_SEARCH_DISTANCE_M = 3000.0;
 
+	/** Note for a trip kept on straight-line timing because an end has no road node within the search distance. */
+	public static final String NOTE_BEYOND_SNAP = "road_beyond_snap";
+	/** Note for a trip kept on straight-line timing because its two road nodes lie in different road pieces. */
+	public static final String NOTE_ISLAND = "road_island";
+	/** Note for a trip kept on straight-line timing because no directed road path joins its two road nodes. */
+	public static final String NOTE_NO_ROUTE = "road_no_route";
+
 	private static final double CELL_DEG = 0.01; // ~1 km grid cells
 	private static final double MIN_M_PER_DEG_LAT = 110_500.0;
 	private static final int MAX_CACHE_ENTRIES = 2_000_000;
 	private static final Double UNREACHABLE = Double.valueOf(-1.0);
+	// Below this scale A* searches almost as widely as Dijkstra; the link that set it is named in a warning.
+	static final double HEURISTIC_SCALE_WARN_BELOW = 0.5;
 
 	private final int nodeCount;
 	private final double[] nodeLons;
@@ -49,13 +58,44 @@ public final class RoadRouteIndex {
 	private final int[] to;
 	private final int[] next;
 	private final double[] edgeLen;
+	// Weakly connected road piece of each node (link direction ignored), labelled by its smallest node index
+	private final int[] component;
 
 	// Exact consistent planar heuristic parameters
 	private final double mPerDegLonMin;
 	private final double heuristicScale;
+	private final String heuristicScaleWarning;
 
 	private final ThreadLocal<SearchWorkspace> workspaces;
 	private final ConcurrentHashMap<Long, Double> pairCache = new ConcurrentHashMap<>(65_536);
+
+	/**
+	 * Result of one road routing: {@code routeM} when a route was found, otherwise the note
+	 * ({@link #NOTE_BEYOND_SNAP}, {@link #NOTE_ISLAND} or {@link #NOTE_NO_ROUTE}) that says why not.
+	 */
+	public static final class Outcome {
+		private static final Outcome BEYOND_SNAP = new Outcome(null, NOTE_BEYOND_SNAP);
+		private static final Outcome ISLAND = new Outcome(null, NOTE_ISLAND);
+		private static final Outcome NO_ROUTE = new Outcome(null, NOTE_NO_ROUTE);
+
+		private final Double routeM;
+		private final String fallbackNote;
+
+		private Outcome(Double routeM, String fallbackNote) {
+			this.routeM = routeM;
+			this.fallbackNote = fallbackNote;
+		}
+
+		/** {@code route_m} in metres, or {@code null} when the trip keeps straight-line timing. */
+		public Double routeM() {
+			return routeM;
+		}
+
+		/** The note naming why no route was found, or {@code null} when {@link #routeM()} is set. */
+		public String fallbackNote() {
+			return fallbackNote;
+		}
+	}
 
 	private static final class SearchWorkspace {
 		final double[] gCost;
@@ -95,13 +135,19 @@ public final class RoadRouteIndex {
 		}
 	}
 
+	/** Names a directed edge for a warning (link ID and node IDs), looked up only when a warning is written. */
+	private interface EdgeNamer {
+		String name(int from, int to, double length);
+	}
+
 	private RoadRouteIndex(
 			double[] nodeLons,
 			double[] nodeLats,
 			int[] edgeFrom,
 			int[] edgeTo,
 			double[] edgeWeight,
-			int edgeCount) {
+			int edgeCount,
+			EdgeNamer edgeNamer) {
 		this.nodeCount = nodeLons.length;
 		this.nodeLons = nodeLons;
 		this.nodeLats = nodeLats;
@@ -139,6 +185,8 @@ public final class RoadRouteIndex {
 		this.edgeLen = new double[edgeCount];
 
 		double minRatio = 1.0;
+		int worstEdge = -1;
+		double worstPlanar = 0.0;
 		for (int e = 0; e < edgeCount; e++) {
 			int u = edgeFrom[e];
 			int v = edgeTo[e];
@@ -155,12 +203,58 @@ public final class RoadRouteIndex {
 				double ratio = len / planar;
 				if (ratio < minRatio) {
 					minRatio = ratio;
+					worstEdge = e;
+					worstPlanar = planar;
 				}
 			}
 		}
 		this.heuristicScale = Math.max(0.0, Math.min(1.0, minRatio * 0.999999));
+		if (this.heuristicScale < HEURISTIC_SCALE_WARN_BELOW && worstEdge >= 0) {
+			double worstLen = edgeWeight[worstEdge];
+			this.heuristicScaleWarning = String.format(Locale.ROOT,
+					"RoadRouteIndex: A* heuristic scale %.6f (below %.1f) set by road link %s: length %.1f m"
+							+ " over a planar chord of %.1f m. Routes stay exact, but each uncached search"
+							+ " visits nearly as many nodes as Dijkstra.",
+					this.heuristicScale, HEURISTIC_SCALE_WARN_BELOW,
+					edgeNamer.name(edgeFrom[worstEdge], edgeTo[worstEdge], worstLen), worstLen, worstPlanar);
+			System.err.println("WARNING " + this.heuristicScaleWarning);
+		} else {
+			this.heuristicScaleWarning = null;
+		}
+		this.component = weakComponents(nodeCount, edgeFrom, edgeTo, edgeCount);
 		final int nNodes = this.nodeCount;
 		this.workspaces = ThreadLocal.withInitial(() -> new SearchWorkspace(nNodes));
+	}
+
+	private static int[] weakComponents(int nodeCount, int[] edgeFrom, int[] edgeTo, int edgeCount) {
+		int[] parent = new int[nodeCount];
+		for (int i = 0; i < nodeCount; i++) {
+			parent[i] = i;
+		}
+		for (int e = 0; e < edgeCount; e++) {
+			int a = findRoot(parent, edgeFrom[e]);
+			int b = findRoot(parent, edgeTo[e]);
+			if (a != b) {
+				parent[Math.max(a, b)] = Math.min(a, b);
+			}
+		}
+		for (int i = 0; i < nodeCount; i++) {
+			parent[i] = findRoot(parent, i);
+		}
+		return parent;
+	}
+
+	private static int findRoot(int[] parent, int x) {
+		int root = x;
+		while (parent[root] != root) {
+			root = parent[root];
+		}
+		while (parent[x] != root) {
+			int next = parent[x];
+			parent[x] = root;
+			x = next;
+		}
+		return root;
 	}
 
 	private static int cellCoord(double deg) {
@@ -279,11 +373,32 @@ public final class RoadRouteIndex {
 			}
 		}
 
-		return new RoadRouteIndex(lons, lats, fromArr, toArr, wArr, eCount);
+		return new RoadRouteIndex(lons, lats, fromArr, toArr, wArr, eCount, (from, to, length) -> {
+			String fromId = nodes.get(from).getNodeID();
+			String toId = nodes.get(to).getNodeID();
+			for (Link link : links) {
+				String tail = link.getTailNode().getNodeID();
+				String head = link.getHeadNode().getNodeID();
+				boolean forward = tail.equals(fromId) && head.equals(toId);
+				boolean backward = !link.isOneWay() && tail.equals(toId) && head.equals(fromId);
+				if ((forward || backward) && link.getLength() == length) {
+					return link.getLinkID() + " (node " + fromId + " -> node " + toId + ")";
+				}
+			}
+			return "(node " + fromId + " -> node " + toId + ")";
+		});
 	}
 
 	public int nodeCount() {
 		return nodeCount;
+	}
+
+	double heuristicScale() {
+		return heuristicScale;
+	}
+
+	String heuristicScaleWarning() {
+		return heuristicScaleWarning;
 	}
 
 	/**
@@ -340,24 +455,41 @@ public final class RoadRouteIndex {
 			double destLon,
 			double destLat,
 			double maxSnapM) {
+		return route(origLon, origLat, destLon, destLat, maxSnapM).routeM();
+	}
+
+	/**
+	 * As {@link #routeDistanceM}, also naming why no route was found: {@link #NOTE_BEYOND_SNAP} when either end has
+	 * no road node within {@code maxSnapM}, {@link #NOTE_ISLAND} when the two road nodes lie in different weakly
+	 * connected road pieces, and {@link #NOTE_NO_ROUTE} when they share a piece but no directed path joins them.
+	 */
+	public Outcome route(
+			double origLon,
+			double origLat,
+			double destLon,
+			double destLat,
+			double maxSnapM) {
 		int u = nearestNodeIndex(origLon, origLat, maxSnapM);
 		if (u < 0) {
-			return null;
+			return Outcome.BEYOND_SNAP;
 		}
 		int v = nearestNodeIndex(destLon, destLat, maxSnapM);
 		if (v < 0) {
-			return null;
+			return Outcome.BEYOND_SNAP;
 		}
 		double stretch1 = DistanceUtils.distance(origLon, origLat, nodeLons[u], nodeLats[u]);
 		double stretch2 = DistanceUtils.distance(nodeLons[v], nodeLats[v], destLon, destLat);
 		if (u == v) {
-			return Double.valueOf(stretch1 + stretch2);
+			return new Outcome(Double.valueOf(stretch1 + stretch2), null);
+		}
+		if (component[u] != component[v]) {
+			return Outcome.ISLAND;
 		}
 		Double netLen = shortestNetworkLength(u, v);
 		if (netLen == null) {
-			return null;
+			return Outcome.NO_ROUTE;
 		}
-		return Double.valueOf(stretch1 + netLen.doubleValue() + stretch2);
+		return new Outcome(Double.valueOf(stretch1 + netLen.doubleValue() + stretch2), null);
 	}
 
 	private Double shortestNetworkLength(int src, int dst) {

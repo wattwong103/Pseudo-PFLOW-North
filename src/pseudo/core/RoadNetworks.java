@@ -21,17 +21,28 @@ import org.locationtech.jts.geom.LineString;
 import org.locationtech.jts.geom.MultiLineString;
 import org.locationtech.jts.io.WKTReader;
 
+import jp.ac.ut.csis.pflow.geom2.DistanceUtils;
 import jp.ac.ut.csis.pflow.routing4.res.DrmLink;
+import jp.ac.ut.csis.pflow.routing4.res.Link;
 import jp.ac.ut.csis.pflow.routing4.res.Network;
 import jp.ac.ut.csis.pflow.routing4.res.Node;
 
 /**
  * Multi-prefecture DRM road network loader joining shared border nodes by node ID
  * and deduplicating shared boundary link GIDs (V3.3 Stage S3 Task 9).
+ *
+ * <p>Copies must agree: a repeated link GID with other end nodes or another length, or a repeated node ID more than
+ * {@link #NODE_COORD_TOL_M} from its first copy, stops the load naming both rows. In drm_11..14 (checked 2026-12-08)
+ * all 11,433,145 repeated GID rows agree exactly on end nodes and length, and all 27,783,889 repeated node copies
+ * have identical coordinates.
  */
 public final class RoadNetworks {
 
 	public static final String PREFS_KEY_PREFIX = "road.prefs.";
+	/** Largest distance between two copies of one node ID (one unit in the 7th decimal of a degree is ~1 cm). */
+	static final double NODE_COORD_TOL_M = 0.05;
+	/** Largest difference between the lengths of two copies of one link GID (lengths are whole metres). */
+	static final double LINK_LENGTH_TOL_M = 0.0;
 
 	private RoadNetworks() {
 	}
@@ -132,8 +143,10 @@ public final class RoadNetworks {
 		WKTReader wktReader = new WKTReader();
 		double[] endpoints = new double[4];
 
+		List<Path> loaded = new ArrayList<>(files.size());
 		for (Path file : files) {
-			loadFileInto(file, network, wktReader, endpoints);
+			loadFileInto(file, loaded, network, wktReader, endpoints);
+			loaded.add(file);
 		}
 		if (!network.isEmpty()) {
 			// Eagerly build the JTS STRtree spatial index before any multi-threaded queryNode calls.
@@ -144,6 +157,7 @@ public final class RoadNetworks {
 
 	private static void loadFileInto(
 			Path file,
+			List<Path> earlierFiles,
 			Network network,
 			WKTReader wktReader,
 			double[] endpoints) {
@@ -161,10 +175,9 @@ public final class RoadNetworks {
 							"Malformed DRM row (missing tab separator) in " + file + " at line " + lineNo);
 				}
 				String gid = record.substring(0, tab0);
-				// Deduplicate shared boundary links before parsing WKT or mutating node adjacency lists.
-				if (network.getLink(gid) != null) {
-					continue;
-				}
+				// A shared boundary link is checked against its first copy, then skipped before it touches
+				// node adjacency lists.
+				Link firstCopy = network.getLink(gid);
 
 				String[] items = record.split("\t", -1);
 				if (items.length < 13) {
@@ -205,6 +218,13 @@ public final class RoadNetworks {
 				double p1x = endpoints[2];
 				double p1y = endpoints[3];
 
+				checkNodeCopy(network, src, p0x, p0y, file, lineNo, earlierFiles);
+				checkNodeCopy(network, tgt, p1x, p1y, file, lineNo, earlierFiles);
+				if (firstCopy != null) {
+					checkLinkCopy(firstCopy, gid, src, tgt, length, file, lineNo, earlierFiles);
+					continue;
+				}
+
 				boolean oneway = DrmLink.isOneway(regcd);
 				Node n0;
 				Node n1;
@@ -223,6 +243,80 @@ public final class RoadNetworks {
 		} catch (IOException e) {
 			throw new UncheckedIOException("Failed reading road network file " + file + " at line " + lineNo, e);
 		}
+	}
+
+	private static void checkNodeCopy(
+			Network network,
+			String nodeId,
+			double lon,
+			double lat,
+			Path file,
+			long lineNo,
+			List<Path> earlierFiles) {
+		Node first = network.getNode(nodeId);
+		if (first == null || (first.getLon() == lon && first.getLat() == lat)) {
+			return;
+		}
+		double gapM = DistanceUtils.distance(first.getLon(), first.getLat(), lon, lat);
+		if (gapM > NODE_COORD_TOL_M) {
+			throw new IllegalArgumentException(String.format(Locale.ROOT,
+					"Road node %s is at (%.7f, %.7f) in %s at line %d but at (%.7f, %.7f) in %s:"
+							+ " %.2f m apart, more than %.2f m",
+					nodeId, lon, lat, file, lineNo, first.getLon(), first.getLat(),
+					firstRowWith(earlierFiles, file, lineNo, nodeId, 1, 2), gapM, NODE_COORD_TOL_M));
+		}
+	}
+
+	private static void checkLinkCopy(
+			Link first,
+			String gid,
+			String src,
+			String tgt,
+			int length,
+			Path file,
+			long lineNo,
+			List<Path> earlierFiles) {
+		String a = first.getTailNode().getNodeID();
+		String b = first.getHeadNode().getNodeID();
+		boolean sameEnds = (a.equals(src) && b.equals(tgt)) || (a.equals(tgt) && b.equals(src));
+		if (sameEnds && Math.abs(first.getLength() - length) <= LINK_LENGTH_TOL_M) {
+			return;
+		}
+		throw new IllegalArgumentException(String.format(Locale.ROOT,
+				"Road link GID %s repeats with other %s: %s at line %d has nodes %s-%s and length %d m,"
+						+ " but %s has nodes %s-%s and length %.0f m",
+				gid, sameEnds ? "length" : "end nodes", file, lineNo, src, tgt, length,
+				firstRowWith(earlierFiles, file, lineNo, gid, 0), a, b, first.getLength()));
+	}
+
+	/**
+	 * Names the first row (file and line) whose column {@code columns[k]} equals {@code key}, searching the earlier
+	 * files and then {@code file} before {@code beforeLine}. Only called to word an error.
+	 */
+	private static String firstRowWith(List<Path> earlierFiles, Path file, long beforeLine, String key, int... columns) {
+		List<Path> search = new ArrayList<>(earlierFiles);
+		search.add(file);
+		for (Path candidate : search) {
+			long lineNo = 0L;
+			try (BufferedReader br = Files.newBufferedReader(candidate, StandardCharsets.UTF_8)) {
+				String record;
+				while ((record = br.readLine()) != null) {
+					lineNo++;
+					if (candidate.equals(file) && lineNo >= beforeLine) {
+						break;
+					}
+					String[] items = record.split("\t", 4);
+					for (int col : columns) {
+						if (col < items.length && items[col].equals(key)) {
+							return candidate + " at line " + lineNo;
+						}
+					}
+				}
+			} catch (IOException e) {
+				throw new UncheckedIOException("Failed reading road network file " + candidate, e);
+			}
+		}
+		return "an earlier row";
 	}
 
 	private static void parseWktEndpoints(

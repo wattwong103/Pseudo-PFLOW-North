@@ -54,9 +54,15 @@ public class RoadTimeTest {
 
 	private static String drmRow(String gid, String src, String tgt, int length,
 			double x0, double y0, double x1, double y1) {
+		return drmRow(gid, src, tgt, length, 1, x0, y0, x1, y1);
+	}
+
+	/** {@code regcd} 1 is two-way; 4 is one-way from src to tgt (DrmLink.ROAD_ONEWAY). */
+	private static String drmRow(String gid, String src, String tgt, int length, int regcd,
+			double x0, double y0, double x1, double y1) {
 		return String.format(
-				"%s\t%s\t%s\t%d\t2\t2\t1\t4\t0\t0\t0\t0\tLINESTRING (%.7f %.7f, %.7f %.7f)\n",
-				gid, src, tgt, length, x0, y0, x1, y1);
+				"%s\t%s\t%s\t%d\t2\t2\t%d\t4\t0\t0\t0\t0\tLINESTRING (%.7f %.7f, %.7f %.7f)\n",
+				gid, src, tgt, length, regcd, x0, y0, x1, y1);
 	}
 
 	private static Path writeModeTable(
@@ -305,7 +311,9 @@ public class RoadTimeTest {
 				country, driverOnly, p, BusStops.of(List.of()), RailNetwork.of(new Network(true, false)), road);
 		TripGenerator.PlainRunResult res = TripGenerator.generatePlain(rf, p, 1L, country, driverOnly, -1, gen);
 
-		assertEquals(2L, res.failureCounts().noteCount("13101", "road_no_route"));
+		assertEquals(2L, res.failureCounts().noteCount("13101", "road_beyond_snap"));
+		assertEquals(0L, res.failureCounts().noteCount("13101", "road_island"));
+		assertEquals(0L, res.failureCounts().noteCount("13101", "road_no_route"));
 
 		double straight = DistanceUtils.distance(oLon, oLat, dLon, dLat);
 		long expectedDur = (long) (straight / Speed.get(ETransport.CAR, p));
@@ -317,6 +325,95 @@ public class RoadTimeTest {
 			long dur = Long.parseLong(cols[5]) - Long.parseLong(cols[4]);
 			assertEquals(expectedDur, dur);
 		}
+	}
+
+	@Test
+	public void an_end_snapped_to_a_road_island_is_counted_apart_from_no_route(@TempDir Path tmp)
+			throws IOException {
+		// Main link N1 (139.7000, 35.6500) -- N2 (139.7050, 35.6500); island link N3 (139.7300, 35.6500) --
+		// N4 (139.7350, 35.6500), joined to nothing. Home snaps to N1 and work to N3 (both within 3000 m).
+		Path netDir = tmp.resolve("network_island");
+		Files.createDirectories(netDir);
+		Files.writeString(netDir.resolve("drm_13.tsv"),
+				drmRow("L1", "N1", "N2", 500, 139.7000000, 35.6500000, 139.7050000, 35.6500000)
+						+ drmRow("L2", "N3", "N4", 500, 139.7300000, 35.6500000, 139.7350000, 35.6500000),
+				StandardCharsets.UTF_8);
+		RoadRouteIndex road = RoadRouteIndex.of(RoadNetworks.load(netDir, List.of("13")));
+
+		RoundTrip rt = runDriverRoundTrip(tmp, "island", road,
+				139.7005000, 35.6500000, 139.7305000, 35.6500000);
+
+		assertEquals(2L, rt.res.failureCounts().noteCount("13101", "road_island"));
+		assertEquals(0L, rt.res.failureCounts().noteCount("13101", "road_beyond_snap"));
+		assertEquals(0L, rt.res.failureCounts().noteCount("13101", "road_no_route"));
+		assertEquals(3, rt.trips.size());
+		for (int i = 1; i <= 2; i++) {
+			assertEquals("", rt.trips.get(i).split(",", -1)[9], "route_m must stay empty on an island trip");
+		}
+	}
+
+	@Test
+	public void a_one_way_link_without_a_way_back_is_counted_as_no_route(@TempDir Path tmp) throws IOException {
+		// One-way link N1 (139.7400, 35.6800) -> N2 (139.7600, 35.6800), 2400 m: the way out is routed,
+		// the way back (same road piece, no directed path) keeps straight-line timing under road_no_route.
+		Path netDir = tmp.resolve("network_one_way");
+		Files.createDirectories(netDir);
+		Files.writeString(netDir.resolve("drm_13.tsv"),
+				drmRow("L1", "N1", "N2", 2400, 4, 139.7400000, 35.6800000, 139.7600000, 35.6800000),
+				StandardCharsets.UTF_8);
+		RoadRouteIndex road = RoadRouteIndex.of(RoadNetworks.load(netDir, List.of("13")));
+
+		RoundTrip rt = runDriverRoundTrip(tmp, "one_way", road,
+				139.7400000, 35.6800000, 139.7600000, 35.6800000);
+
+		assertEquals(1L, rt.res.failureCounts().noteCount("13101", "road_no_route"));
+		assertEquals(0L, rt.res.failureCounts().noteCount("13101", "road_island"));
+		assertEquals(0L, rt.res.failureCounts().noteCount("13101", "road_beyond_snap"));
+		assertEquals(3, rt.trips.size());
+		assertEquals("2400.0", rt.trips.get(1).split(",", -1)[9]);
+		assertEquals("", rt.trips.get(2).split(",", -1)[9]);
+	}
+
+	private static final class RoundTrip {
+		final TripGenerator.PlainRunResult res;
+		final List<String> trips;
+
+		RoundTrip(TripGenerator.PlainRunResult res, List<String> trips) {
+			this.res = res;
+			this.trips = trips;
+		}
+	}
+
+	/** One driver, home -> work -> home, on a driver-only mode table, timed on {@code road}. */
+	private static RoundTrip runDriverRoundTrip(Path tmp, String tag, RoadRouteIndex road,
+			double oLon, double oLat, double dLon, double dLat) throws IOException {
+		Path runDir = tmp.resolve("run_" + tag);
+		Files.createDirectories(runDir);
+		Files.writeString(runDir.resolve("run_facts.start.json"), "{\"clean\":true}\n", StandardCharsets.UTF_8);
+		Properties p = baseProps(runDir, true);
+		RunFolder rf = RunFolder.open(p);
+
+		Country country = singleCityCountry();
+		ModeAccessor driverOnly = new ModeAccessor(
+				writeModeTable(tmp.resolve("driver_" + tag + ".csv"), 0, 0, 1.0, 0, 0).toString());
+		long pid = 13101000000101L;
+		PersonsTableAccessor.writeHouseholds(rf.householdsFile("13101"), List.of(
+				new HouseholdRow("13101_1", "13101", oLon, oLat, 16, 1, 1)));
+		PersonsTableAccessor.writePersons(rf.personsFile("13101"), List.of(
+				new PersonRow(pid, "13101_1", "13101", 35, 1, 35, "head", 21, 1, 0,
+						"work", dLon, dLat, "13101", 1.0)));
+		ActivityHandoffAccessor.write(
+				rf.activitiesFile(1L, "13101"),
+				rf.daysInFile(1L, "13101"),
+				List.of(new PersonDayInput(pid, 21, 0, List.of(
+						new ActivityRow(pid, 1, 0L, 1, oLon, oLat, "home", 0),
+						new ActivityRow(pid, 2, 32400L, 2, dLon, dLat, "work", 0),
+						new ActivityRow(pid, 3, 64800L, 1, oLon, oLat, "home", 0)))));
+
+		TripGenerator gen = new TripGenerator(
+				country, driverOnly, p, BusStops.of(List.of()), RailNetwork.of(new Network(true, false)), road);
+		TripGenerator.PlainRunResult res = TripGenerator.generatePlain(rf, p, 1L, country, driverOnly, -1, gen);
+		return new RoundTrip(res, Files.readAllLines(rf.plainTablesDir(1L).resolve("trips/13/trips_13101.csv")));
 	}
 
 	@Test

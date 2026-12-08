@@ -147,7 +147,8 @@ public final class BusStops {
 
 	/**
 	 * Load {@code P11-22_<pref>_GML.zip} for every listed prefecture from {@code busStopDir}.
-	 * Stops loudly if any required archive is missing, unreadable, or lacks a GML XML entry (register R9).
+	 * Stops loudly if any required archive is missing, unreadable, lacks its {@code P11-22_<pref>.xml} entry, or
+	 * holds no {@code <gml:pos>} stop (register R9).
 	 */
 	public static BusStops load(Path busStopDir, List<String> prefs) {
 		Objects.requireNonNull(busStopDir, "busStopDir");
@@ -161,33 +162,40 @@ public final class BusStops {
 			normalized.add(normalizePref(pref));
 		}
 
-		List<Path> zipFiles = new ArrayList<>(normalized.size());
+		Map<String, Path> zipFiles = new LinkedHashMap<>(normalized.size() * 2);
 		for (String pref : normalized) {
 			Path zipPath = busStopDir.resolve("P11-22_" + pref + "_GML.zip");
 			if (!Files.isRegularFile(zipPath)) {
 				throw new IllegalStateException("Missing bus-stop file: " + zipPath);
 			}
-			zipFiles.add(zipPath);
+			zipFiles.put(pref, zipPath);
 		}
 
 		Map<String, GLonLat> unique = new LinkedHashMap<>();
-		for (Path zipPath : zipFiles) {
-			loadZipInto(zipPath, unique);
+		for (Map.Entry<String, Path> e : zipFiles.entrySet()) {
+			loadZipInto(e.getValue(), e.getKey(), unique);
 		}
 		return new BusStops(new ArrayList<>(unique.values()));
 	}
 
-	private static void loadZipInto(Path zipPath, Map<String, GLonLat> unique) {
+	private static void loadZipInto(Path zipPath, String pref, Map<String, GLonLat> unique) {
+		String prefEntry = "P11-22_" + pref + ".xml";
+		long stopCount = 0L;
 		try (ZipFile zf = new ZipFile(zipPath.toFile(), StandardCharsets.UTF_8)) {
 			List<ZipEntry> xmlEntries = new ArrayList<>();
+			boolean hasPrefEntry = false;
 			for (ZipEntry entry : Collections.list(zf.entries())) {
 				String name = entry.getName();
 				if (!entry.isDirectory() && name.toLowerCase(Locale.ROOT).endsWith(".xml") && !name.contains("KS-META")) {
 					xmlEntries.add(entry);
+					hasPrefEntry |= name.substring(name.lastIndexOf('/') + 1).equalsIgnoreCase(prefEntry);
 				}
 			}
 			if (xmlEntries.isEmpty()) {
 				throw new IllegalStateException("No GML XML entry found in bus-stop archive: " + zipPath);
+			}
+			if (!hasPrefEntry) {
+				throw new IllegalStateException("Bus-stop archive " + zipPath + " has no " + prefEntry + " entry");
 			}
 			xmlEntries.sort(Comparator.comparing(ZipEntry::getName));
 
@@ -214,6 +222,7 @@ public final class BusStops {
 												+ zipPath + "!" + xmlEntry.getName() + ":" + lineNo);
 							}
 							unique.putIfAbsent(pointKey(lon, lat), new GLonLat(lon, lat, null));
+							stopCount++;
 						}
 						if (!matched && line.contains("<gml:pos>")) {
 							throw new IllegalArgumentException(
@@ -224,6 +233,9 @@ public final class BusStops {
 			}
 		} catch (IOException e) {
 			throw new UncheckedIOException("Failed reading bus-stop archive " + zipPath, e);
+		}
+		if (stopCount == 0L) {
+			throw new IllegalStateException("No bus stop (<gml:pos>) found in bus-stop archive: " + zipPath);
 		}
 	}
 

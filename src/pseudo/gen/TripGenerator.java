@@ -432,18 +432,18 @@ public class TripGenerator {
 				boolean noteTripHomeFallback = false;
 				boolean noteRailNoNetworkRoute = false;
 				boolean noteBusClosed = false;
-				boolean noteRoadNoRoute = false;
+				String noteRoadFallback = null;
 
 				if (fixedOpt != null) {
 					double effectiveDist = distance;
 					if (roadRoutes != null) {
-						Double routed = roadRoutes.routeDistanceM(
+						RoadRouteIndex.Outcome routed = roadRoutes.route(
 								oll.getLon(), oll.getLat(), dll.getLon(), dll.getLat(), roadSearchDistanceM);
-						if (routed != null) {
-							chosenRouteM = routed;
-							effectiveDist = routed.doubleValue();
+						if (routed.routeM() != null) {
+							chosenRouteM = routed.routeM();
+							effectiveDist = chosenRouteM.doubleValue();
 						} else {
-							noteRoadNoRoute = true;
+							noteRoadFallback = routed.fallbackNote();
 						}
 					}
 					long dur = DayClock.legDuration(
@@ -739,13 +739,13 @@ public class TripGenerator {
 						double effectiveDist = distance;
 						boolean isRoadMode = nextOption != ModeOption.BUS;
 						if (roadRoutes != null && isRoadMode) {
-							Double routed = roadRoutes.routeDistanceM(
+							RoadRouteIndex.Outcome routed = roadRoutes.route(
 									oll.getLon(), oll.getLat(), dll.getLon(), dll.getLat(), roadSearchDistanceM);
-							if (routed != null) {
-								chosenRouteM = routed;
-								effectiveDist = routed.doubleValue();
+							if (routed.routeM() != null) {
+								chosenRouteM = routed.routeM();
+								effectiveDist = chosenRouteM.doubleValue();
 							} else {
-								noteRoadNoRoute = true;
+								noteRoadFallback = routed.fallbackNote();
 							}
 						}
 						long dur = DayClock.legDuration(
@@ -812,8 +812,8 @@ public class TripGenerator {
 				if (noteBusClosed) {
 					failureCounts.note(gcode, "bus_closed", 1L);
 				}
-				if (noteRoadNoRoute) {
-					failureCounts.note(gcode, "road_no_route", 1L);
+				if (noteRoadFallback != null) {
+					failureCounts.note(gcode, noteRoadFallback, 1L);
 				}
 				if (startsRound) {
 					vehicleRule.leaveHome();

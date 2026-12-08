@@ -3,6 +3,7 @@ package pseudo.core;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -22,6 +23,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import jp.ac.ut.csis.pflow.geom2.DistanceUtils;
 import jp.ac.ut.csis.pflow.geom2.LonLat;
+import jp.ac.ut.csis.pflow.routing4.res.Link;
 import jp.ac.ut.csis.pflow.routing4.res.Network;
 import jp.ac.ut.csis.pflow.routing4.res.Node;
 import pseudo.acs.ActivityHandoffAccessor;
@@ -168,6 +170,66 @@ public class RailNetworkTest {
 		long chordDur = (long) (chord / Speed.get(ETransport.TRAIN, prop));
 		assertEquals(expectedNetDur, durS);
 		assertTrue(durS > chordDur);
+	}
+
+	@Test
+	public void an_empty_rail_file_stops_the_run(@TempDir Path tmp) throws IOException {
+		// An empty railnetwork.tsv would send every rail trip to the straight-line fallback.
+		for (String content : new String[]{"", "\n  \n\n"}) {
+			Path railTsv = tmp.resolve("railnetwork.tsv");
+			Files.writeString(railTsv, content, StandardCharsets.UTF_8);
+			IllegalStateException ex = assertThrows(IllegalStateException.class, () -> RailNetwork.load(railTsv));
+			assertTrue(ex.getMessage().contains("railnetwork.tsv"),
+					"Expected the file name in the message, got: " + ex.getMessage());
+		}
+	}
+
+	@Test
+	public void the_pair_cache_stops_growing_at_its_cap_and_results_do_not_change() {
+		// A straight line of six rail nodes 9001..9006, 1000 m apart (link lengths 1000, 1100, ..., 1400 m).
+		Network line = new Network(false, false);
+		Node[] railNodes = new Node[6];
+		for (int i = 0; i < railNodes.length; i++) {
+			railNodes[i] = new Node(Integer.toString(9001 + i), 139.7000000 + 0.011 * i, 35.6800000);
+		}
+		for (int i = 0; i + 1 < railNodes.length; i++) {
+			double len = 1000.0 + 100.0 * i;
+			line.addLink(new Link("R" + i, railNodes[i], railNodes[i + 1], len, len, len, false));
+		}
+		RailNetwork capped = RailNetwork.of(line, 3);
+		RailNetwork uncapped = RailNetwork.of(line);
+
+		// Stations at the rail node coordinates under different (sequential) IDs.
+		Node[] stations = new Node[railNodes.length];
+		for (int i = 0; i < stations.length; i++) {
+			stations[i] = new Node("ST" + i, railNodes[i].getLon(), railNodes[i].getLat());
+		}
+		int pairs = 0;
+		for (int round = 0; round < 2; round++) {
+			for (int i = 0; i < stations.length; i++) {
+				for (int j = 0; j < stations.length; j++) {
+					if (i == j) {
+						continue;
+					}
+					double expected = 0.0;
+					for (int k = Math.min(i, j); k < Math.max(i, j); k++) {
+						expected += 1000.0 + 100.0 * k;
+					}
+					Double c = capped.distance(stations[i], stations[j]);
+					Double u = uncapped.distance(stations[i], stations[j]);
+					assertNotNull(c);
+					assertEquals(expected, c.doubleValue(), 1e-9);
+					assertEquals(u, c);
+					assertTrue(capped.cachedPairCount() <= 3,
+							"Pair cache grew past its cap of 3: " + capped.cachedPairCount());
+					if (round == 0) {
+						pairs++;
+					}
+				}
+			}
+		}
+		assertEquals(3, capped.cachedPairCount());
+		assertEquals(pairs, uncapped.cachedPairCount());
 	}
 
 	@Test

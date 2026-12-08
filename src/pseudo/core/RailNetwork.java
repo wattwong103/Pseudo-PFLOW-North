@@ -38,6 +38,7 @@ public final class RailNetwork {
 	public static final double STATION_SNAP_MAX_M = 3000.0;
 	private static final double ID_COORD_MATCH_TOL_M = 1.0;
 	private static final double CELL_DEG = 0.02; // ~2 km grid cells
+	private static final int MAX_CACHE_ENTRIES = 2_000_000;
 	private static final Double UNREACHABLE = Double.valueOf(-1.0);
 
 	private final int nodeCount;
@@ -54,8 +55,10 @@ public final class RailNetwork {
 	private final double[] edgeLen;
 
 	private final ConcurrentHashMap<Long, Double> pairCache = new ConcurrentHashMap<>();
+	private final int maxCacheEntries;
 
 	private RailNetwork(
+			int maxCacheEntries,
 			String[] nodeIds,
 			double[] nodeLons,
 			double[] nodeLats,
@@ -63,6 +66,7 @@ public final class RailNetwork {
 			int[] edgeTo,
 			double[] edgeWeight,
 			int edgeCount) {
+		this.maxCacheEntries = maxCacheEntries;
 		this.nodeCount = nodeIds.length;
 		this.nodeIds = nodeIds;
 		this.nodeLons = nodeLons;
@@ -114,6 +118,14 @@ public final class RailNetwork {
 	 * Wrap an already-loaded {@link Network} into an immutable thread-safe {@link RailNetwork}.
 	 */
 	public static RailNetwork of(Network network) {
+		return of(network, MAX_CACHE_ENTRIES);
+	}
+
+	/**
+	 * As {@link #of(Network)}, storing at most about {@code maxCacheEntries} station pairs; pairs past the cap are
+	 * computed on every call and not stored, so results do not depend on the cap.
+	 */
+	static RailNetwork of(Network network, int maxCacheEntries) {
 		Objects.requireNonNull(network, "network");
 		List<Node> nodes = new ArrayList<>(network.listNodes());
 		nodes.sort(Comparator.comparing(Node::getNodeID));
@@ -170,13 +182,13 @@ public final class RailNetwork {
 				eCount++;
 			}
 		}
-		return new RailNetwork(ids, lons, lats, fromArr, toArr, wArr, eCount);
+		return new RailNetwork(maxCacheEntries, ids, lons, lats, fromArr, toArr, wArr, eCount);
 	}
 
 	/**
 	 * Load {@code railnetwork.tsv} from disk, supporting both the 9-column WKT format used by
 	 * {@code data/network/railnetwork.tsv} and the 15-column WKB format of {@link CsvRailwayLoader}.
-	 * Stops loudly if the file is missing or malformed.
+	 * Stops loudly if the file is missing, malformed or has no links.
 	 */
 	public static RailNetwork load(Path railFile) {
 		Objects.requireNonNull(railFile, "railFile");
@@ -198,7 +210,7 @@ public final class RailNetwork {
 		}
 
 		if (firstDataLine == null) {
-			return of(new Network(true, false));
+			throw new IllegalStateException("Empty rail network file (no links): " + railFile);
 		}
 
 		String[] probe = firstDataLine.split("\t", -1);
@@ -206,13 +218,20 @@ public final class RailNetwork {
 			try {
 				Network net = new CsvRailwayLoader(
 						railFile.toFile(), false, ICsvNetworkLoader.Delimiter.TSV).load();
-				return of(net);
+				return requireLinks(of(net), railFile);
 			} catch (NetworkLoadingException e) {
 				throw new IllegalStateException("Failed loading 15-column rail network " + railFile, e);
 			}
 		}
 
-		return loadNineColumnWktTsv(railFile);
+		return requireLinks(loadNineColumnWktTsv(railFile), railFile);
+	}
+
+	private static RailNetwork requireLinks(RailNetwork rail, Path railFile) {
+		if (rail.nodeCount() == 0 || rail.to.length == 0) {
+			throw new IllegalStateException("Empty rail network file (no links): " + railFile);
+		}
+		return rail;
 	}
 
 	private static RailNetwork loadNineColumnWktTsv(Path railFile) {
@@ -279,6 +298,10 @@ public final class RailNetwork {
 
 	public int nodeCount() {
 		return nodeCount;
+	}
+
+	int cachedPairCount() {
+		return pairCache.size();
 	}
 
 	private int resolveStation(Node station) {
@@ -357,7 +380,9 @@ public final class RailNetwork {
 		if (cached == null) {
 			double computed = runDijkstra(u, v);
 			cached = computed < 0.0 ? UNREACHABLE : Double.valueOf(computed);
-			pairCache.putIfAbsent(key, cached);
+			if (pairCache.size() < maxCacheEntries) {
+				pairCache.putIfAbsent(key, cached);
+			}
 		}
 		return cached.doubleValue() < 0.0 ? null : cached;
 	}

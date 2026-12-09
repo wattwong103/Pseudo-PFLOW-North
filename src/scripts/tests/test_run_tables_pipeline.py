@@ -2580,6 +2580,186 @@ def test_reuse_still_refuses_a_step_1_to_3_setting_that_differs_beside_a_limit(t
         assert not dst.exists()
 
 
+def test_a_setting_key_that_would_not_read_back_as_itself_is_refused_before_any_folder_is_made(tmp_path):
+    """pipeline.properties holds each key as it is. A key that decodes to a line break (or any other character
+    Java's Properties.load or parse_properties_file treat specially) would be written as other settings than the
+    ones a --reuse-from start compared: limit.no_destination\\=5\\nschool.max.distance=3000 is one exempt
+    limit.* key when compared, and two lines, school.max.distance=3000 among them, when Java and the release read
+    the file (Codex review of PR #46, HIGH). Every key must be letters, digits, '.', '_' or '-', as every key in
+    config.properties is, and a run with any other key stops before its folder is made."""
+    repo = _init_git_repo(tmp_path / "repo_key_rule")
+    src = _populate_step1to3_run_folder(
+        tmp_path / "src_key_rule", repo,
+        overrides={"school.max.distance": "5000", "limit.no_destination": "25"},
+    )
+
+    # 1) Codex's payload through --config, after school.max.distance so that its second line would win; and the
+    # same payload under the road.prefs. prefix, which the trip-step rule exempts in the same way.
+    for idx, payload in enumerate((
+        "limit.no_destination\\=5\\nschool.max.distance=3000",
+        "road.prefs.13\\=11\\nschool.max.distance=3000",
+    )):
+        cfg = tmp_path / f"injected_{idx}.properties"
+        cfg.write_text(f"school.max.distance=5000\n{payload}\n", encoding="utf-8")
+        dst = tmp_path / f"dst_injected_cfg_{idx}"
+        with pytest.raises(ValueError, match=r"Refusing setting key .*school\.max\.distance.* from --config"):
+            run_tables_pipeline.start(dst, repo, 1, 1, 0.5, "plain", base_config=cfg, reuse_from=src)
+        assert not dst.exists()
+
+        # A start without --reuse-from is refused too: its pipeline.properties would not hold what it records.
+        plain_dst = tmp_path / f"dst_injected_plain_{idx}"
+        with pytest.raises(ValueError, match=r"Refusing setting key"):
+            run_tables_pipeline.start(plain_dst, repo, 1, 1, 0.5, "plain", base_config=cfg)
+        assert not plain_dst.exists()
+
+    # 2) The same key through --set, and other keys that would not read back as themselves.
+    for idx, key in enumerate((
+        "limit.no_destination=5\nschool.max.distance",
+        "limit.no_destination\n",
+        "limit.no_destination\r",
+        "limit.no_destination\u2028",
+        "limit.no destination",
+        "limit.no_destination:5",
+        "limit.no\tdestination",
+        "limit.#no_destination",
+        "limit.no\\destination",
+        "limit.n\u00f6_destination",
+        "",
+    )):
+        dst = tmp_path / f"dst_bad_key_{idx}"
+        with pytest.raises(ValueError, match=r"Refusing setting key .* from --set"):
+            run_tables_pipeline.start(
+                dst, repo, 1, 1, 0.5, "plain",
+                overrides={"school.max.distance": "5000", key: "3000"}, reuse_from=src,
+            )
+        assert not dst.exists()
+
+    # 3) The CLI stops on it before writing anything.
+    cli_dst = tmp_path / "dst_bad_key_cli"
+    rc = run_tables_pipeline.main([
+        "--run-dir", str(cli_dst),
+        "--repo", str(repo),
+        "--population-seed", "1",
+        "--run-number", "1",
+        "--sampling-fraction", "0.5",
+        "--trip-step", "plain",
+        "--set", "limit.no_destination\nschool.max.distance=3000",
+    ])
+    assert rc == 1
+    assert not cli_dst.exists()
+
+    # 4) A repository layer is held to the same rule, and the message names it.
+    local_cfg = repo / "src" / "main" / "resources" / "config.local.properties"
+    local_cfg.write_text("limit.no\\ destination=5\n", encoding="utf-8")
+    try:
+        dst = tmp_path / "dst_bad_key_local"
+        with pytest.raises(ValueError, match=r"Refusing setting key .* from config\.local\.properties"):
+            run_tables_pipeline.start(dst, repo, 1, 1, 0.5, "plain")
+        assert not dst.exists()
+    finally:
+        local_cfg.unlink()
+
+    # 5) So is the layered_props path into write_pipeline_properties.
+    layered_dst = tmp_path / "dst_bad_key_layered"
+    with pytest.raises(ValueError, match=r"Refusing setting key 'limit\.no destination' from layered properties"):
+        run_tables_pipeline.write_pipeline_properties(layered_dst, 1, 1, 0.5, layered_props={"limit.no destination": "5"})
+    assert not layered_dst.exists()
+
+    # Ordinary keys are unchanged: a plain limit and a road.prefs.<N> still start from the same source.
+    facts = run_tables_pipeline.start(
+        tmp_path / "dst_plain_keys", repo, 1, 1, 0.5, "plain",
+        overrides={"school.max.distance": "5000", "limit.no_destination": "50", "road.prefs.13": "11,12,13,14"},
+        reuse_from=src,
+    )
+    assert facts["reused"]["trip_settings_changed"] == ["road.prefs.13"]
+
+
+# Every character str.splitlines() ends a line at (parse_properties_file splits the file with it), computed
+# here rather than listed, so the test does not rest on the list in run_tables_pipeline being complete.
+_LINE_BOUNDARIES = [chr(c) for c in range(0x110000) if len(f"a{chr(c)}b".splitlines()) > 1] + ["\r\n"]
+
+
+@pytest.mark.parametrize("boundary", _LINE_BOUNDARIES, ids=lambda b: "+".join(f"U{ord(c):04X}" for c in b))
+def test_pipeline_properties_reads_back_as_the_settings_it_was_written_from(tmp_path, boundary):
+    """A value is written so that the file reads back as exactly the dict that was compared and recorded,
+    whatever line break it holds: an unescaped U+2028 in a limit value would otherwise end the line for
+    parse_properties_file (which the release reads the file with) and start a school.max.distance line."""
+    overrides = {"school.max.distance": "5000", "limit.no_destination": f"5{boundary}school.max.distance=3000"}
+    run_dir = tmp_path / "run_value"
+    expected = run_tables_pipeline._prepare_pipeline_properties(run_dir, 1, 1, 0.5, overrides=overrides)
+    path = run_tables_pipeline.write_pipeline_properties(run_dir, 1, 1, 0.5, overrides=overrides)
+    assert run_tables_pipeline.parse_properties_file(path) == expected
+
+
+def test_reuse_with_a_line_break_in_a_limit_value_keeps_the_source_settings(tmp_path):
+    """The value side of the PR #46 review finding: a limit value may differ from the source's, so a line break
+    in it must not let the written file carry a step 1-3 setting the comparison did not see."""
+    repo = _init_git_repo(tmp_path / "repo_value_rule")
+    src = _populate_step1to3_run_folder(
+        tmp_path / "src_value_rule", repo,
+        overrides={"school.max.distance": "5000", "limit.no_destination": "25"},
+    )
+    dst = tmp_path / "dst_value_rule"
+    run_tables_pipeline.start(
+        dst, repo, 1, 1, 0.5, "plain",
+        overrides={"school.max.distance": "5000", "limit.no_destination": "5\u2028school.max.distance=3000"},
+        reuse_from=src,
+    )
+    dst_props = run_tables_pipeline.parse_properties_file(dst / run_tables_pipeline.PIPELINE_PROPS_FILE)
+    assert dst_props["school.max.distance"] == "5000"
+    assert dst_props["limit.no_destination"] == "5\u2028school.max.distance=3000"
+
+
+@pytest.mark.parametrize("value", [" 5", "  5", " ", "\t5", "5 ", " \u2028 "])
+def test_a_value_with_leading_whitespace_reads_back_as_written(tmp_path, value):
+    """Java and parse_properties_file skip whitespace before a value, so a leading space is written as "\\ "."""
+    overrides = {"limit.no_destination": value}
+    run_dir = tmp_path / "run_lead"
+    expected = run_tables_pipeline._prepare_pipeline_properties(run_dir, 1, 1, 0.5, overrides=overrides)
+    path = run_tables_pipeline.write_pipeline_properties(run_dir, 1, 1, 0.5, overrides=overrides)
+    assert run_tables_pipeline.parse_properties_file(path) == expected
+
+
+def test_reuse_refuses_a_source_whose_pipeline_properties_does_not_read_back_as_its_settings(tmp_path):
+    """The source side of the PR #46 review finding: a source an older launcher wrote may hold a raw line break
+    in a value, a key with whitespace or a key twice. Its file then parses here as other settings than Java read
+    when it made the step 1-3 files, and its sha256 still matches. Such a source is refused."""
+    repo = _init_git_repo(tmp_path / "repo_src_rule")
+    base = {"school.max.distance": "5000", "limit.no_destination": "25"}
+    for idx, (old, new, current, match) in enumerate((
+        # Java read limit.no_destination as one long value and never saw school.max.distance=3000.
+        ("limit.no_destination=25\n", "limit.no_destination=25\u2028school.max.distance=3000\n",
+         {"school.max.distance": "3000", "limit.no_destination": "25"}, r"does not read back"),
+        # The same with U+000B, Codex's case.
+        ("limit.no_destination=25\n", "limit.no_destination=25\x0bschool.max.distance=3000\n",
+         {"school.max.distance": "3000", "limit.no_destination": "25"}, r"does not read back"),
+        # Java read the key as limit.no, with the value "destination=5".
+        ("limit.no_destination=25\n", "limit.no_destination=25\nlimit.no destination=5\n",
+         base, r"Refusing setting key 'limit\.no destination' from reuse_from pipeline\.properties"),
+        # A key given twice: the file holds two lines for one setting.
+        ("limit.no_destination=25\n", "limit.no_destination=25\nschool.max.distance=5000\n",
+         base, r"does not read back"),
+    )):
+        src = _populate_step1to3_run_folder(tmp_path / f"src_unreadable_{idx}", repo, overrides=base)
+        props_path = src / run_tables_pipeline.PIPELINE_PROPS_FILE
+        text = props_path.read_text(encoding="utf-8")
+        assert text.count(old) == 1
+        props_path.write_text(text.replace(old, new), encoding="utf-8")
+        start_path = src / run_tables_pipeline.START_FILE
+        data = json.loads(start_path.read_text(encoding="utf-8"))
+        data["pipeline_properties_sha256"] = hashlib.sha256(props_path.read_bytes()).hexdigest()
+        start_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+        dst = tmp_path / f"dst_unreadable_{idx}"
+        with pytest.raises(ValueError, match=match):
+            run_tables_pipeline.start(dst, repo, 1, 1, 0.5, "plain", overrides=current, reuse_from=src)
+        assert not dst.exists()
+
+    # A source written by this launcher reads back as itself and is accepted.
+    src_ok = _populate_step1to3_run_folder(tmp_path / "src_readable", repo, overrides=base)
+    run_tables_pipeline.start(tmp_path / "dst_readable", repo, 1, 1, 0.5, "plain", overrides=base, reuse_from=src_ok)
+
+
 def test_reuse_refuses_a_source_whose_steps_1_to_3_did_not_finish(tmp_path):
     """Each engine step writes .<step>.started when it starts (RunFolder.claim) and its facts or counts
     file last (PopulationGenerator:123, PersonFactsGenerator:312, ActivityGenerator:340)."""

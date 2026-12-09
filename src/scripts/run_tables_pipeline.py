@@ -470,7 +470,8 @@ TRIP_STEP_ONLY_SETTING_PREFIXES = ("road.prefs.",)
 # release refused by check 6 can then be redone from a --reuse-from start with other limits (gate 14f9aac,
 # finding 1). Differences are not listed under reused: the release records the new run's own limits. Every key of
 # the new run is one SETTING_KEY_RE allows (_prepare_pipeline_properties refuses any other first), so a key this
-# exempts cannot write any other setting into the new run's pipeline.properties.
+# exempts cannot write any other setting into the new run's pipeline.properties; and the source's file must read
+# back as the settings it holds (_validate_and_collect_reuse_from).
 RELEASE_ONLY_SETTING_PREFIXES = ("limit.",)
 # Set by this launcher for each run folder, so it always differs between two run folders.
 RUN_FOLDER_SETTING_KEYS = frozenset({"v33.run.dir"})
@@ -880,6 +881,15 @@ def _validate_and_collect_reuse_from(
             f"differs from recorded pipeline_properties_sha256 ({rec_props_sha})"
         )
     src_props = parse_properties_file(src_props_path)
+    # The source's file must be exactly what this launcher writes for the settings it parses to, with keys
+    # SETTING_KEY_RE allows. A file an older launcher wrote with a raw U+2028 in a value, or a key holding
+    # whitespace, parses here as other settings than Java read when it made the step 1-3 files.
+    _check_setting_keys(src_props, f"reuse_from {PIPELINE_PROPS_FILE}")
+    if _serialize_properties(src_props) != src_props_path.read_bytes():
+        raise ValueError(
+            f"Refusing --reuse-from: {src_props_path} does not read back as the settings it holds (an unescaped "
+            f"line break or character, or a key given twice), so Java may have read other settings from it"
+        )
 
     src_seed = src_facts.get("population_seed")
     if isinstance(src_seed, bool) or not isinstance(src_seed, int) or src_seed != population_seed:
@@ -1481,8 +1491,9 @@ def _unescape_prop(text: str) -> str:
 
 # Characters str.splitlines() ends a line at besides \n and \r. parse_properties_file (which the release reads
 # pipeline.properties with) splits the file at them and Java does not, so a value holding one is written as
-# \uXXXX, which both read back as the character.
-_OTHER_LINE_BOUNDARIES = "\x0b\x0c\x1c\x1d\x1e\x85  "
+# \uXXXX, which both read back as the character. A leading space is written as "\ ", as Java's Properties.store
+# writes it: both readers skip whitespace before a value, so " 5" would otherwise read back as "5".
+_OTHER_LINE_BOUNDARIES = "\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"
 
 
 def _escape_prop_val(val: str) -> str:
@@ -1494,6 +1505,8 @@ def _escape_prop_val(val: str) -> str:
     )
     for ch in _OTHER_LINE_BOUNDARIES:
         out = out.replace(ch, f"\\u{ord(ch):04x}")
+    if out.startswith(" "):
+        out = "\\" + out
     return out
 
 

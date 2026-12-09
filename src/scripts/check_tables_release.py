@@ -74,13 +74,14 @@ CHECKS
      trip's. On a trip that is not a fallback, and on its legs: driver needs car_access 1 and the driving
      age; passenger needs another member of the household with a car; motorbike the motorbike age; bicycle
      the cycling age; a walk trip's straight_m is at most max_walk_m; a plain-step rail trip departs no
-     earlier than the first train. A round (trips from one home stay to the next; fallback trips left out)
-     that uses an own vehicle (bicycle, car as driver, motorbike) as main mode uses it on every trip. On a
-     rail or bus trip, an own vehicle is used on the home side only (the legs before the first leg of the
-     trip's mode when it leaves home, after the last when it reaches home); a ride as passenger is held to
-     the household limit wherever the leg lies, the far end included (spec 4.4 item 5); the own vehicles
-     taken to the home station on a round's first trip are those brought back from it on its last, when
-     the round ends at home.
+     earlier than the first train. A round (trips from one home stay to the next, a home stay ending it
+     even when no trip reaches it; fallback trips left out) that uses an own vehicle (bicycle, car as
+     driver, motorbike) as main mode uses it on every trip. On a rail or bus trip, an own vehicle is used
+     on the home side only (the legs before the first leg of the trip's mode when it leaves home, after
+     the last when it reaches home); a ride as passenger is held to the household limit wherever the leg
+     lies, the far end included (spec 4.4 item 5); the own vehicles taken to the home station on a round's
+     first trip are those brought back from it on its last, when a home stay ends the round (reached by its
+     last trip or at that trip's point after it) and the last trip is not a fallback.
      Profile converted runs the mode sets only (spec 7.3): a trip's main mode in 1 to 7, 6 (mix) included;
      a leg's mode in 1, 2, 3, 4, 5, 7, or 6 when its trip's mode is 6 (a converted trip's one leg holds the
      old row, so its mode is the row's). No car_role rule, no limit, no round, and no setting is read.
@@ -112,7 +113,10 @@ CHECKS
 
 Pure stdlib.
 """
-from __future__ import annotations  # "Path | None" on the Python 3.9 some machines still run
+# "Path | None" on the Python 3.9 some machines still run, which also has no itertools.pairwise (RUF007);
+# the scripts here keep a shebang without the executable bit (EXE001).
+# ruff: noqa: EXE001, RUF007
+from __future__ import annotations
 
 import argparse
 import hashlib
@@ -1267,15 +1271,24 @@ def _check_trip_limits(trip, legs: list, stay_at: dict, person, home, limits: di
 
 
 def _check_rounds(person_id: int, trips: list, legs: dict, stay_at: dict, bad) -> None:
-    """A vehicle stays with its person. A round runs from a trip that leaves a home stay to the next such
-    trip; fallback trips are left out of it. A round that uses an own vehicle as main mode uses it on every
-    trip; a vehicle taken to the home station on the round's first trip comes back from it on the last."""
+    """A vehicle stays with its person. A round is the trips from one home stay to the next, as the engine
+    keeps it: any stay with place_kind home ends the round, whether a trip reaches it or it follows another
+    stay at the same point, and the next trip starts a new round even when it leaves a stay of another kind
+    at that point. Fallback trips are left out of a round. A round that uses an own vehicle as main mode uses
+    it on every trip; a vehicle taken to the home station on the round's first trip comes back from it on the
+    last, when a home stay ends the round and its last trip is not a fallback."""
+    home_seqs = [seq for seq, stay in stay_at.items() if _is_home(stay)]  # not every number up to a bad seq
     rounds = []
+    previous = None
     for trip in trips:  # sorted by seq
-        if not rounds or _is_home(stay_at.get(trip.from_seq)):
+        # The stays from where the previous trip arrived to where this one leaves follow each other with no
+        # trip between them, at one point (check 4): a home stay among them ends the round.
+        if previous is None or _is_home(stay_at.get(trip.from_seq)) or any(
+                previous.to_seq <= seq < trip.from_seq for seq in home_seqs):
             rounds.append([])
         rounds[-1].append(trip)
-    for members in rounds:
+        previous = trip
+    for number, members in enumerate(rounds):
         kept = [trip for trip in members if trip.fallback != 1]
         if not kept:
             continue
@@ -1286,8 +1299,12 @@ def _check_rounds(person_id: int, trips: list, legs: dict, stay_at: dict, bad) -
             bad("trips", str(person_id), f"the round of trips {seqs} uses {', '.join(used)} on some trips only; "
                                          f"an own vehicle taken from home is used on every trip of the round")
         first, last = kept[0], kept[-1]
-        if not _is_home(stay_at.get(last.to_seq)):
-            continue  # the round does not end at home: not tested
+        # A home stay ends every round but the day's last (it is what starts the next one), and the last one
+        # when it comes at or after where the round's last trip arrives. The engine brings a parked vehicle
+        # back only on a trip that reaches home, so one left at the station shows here too.
+        ends_at_home = number < len(rounds) - 1 or any(seq >= members[-1].to_seq for seq in home_seqs)
+        if members[-1].fallback == 1 or not ends_at_home:
+            continue  # a fallback trip home, or the round does not end at home: not tested
         out_side = _home_side(first, legs.get(first.seq, []), stay_at)
         back_side = _home_side(last, legs.get(last.seq, []), stay_at)
         if out_side is None or back_side is None:

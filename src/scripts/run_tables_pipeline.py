@@ -464,10 +464,13 @@ TRIP_STEP_ONLY_SETTING_KEYS = frozenset({
     "speed.bus",
 })
 TRIP_STEP_ONLY_SETTING_PREFIXES = ("road.prefs.",)
-# Settings no engine step reads, only the release: limit.<reason> is read by make_tables_release._build_settings
-# into run_facts.limits, which check 6 of check_tables_release holds each municipality's failure counts to. A
+# Settings no engine step acts on, only the release: limit.<reason> is read by make_tables_release._build_settings
+# into run_facts.limits, which check 6 of check_tables_release holds each municipality's failure counts to.
+# (ActivityGenerator copies every setting into runProp, but reads runProp only by name, never a limit.* key.) A
 # release refused by check 6 can then be redone from a --reuse-from start with other limits (gate 14f9aac,
-# finding 1). Differences are not listed under reused: the release records the new run's own limits.
+# finding 1). Differences are not listed under reused: the release records the new run's own limits. Every key of
+# the new run is one SETTING_KEY_RE allows (_prepare_pipeline_properties refuses any other first), so a key this
+# exempts cannot write any other setting into the new run's pipeline.properties.
 RELEASE_ONLY_SETTING_PREFIXES = ("limit.",)
 # Set by this launcher for each run folder, so it always differs between two run folders.
 RUN_FOLDER_SETTING_KEYS = frozenset({"v33.run.dir"})
@@ -483,7 +486,7 @@ def is_trip_step_only_setting(key: str) -> bool:
 
 
 def is_release_only_setting(key: str) -> bool:
-    """True for a setting no engine step reads, only the release (see RELEASE_ONLY_SETTING_PREFIXES)."""
+    """True for a setting no engine step acts on, only the release (see RELEASE_ONLY_SETTING_PREFIXES)."""
     return _has_setting_prefix(key, RELEASE_ONLY_SETTING_PREFIXES)
 
 
@@ -1476,13 +1479,38 @@ def _unescape_prop(text: str) -> str:
     return "".join(out)
 
 
+# Characters str.splitlines() ends a line at besides \n and \r. parse_properties_file (which the release reads
+# pipeline.properties with) splits the file at them and Java does not, so a value holding one is written as
+# \uXXXX, which both read back as the character.
+_OTHER_LINE_BOUNDARIES = "\x0b\x0c\x1c\x1d\x1e\x85  "
+
+
 def _escape_prop_val(val: str) -> str:
-    return (
+    out = (
         val.replace("\\", "\\\\")
         .replace("\n", "\\n")
         .replace("\r", "\\r")
         .replace("\t", "\\t")
     )
+    for ch in _OTHER_LINE_BOUNDARIES:
+        out = out.replace(ch, f"\\u{ord(ch):04x}")
+    return out
+
+
+# A key is written to pipeline.properties as it is, so it must read back as itself in Java's Properties.load and
+# in parse_properties_file: letters, digits, '.', '_' and '-' only, as every key in config.properties is. A key
+# that decodes to a line break, a separator, whitespace or a backslash would be written as other settings than
+# the ones compared and recorded: limit.no_destination\=5\nschool.max.distance=3000 is one exempt limit.* key
+# to the --reuse-from comparison and two lines in the file (Codex review of PR #46).
+SETTING_KEY_RE = re.compile(r"[A-Za-z0-9._-]+")
+
+
+def _check_setting_keys(props: dict[str, str], layer: str) -> None:
+    for key in props:
+        if not SETTING_KEY_RE.fullmatch(key):
+            raise ValueError(
+                f"Refusing setting key {key!r} from {layer}: a key may hold only letters, digits, '.', '_' and '-'"
+            )
 
 
 def load_property_layers(
@@ -1593,12 +1621,15 @@ def _prepare_pipeline_properties(
         base_path = Path(base_config)
         config_label = f"--config {base_path.name}"
         config_props = parse_properties_file(base_path)
+        _check_setting_keys(config_props, config_label)
         _check_path_settings(config_props, repo=repo, layer=config_label)
         config_layer = (config_label, config_props)
     if overrides:
+        _check_setting_keys(overrides, "--set")
         _check_path_settings(overrides, repo=repo, layer="--set")
 
     if layered_props is not None:
+        _check_setting_keys(layered_props, "layered properties")
         _check_path_settings(layered_props, repo=repo, layer="layered properties")
         merged = dict(layered_props)
     else:
@@ -1606,6 +1637,7 @@ def _prepare_pipeline_properties(
         if repo is not None:
             repo_layers = load_property_layers(repo, prefecture=prefecture)
             for layer_label, layer_props in repo_layers:
+                _check_setting_keys(layer_props, layer_label)
                 _check_path_settings(layer_props, repo=repo, layer=layer_label)
             layers.extend(repo_layers)
         if config_layer is not None:

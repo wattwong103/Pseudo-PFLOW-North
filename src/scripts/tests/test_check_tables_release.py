@@ -1885,3 +1885,30 @@ def test_converted_anchor_gcode_filled_without_anchor_type_is_check_1(tmp_path):
     found = chk.check_release(r, "converted")
     assert [(f.check, f.table, f.key) for f in found] == [("1", "persons", "7")]
     assert "anchor_gcode '13101'" in found[0].message
+
+
+def _check_1_messages(release, profile="engine"):
+    return [x for x in chk.check_release(release, profile) if x.check == "1"]
+
+def test_a_release_missing_an_expected_city_is_a_check_1_finding(tmp_path):
+    r = build_example(tmp_path)
+    edit_facts(r, lambda f: f.update(cities_expected=["13101", "13102"]))
+    found = _check_1_messages(r)
+    assert [x.city for x in found] == ["13102"]
+    assert "13102" in found[0].message and "persons" in found[0].message
+
+def test_a_city_in_the_files_but_not_expected_is_a_check_1_finding(tmp_path):
+    r = build_example(tmp_path)
+    edit_facts(r, lambda f: f.update(cities_expected=["13102"]))
+    found = _check_1_messages(r)
+    assert sorted(x.city for x in found) == ["13101", "13102"]
+
+@pytest.mark.parametrize("value", [None, [], "13101", ["13101", 13102], ["1310"]])
+def test_cities_expected_that_is_missing_or_malformed_is_a_check_1_finding(tmp_path, value):
+    r = build_example(tmp_path)
+    if value is None:
+        edit_facts(r, lambda f: f.pop("cities_expected"))
+    else:
+        edit_facts(r, lambda f: f.update(cities_expected=value))
+    found = [x for x in _check_1_messages(r) if "cities_expected" in x.message]
+    assert found and found[0].key == "run_facts.json"

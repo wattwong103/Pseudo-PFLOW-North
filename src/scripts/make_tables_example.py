@@ -44,6 +44,8 @@ FORMAT
 
 Pure stdlib.
 """
+# The scripts here keep a shebang without the executable bit (EXE001), as check_tables_release.py does.
+# ruff: noqa: EXE001
 import argparse
 import csv
 import hashlib
@@ -150,6 +152,7 @@ LEGS = [
 
 RUN_FACTS = {
     "layout": LAYOUT,
+    "cities_expected": [CITY],
     "trip_step": "plain",
     "population_seed": 1,
     "run_number": 1,

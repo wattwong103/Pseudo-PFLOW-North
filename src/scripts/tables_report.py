@@ -8,6 +8,8 @@ source marked public are copied from references.json (a public entry whose sourc
 or a duplicate id, stops the load); entries of another cut name their cut explicitly,
 and numbers without a matching public reference carry "reference": null. Pure stdlib.
 """
+# The scripts here keep a shebang without the executable bit (EXE001), as check_tables_release.py does.
+# ruff: noqa: EXE001
 from __future__ import annotations
 
 import csv
@@ -33,6 +35,7 @@ def _main_mode_order(codes: dict | None = None) -> tuple[tuple[int, str], ...]:
 
 MAIN_MODE_ORDER = _main_mode_order()
 CAR_MODE = 3
+CAR_ROLES = tuple(load_codes()["car_role"])  # driver, passenger, motorbike: the names a mode 3 trip carries
 WORKER_LABOR = 21
 AGE_BANDS = ("0-17", "18-39", "40-64", "65+")
 DISTANCE_CLASSES = ("<1km", "1-3km", "3-10km", "10km+")
@@ -166,7 +169,8 @@ def _make_reference_record(
         f"year and day type not compared: the reference is from {entry.get('year')}; "
         "the release records neither"
     )
-    cut_matches = len(notes) == 0
+    # The population and year notes say what was not compared; only a cut note decides whether the cut matches.
+    cut_matches = len(cut_notes) == 0
     return {
         "id": entry["id"],
         "value": raw_val,
@@ -180,7 +184,7 @@ def _make_reference_record(
         "terms_of_use": entry.get("terms_of_use", ""),
         "cut_matches": cut_matches,
         "cut": cut,
-        "cut_note": None if cut_matches else "; ".join(notes),
+        "cut_note": "; ".join(notes) if notes else None,
     }
 
 
@@ -448,6 +452,8 @@ def report(release: Path, references: Path | None = None) -> dict:
     age_band_trip_wt: dict[str, float] = {b: 0.0 for b in AGE_BANDS}
     age_band_car_wt: dict[str, float] = {b: 0.0 for b in AGE_BANDS}
 
+    car_role_trip_wt: dict[str, float] = dict.fromkeys(CAR_ROLES, 0.0)
+
     dist_class_trip_wt: dict[str, float] = {d: 0.0 for d in DISTANCE_CLASSES}
     dist_class_car_wt: dict[str, float] = {d: 0.0 for d in DISTANCE_CLASSES}
 
@@ -531,6 +537,16 @@ def report(release: Path, references: Path | None = None) -> dict:
                 age_band_trip_wt[band] += w
                 if mode == CAR_MODE:
                     age_band_car_wt[band] += w
+                    role = t["car_role"]
+                    if role in car_role_trip_wt:
+                        car_role_trip_wt[role] += w
+                    elif role is not None:
+                        raise ValueError(
+                            f"{p_path}: a car trip of person {pid} has car_role {role!r}; "
+                            f"expected one of {', '.join(CAR_ROLES)}"
+                        )
+                    # An empty car_role is left out of car_role_share, not refused: the report runs before the
+                    # checker, which reports that trip as a finding (check 5).
 
                 d_cls = _distance_class(float(t["straight_m"]))
                 dist_class_trip_wt[d_cls] += w
@@ -540,6 +556,10 @@ def report(release: Path, references: Path | None = None) -> dict:
     main_mode_share = {
         name: (mode_trip_weight[code] / total_trip_weight if total_trip_weight > 0.0 else 0.0)
         for code, name in mode_order
+    }
+    car_role_share = {
+        role: (car_role_trip_wt[role] / total_trip_weight if total_trip_weight > 0.0 else 0.0)
+        for role in CAR_ROLES
     }
     departures_by_hour = {
         k: (v / total_trip_weight if total_trip_weight > 0.0 else 0.0)
@@ -558,6 +578,7 @@ def report(release: Path, references: Path | None = None) -> dict:
 
     summary = {
         "main_mode_share": main_mode_share,
+        "car_role_share": car_role_share,
         "mean_travel_time_s": {
             "overall": (
                 travel_time_weighted_sum / total_trip_weight if total_trip_weight > 0.0 else None

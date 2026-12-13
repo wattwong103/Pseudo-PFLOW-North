@@ -26,9 +26,13 @@ def _init_git_repo(path: Path) -> Path:
     res_dir = path / "src" / "main" / "resources"
     res_dir.mkdir(parents=True, exist_ok=True)
     (res_dir / "config.properties").write_text(
-        "max.time=108000\ndriving.age=18\nmotorbike.age=16\ncycling.age=6\nmax.walk.distance=3000.0\ntrain.service.start=18000\nroad.time=false" + "\n",
+        "max.time=108000\ndriving.age=18\nmotorbike.age=16\ncycling.age=6\nmax.walk.distance=3000.0\ntrain.service.start=18000\nroad.time=false\n"
+        "legacy.stat.root=census\n",
         encoding="utf-8",
     )
+    # The start record names one household file per municipality of the run; the fixture run has one city.
+    (path / "census" / "kajiwara").mkdir(parents=True, exist_ok=True)
+    (path / "census" / "kajiwara" / f"{CITY}_households.csv").write_text("h1,h2\n1,2\n", encoding="utf-8")
     (res_dir / "v33_disclosures.json").write_text(
         json.dumps([{"id": "X1", "what": "fixture disclosure", "pr": "S2a"}], indent=2) + "\n",
         encoding="utf-8",
@@ -208,6 +212,8 @@ def test_a_good_run_folder_becomes_a_release_that_passes(tmp_path):
     assert isinstance(facts["disclosures"], list) and len(facts["disclosures"]) > 0
     assert facts["report"]["share_at_home_all_day"] == pytest.approx(0.2)
     assert facts["counts"][CITY]["count_unit"] == "kept_persons_unweighted"
+    # The expected cities come from the start record's household files, not from the files released.
+    assert facts["cities_expected"] == [CITY]
     # The classes fingerprint verified at build time is carried, for compare_tables_runs' provenance.
     start_facts = json.loads((run_dir / run_tables_pipeline.START_FILE).read_text(encoding="utf-8"))
     assert facts["classes_sha256"] == start_facts["classes_sha256"]
@@ -886,6 +892,8 @@ def test_input_hashes_bound_to_start_refuse_post_start_changes(tmp_path, monkeyp
     census_dir.mkdir(parents=True)
     labor_csv = census_dir / "pre_labor_rate.csv"
     labor_csv.write_text("col1,col2\n1,2\n", encoding="utf-8")
+    (census_dir / "kajiwara").mkdir()
+    (census_dir / "kajiwara" / f"{CITY}_households.csv").write_text("h1,h2\n1,2\n", encoding="utf-8")
 
     res_dir = repo / "src" / "main" / "resources"
     (res_dir / "config.properties").write_text(
@@ -1216,3 +1224,51 @@ def test_release_run_facts_carries_classpath_jars(tmp_path):
         make_tables_release.build(
             bad, 1, "plain", tmp_path / "out", "v3.3-plain-20261207-jarb-s50", repo=repo
         )
+
+
+def _repo_with_census(tmp_path: Path, kajiwara_files: list[str]) -> Path:
+    """A fixture repo whose committed census folder holds exactly these household files."""
+    repo = _init_git_repo(tmp_path / "repo_census")
+    kaj = repo / "census" / "kajiwara"
+    shutil.rmtree(kaj, ignore_errors=True)
+    if kajiwara_files:
+        kaj.mkdir(parents=True)
+        for name in kajiwara_files:
+            (kaj / name).write_text("h1,h2\n1,2\n", encoding="utf-8")
+    else:
+        (repo / "census").mkdir(exist_ok=True)
+        (repo / "census" / "pre_labor_rate.csv").write_text("a,b\n1,2\n", encoding="utf-8")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "census"], cwd=repo, check=True, capture_output=True)
+    return repo
+
+
+def test_cities_expected_is_the_sorted_set_of_household_file_prefixes():
+    inputs = {
+        "census/kajiwara/13102_b.csv": "x",
+        "census/kajiwara/13101_a.csv": "x",
+        "census/kajiwara/13101_second.csv": "x",
+        "census/pre_labor_rate.csv": "x",
+    }
+    assert make_tables_release._expected_cities(inputs) == ["13101", "13102"]
+
+
+@pytest.mark.parametrize("bad_name", ["notes.csv", "1310_a.csv", "13101.csv", "1310x_a.csv"])
+def test_a_household_file_without_a_municipality_code_is_refused(tmp_path, bad_name):
+    repo = _repo_with_census(tmp_path, ["13101_a.csv", bad_name])
+    run_dir = _assemble_run_folder_from_example(tmp_path, repo, "run_badname")
+    with pytest.raises(ValueError, match=re.escape(f"census/kajiwara/{bad_name}")):
+        make_tables_release.build(
+            run_dir, 1, "plain", tmp_path / "out", "v3.3-plain-20261207-bad-s50", repo=repo
+        )
+    assert not (tmp_path / "out" / "v3.3-plain-20261207-bad-s50").exists()
+
+
+def test_a_start_record_with_no_household_file_is_refused(tmp_path):
+    repo = _repo_with_census(tmp_path, [])
+    run_dir = _assemble_run_folder_from_example(tmp_path, repo, "run_nohh")
+    with pytest.raises(ValueError, match="census/kajiwara"):
+        make_tables_release.build(
+            run_dir, 1, "plain", tmp_path / "out", "v3.3-plain-20261207-nohh-s50", repo=repo
+        )
+    assert not (tmp_path / "out" / "v3.3-plain-20261207-nohh-s50").exists()

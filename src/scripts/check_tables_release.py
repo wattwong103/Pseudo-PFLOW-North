@@ -28,6 +28,8 @@ CHECKS
      release is read; the release folder itself may be a link);
      run_facts.json names the layout, and has converted_from exactly when the profile is converted;
      trip_step is "plain" or "routed" under the engine profile and "converted" under the converted one;
+     under the engine profile cities_expected is a non-empty list of five-digit municipality codes, each with
+     a persons file, and no city has files without being in it;
      schema.json and codes.json equal the bundled ones (of the profile); each table folder holds only <table>/<pref>/<table>_<city>.csv; households, persons, days, stays, trips
      and legs exist for every city (trips and legs may hold a header alone); offers exists, for every
      city, exactly when trip_step is "routed"; a file that cannot be read is a finding; each file is UTF-8 with LF line ends and no byte-order mark, has the schema's header, and
@@ -245,6 +247,8 @@ def check_release(release_dir: Path, profile: str, same_people_as: Path | None =
         if engine:
             _check_failure_counts(facts, files.get("persons", {}), findings)
         cities = sorted(set().union(*files.values()))
+        if engine:
+            _check_expected_cities(facts, files.get("persons", {}), cities, findings)
         for city in cities:
             data = _read_city(city, files, required, schema["tables"], codes, findings)
             if data is None:
@@ -267,6 +271,27 @@ def check_release(release_dir: Path, profile: str, same_people_as: Path | None =
         # (a stat refused on an unreadable release folder, say), so a bad release still never raises.
         findings.append(Finding("1", "", "", "", f"the release cannot be read: {exc}; later checks skipped"))
     return findings
+
+
+def _check_expected_cities(facts, person_cities, cities, findings: list) -> None:
+    """Engine profile: run_facts.json names the municipalities the run was set to simulate (cities_expected,
+    from the start record), and the release's files agree: each has a persons file, and no city has files
+    that the record does not name. A missing or malformed list is a finding, so a release cannot hide a
+    lost city by leaving the list out."""
+    def bad(city, message):
+        findings.append(Finding("1", "", city, RUN_FACTS, message))
+
+    if not isinstance(facts, dict):
+        return  # run_facts.json is unreadable: already a check-1 finding
+    expected = facts.get("cities_expected")
+    if (not isinstance(expected, list) or not expected
+            or not all(isinstance(c, str) and re.fullmatch(r"[0-9]{5}", c) for c in expected)):
+        bad("", f"cities_expected is {expected!r}; expected a non-empty list of five-digit municipality codes")
+        return
+    for city in sorted(set(expected) - set(person_cities)):
+        bad(city, f"city {city} is in cities_expected but the release has no persons file for it")
+    for city in sorted(set(cities) - set(expected)):
+        bad(city, f"city {city} has files in the release but is not in cities_expected")
 
 
 def _required_tables(facts) -> tuple:

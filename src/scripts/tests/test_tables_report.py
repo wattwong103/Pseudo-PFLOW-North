@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 import tables_report
 from make_tables_example import write_example
+from tables_helpers import mutate
 
 
 def test_report_on_the_example(tmp_path):
@@ -342,9 +343,9 @@ def test_a_reference_of_another_cut_names_its_cut(tmp_path: Path):
     all_wards = [f"131{i:02d}" for i in range(1, 24)]
     public_map = tables_report.load_public_references(ref_file)
     wards23_refs = tables_report._attach_references(rep, all_wards, public_map)
-    # S3 fix round: geography alone no longer makes the cut match; population, year and day type are
-    # named too (see test_every_reference_names_the_population_and_year_it_does_not_compare).
-    assert wards23_refs["share_at_home_all_day"]["reference"]["cut_matches"] is False
+    # Geography matches here, so the cut matches; population, year and day type are still named in
+    # cut_note (see test_every_reference_names_the_population_and_year_it_does_not_compare).
+    assert wards23_refs["share_at_home_all_day"]["reference"]["cut_matches"] is True
     assert "geography" not in wards23_refs["share_at_home_all_day"]["reference"]["cut_note"]
     assert wards23_refs["departures_by_hour"]["7"]["reference"]["cut_matches"] is False
     assert "start_in_wards" in wards23_refs["departures_by_hour"]["7"]["reference"]["cut_note"]
@@ -489,7 +490,7 @@ def test_every_reference_names_the_population_and_year_it_does_not_compare(tmp_p
     all_wards = [f"131{i:02d}" for i in range(1, 24)]
     wards23 = tables_report._attach_references(rep, all_wards, tables_report.load_public_references(ref_file))
     home_ref = wards23["share_at_home_all_day"]["reference"]
-    assert home_ref["cut_matches"] is False
+    assert home_ref["cut_matches"] is True
     assert "geography" not in home_ref["cut_note"]
     assert "population not compared" in home_ref["cut_note"]
     assert "year and day type not compared" in home_ref["cut_note"]
@@ -504,3 +505,59 @@ def test_population_notes_name_ages_under_five_and_missing_labour_groups():
     assert tables_report._population_notes(min_age=None, labors=set()) == [
         "population not compared: this release has no persons"
     ]
+
+
+def test_cut_matches_is_true_when_no_cut_note_applies(tmp_path: Path):
+    release = write_example(tmp_path)
+    ref_file = _write_refs(tmp_path, _sample_references_doc())
+    rep = tables_report.report(release, references=ref_file)
+    all_wards = [f"131{i:02d}" for i in range(1, 24)]
+    refs = tables_report._attach_references(rep, all_wards, tables_report.load_public_references(ref_file))
+
+    home = refs["share_at_home_all_day"]["reference"]
+    assert home["cut_matches"] is True
+    # The population and year notes are still said, so a reader sees what was not compared.
+    assert "population not compared" in home["cut_note"]
+    assert "year and day type not compared" in home["cut_note"]
+    assert refs["main_mode_share"]["train"]["reference"]["cut_matches"] is True
+    # A cut note that applies still makes it false.
+    assert refs["main_mode_share"]["car"]["reference"]["cut_matches"] is False
+    assert refs["departures_by_hour"]["7"]["reference"]["cut_matches"] is False
+
+
+def test_report_splits_mode_3_by_car_role(tmp_path: Path):
+    release = write_example(tmp_path)
+
+    def add_motorbike_trip(rows):
+        extra = dict(next(r for r in rows if r["mode"] == "3" and r["car_role"] == "passenger"))
+        extra.update(seq="3", car_role="motorbike")
+        return [*rows, extra]
+
+    mutate(release, "trips", "13101", add_motorbike_trip)
+    rep = tables_report.report(release)
+
+    # 10 trips of equal weight: C has 2 as driver, E 1 as passenger, and one motorbike trip was added.
+    assert rep["car_role_share"] == pytest.approx({"driver": 0.2, "passenger": 0.1, "motorbike": 0.1})
+    assert sum(rep["car_role_share"].values()) == pytest.approx(rep["main_mode_share"]["car"])
+
+
+def test_a_car_trip_with_an_unknown_car_role_is_refused(tmp_path: Path):
+    release = write_example(tmp_path)
+    mutate(
+        release, "trips", "13101",
+        lambda rows: [dict(r, car_role="sidecar") if r["car_role"] == "passenger" else r for r in rows],
+    )
+    with pytest.raises(ValueError, match="sidecar"):
+        tables_report.report(release)
+
+
+def test_a_car_trip_with_no_car_role_is_left_out_of_the_split_not_refused(tmp_path: Path):
+    # An empty car_role is the checker's finding (check 5); a report-only baseline still needs the report.
+    release = write_example(tmp_path)
+    mutate(
+        release, "trips", "13101",
+        lambda rows: [dict(r, car_role="") if r["car_role"] == "passenger" else r for r in rows],
+    )
+    rep = tables_report.report(release)
+    assert rep["car_role_share"] == pytest.approx({"driver": 2 / 9, "passenger": 0.0, "motorbike": 0.0})
+    assert rep["main_mode_share"]["car"] == pytest.approx(3 / 9)

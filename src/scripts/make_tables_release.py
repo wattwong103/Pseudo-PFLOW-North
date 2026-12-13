@@ -356,6 +356,34 @@ def _verify_input_hashes(start_facts: dict, actual_inputs: dict[str, str]) -> di
     return dict(sorted(recorded_inputs.items()))
 
 
+_KAJIWARA_PREFIX = "census/kajiwara/"
+_KAJIWARA_NAME_RE = re.compile(r"(\d{5})_.*\.csv")
+
+
+def _expected_cities(recorded_inputs: dict[str, str]) -> list[str]:
+    """The municipalities the run was set to simulate: the five-digit prefixes of the census household files
+    named in the start record's input_sha256 (the population step reads every .csv of census/kajiwara/).
+    A household file whose name does not start with five digits and '_', or no household file at all, stops
+    the release: the expected cities are never guessed from the files present."""
+    cities: set[str] = set()
+    for key in sorted(recorded_inputs):
+        if not key.startswith(_KAJIWARA_PREFIX):
+            continue
+        match = _KAJIWARA_NAME_RE.fullmatch(key[len(_KAJIWARA_PREFIX):])
+        if match is None:
+            raise ValueError(
+                f"Refusing release: {START_FILE} input {key} does not start with a five-digit municipality "
+                f"code and '_', so the expected cities cannot be read from it"
+            )
+        cities.add(match.group(1))
+    if not cities:
+        raise ValueError(
+            f"Refusing release: {START_FILE} input_sha256 names no {_KAJIWARA_PREFIX}*.csv household file, "
+            f"so the expected cities cannot be read"
+        )
+    return sorted(cities)
+
+
 def _classpath_jars(start_facts: dict) -> list[dict]:
     jars = start_facts.get("classpath_jars")
     if not isinstance(jars, list) or not all(
@@ -708,6 +736,7 @@ def build(
     )
     classpath_jars = _classpath_jars(start_facts)
     inputs = _verify_input_hashes(start_facts, actual_inputs)
+    cities_expected = _expected_cities(inputs)
     handoff_sha256 = _collect_handoff_hashes(run_dir, run_number)
     reused_clean: dict | None = None
     if "reused" in start_facts:
@@ -781,6 +810,7 @@ def build(
         facts: dict = {
             "checks": {n: "PASS" for n in check_nums},
             "classes_sha256": start_facts["classes_sha256"],
+            "cities_expected": cities_expected,
             "classpath_jars": classpath_jars,
             "counts": merged_counts,
             "disclosures": disclosures,

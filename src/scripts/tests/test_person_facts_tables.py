@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import csv
 import json
-from pathlib import Path
 import re
 import shutil
+from pathlib import Path
 
 import check_tables_release as chk
 import make_tables_example as ex
@@ -49,6 +49,7 @@ def test_person_facts_tables_pass_checks_1_2_7(tmp_path: Path) -> None:
 
     run_facts = {
         "layout": LAYOUT,
+        "cities_expected": cities,
         "trip_step": "plain",
         "population_seed": person_facts["population_seed"],
         "run_number": 1,

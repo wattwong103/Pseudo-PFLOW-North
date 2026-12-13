@@ -2931,3 +2931,211 @@ def test_failed_start_removes_what_it_wrote_from_a_pre_existing_run_dir(tmp_path
     assert sorted(p.name for p in plain_dir.iterdir()) == ["keep.txt"]
     run_tables_pipeline.start(plain_dir, repo, 1, 1, 0.5, "plain")
     assert (plain_dir / run_tables_pipeline.START_FILE).is_file()
+
+
+# ---------------------------------------------------------------------------
+# Task 3: the run record pins what the run read
+# ---------------------------------------------------------------------------
+
+
+def _sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+class _JavaVersionStub:
+    def __init__(self, stderr: str, stdout: str = ""):
+        self.stderr = stderr
+        self.stdout = stdout
+        self.returncode = 0
+
+
+def test_java_version_skips_the_tool_options_banner(monkeypatch):
+    banner = 'Picked up JAVA_TOOL_OPTIONS: -Xmx32G\nopenjdk version "21.0.11" 2026-04-21\n'
+    monkeypatch.setattr(
+        run_tables_pipeline.subprocess, "run", lambda *a, **k: _JavaVersionStub(banner)
+    )
+    assert run_tables_pipeline._detect_java_version("java") == 'openjdk version "21.0.11" 2026-04-21'
+
+    # Without a line holding version " the first non-empty line is kept; with no output at all, "unknown".
+    monkeypatch.setattr(
+        run_tables_pipeline.subprocess, "run", lambda *a, **k: _JavaVersionStub("\nsome odd banner\n")
+    )
+    assert run_tables_pipeline._detect_java_version("java") == "some odd banner"
+    monkeypatch.setattr(
+        run_tables_pipeline.subprocess, "run", lambda *a, **k: _JavaVersionStub("")
+    )
+    assert run_tables_pipeline._detect_java_version("java") == "unknown"
+
+
+def _engine_inputs_layout(tmp_path: Path, *, prefs=("13",)) -> dict[str, str]:
+    """inputDir, networkDir (drm files + railnetwork.tsv) and busStopDir under tmp_path; returns the props."""
+    input_dir = tmp_path / "processing"
+    network_dir = tmp_path / "net"
+    bus_dir = tmp_path / "bus"
+    for d in (input_dir, network_dir, bus_dir):
+        d.mkdir(parents=True)
+    (input_dir / "city_boundary.csv").write_bytes(b"gcode\n13101\n")
+    (network_dir / "railnetwork.tsv").write_bytes(b"rail-bytes")
+    for pref in prefs:
+        (network_dir / f"drm_{pref}.tsv").write_bytes(f"drm-{pref}".encode())
+        (bus_dir / f"P11-22_{pref}_GML.zip").write_bytes(f"bus-{pref}".encode())
+    return {
+        "inputDir": input_dir.as_posix(),
+        "networkDir": network_dir.as_posix(),
+        "busStopDir": bus_dir.as_posix(),
+    }
+
+
+def test_input_hashes_include_network_and_bus_stop_files(tmp_path):
+    props = _engine_inputs_layout(tmp_path, prefs=("13", "14"))
+    props["road.time"] = "true"
+    props["road.prefs.13"] = "13,14"
+    # 12 is a neighbour whose bus archive is optional and absent; its road file is not.
+    (tmp_path / "net" / "drm_12.tsv").write_bytes(b"drm-12")
+    props["road.prefs.13"] = "12,13,14"
+    hashes = run_tables_pipeline.collect_input_hashes(props, prefecture=13)
+    assert hashes["network/drm_13.tsv"] == _sha(b"drm-13")
+    assert hashes["network/drm_14.tsv"] == _sha(b"drm-14")
+    assert hashes["network/drm_12.tsv"] == _sha(b"drm-12")
+    assert hashes["network/railnetwork.tsv"] == _sha(b"rail-bytes")
+    assert hashes["bus_stop/P11-22_13_GML.zip"] == _sha(b"bus-13")
+    assert hashes["bus_stop/P11-22_14_GML.zip"] == _sha(b"bus-14")
+    assert "bus_stop/P11-22_12_GML.zip" not in hashes
+
+    # Without road.time no drm file is hashed; the rail file and the bus archives still are.
+    props["road.time"] = "false"
+    hashes = run_tables_pipeline.collect_input_hashes(props, prefecture=13)
+    assert not [k for k in hashes if k.startswith("network/drm_")]
+    assert "network/railnetwork.tsv" in hashes
+    assert "bus_stop/P11-22_13_GML.zip" in hashes
+
+
+def test_input_hashes_fail_closed_on_what_the_run_needs(tmp_path):
+    props = _engine_inputs_layout(tmp_path)
+    (tmp_path / "bus" / "P11-22_13_GML.zip").unlink()
+    with pytest.raises(ValueError, match=r"P11-22_13_GML\.zip"):
+        run_tables_pipeline.collect_input_hashes(props, prefecture=13)
+
+    props = _engine_inputs_layout(tmp_path / "b")
+    props["road.time"] = "true"
+    props["road.prefs.13"] = "13,14"
+    with pytest.raises(ValueError, match=r"drm_14\.tsv"):
+        run_tables_pipeline.collect_input_hashes(props, prefecture=13)
+
+    props = _engine_inputs_layout(tmp_path / "c")
+    missing_net = (tmp_path / "c" / "no_net").as_posix()
+    with pytest.raises(ValueError, match="no_net"):
+        run_tables_pipeline.collect_input_hashes({**props, "networkDir": missing_net}, prefecture=13)
+    missing_bus = (tmp_path / "c" / "no_bus").as_posix()
+    with pytest.raises(ValueError, match="no_bus"):
+        run_tables_pipeline.collect_input_hashes({**props, "busStopDir": missing_bus}, prefecture=13)
+    (tmp_path / "c" / "net" / "railnetwork.tsv").unlink()
+    with pytest.raises(ValueError, match="railnetwork"):
+        run_tables_pipeline.collect_input_hashes(props, prefecture=13)
+
+
+def test_input_hashes_find_network_and_bus_stop_beside_the_input_dir_like_the_engine(tmp_path):
+    base = tmp_path / "data"
+    (base / "processing").mkdir(parents=True)
+    (base / "network").mkdir()
+    (base / "bus_stop").mkdir()
+    (base / "network" / "railnetwork.tsv").write_bytes(b"r")
+    (base / "bus_stop" / "P11-22_13_GML.zip").write_bytes(b"b")
+    hashes = run_tables_pipeline.collect_input_hashes(
+        {"inputDir": (base / "processing").as_posix()}, prefecture=13
+    )
+    assert hashes["network/railnetwork.tsv"] == _sha(b"r")
+    assert hashes["bus_stop/P11-22_13_GML.zip"] == _sha(b"b")
+
+
+def test_road_time_without_a_known_prefecture_stops_the_run(tmp_path):
+    props = _engine_inputs_layout(tmp_path)
+    props["road.time"] = "true"
+    with pytest.raises(ValueError, match=r"cannot be pinned.*--prefecture.*road\.prefs"):
+        run_tables_pipeline.collect_input_hashes(props)
+    # The bus-stop archives of a run with no known prefecture cannot be pinned either.
+    props["road.time"] = "false"
+    with pytest.raises(ValueError, match="bus-stop inputs cannot be pinned"):
+        run_tables_pipeline.collect_input_hashes(props)
+    # Either remedy makes it work.
+    assert "network/drm_13.tsv" not in run_tables_pipeline.collect_input_hashes(props, prefecture=13)
+    props.update({"road.time": "true", "road.prefs.13": "13"})
+    assert "network/drm_13.tsv" in run_tables_pipeline.collect_input_hashes(props)
+
+
+def test_missing_input_dir_stops_the_run(tmp_path):
+    gone = tmp_path / "no_such_input"
+    with pytest.raises(ValueError, match="no_such_input"):
+        run_tables_pipeline.collect_input_hashes({"inputDir": gone.as_posix()})
+    gone_census = tmp_path / "no_such_census"
+    with pytest.raises(ValueError, match="no_such_census"):
+        run_tables_pipeline.collect_input_hashes({"legacy.stat.root": gone_census.as_posix()})
+
+
+def test_dot_files_are_not_hashed(tmp_path):
+    props = _engine_inputs_layout(tmp_path)
+    (tmp_path / "processing" / ".DS_Store").write_bytes(b"junk")
+    (tmp_path / "processing" / "sub").mkdir()
+    (tmp_path / "processing" / "sub" / ".hidden").write_bytes(b"junk")
+    hashes = run_tables_pipeline.collect_input_hashes(props, prefecture=13)
+    assert "input/city_boundary.csv" in hashes
+    assert not [k for k in hashes if k.rsplit("/", 1)[-1].startswith(".")]
+
+
+def test_reuse_from_ignores_network_and_bus_stop_hashes(tmp_path):
+    """Steps 1-3 never read the network or bus-stop files, so a source made against other copies is reusable."""
+    repo = _init_git_repo(tmp_path / "repo_net")
+    src_layout = _engine_inputs_layout(tmp_path / "src_in")
+    src = _populate_step1to3_run_folder(
+        tmp_path / "src_run", repo, prefecture=13,
+        overrides={k: src_layout[k] for k in ("inputDir", "networkDir", "busStopDir")},
+    )
+    new_layout = _engine_inputs_layout(tmp_path / "new_in")
+    (tmp_path / "new_in" / "net" / "railnetwork.tsv").write_bytes(b"another rail file")
+    (tmp_path / "new_in" / "bus" / "P11-22_13_GML.zip").write_bytes(b"another bus file")
+    new_overrides = {
+        "inputDir": src_layout["inputDir"],
+        "networkDir": new_layout["networkDir"],
+        "busStopDir": new_layout["busStopDir"],
+    }
+    facts = run_tables_pipeline.start(
+        tmp_path / "dst_net", repo, 1, 1, 0.5, "plain", prefecture=13, overrides=new_overrides, reuse_from=src
+    )
+    assert facts["input_sha256"]["network/railnetwork.tsv"] == _sha(b"another rail file")
+    assert facts["reused"]["trip_settings_changed"] == ["busStopDir", "networkDir"]
+
+    # A source that recorded no network or bus-stop key at all (older record) is reusable too.
+    start_path = src / run_tables_pipeline.START_FILE
+    start = json.loads(start_path.read_text(encoding="utf-8"))
+    start["input_sha256"] = {
+        k: v for k, v in start["input_sha256"].items() if not k.startswith(("network/", "bus_stop/"))
+    }
+    start_path.write_text(json.dumps(start, indent=2) + "\n", encoding="utf-8")
+    run_tables_pipeline.start(
+        tmp_path / "dst_net_old", repo, 1, 1, 0.5, "plain", prefecture=13, overrides=new_overrides,
+        reuse_from=src,
+    )
+
+
+def test_reuse_from_still_refuses_an_input_file_that_differs(tmp_path):
+    repo = _init_git_repo(tmp_path / "repo_in_diff")
+    layout = _engine_inputs_layout(tmp_path / "in")
+    overrides = {k: layout[k] for k in ("inputDir", "networkDir", "busStopDir")}
+    src = _populate_step1to3_run_folder(tmp_path / "src_run", repo, prefecture=13, overrides=overrides)
+    (tmp_path / "in" / "processing" / "city_boundary.csv").write_bytes(b"gcode\n13102\n")
+    with pytest.raises(ValueError, match=r"input/city_boundary\.csv"):
+        run_tables_pipeline.start(
+            tmp_path / "dst_in_diff", repo, 1, 1, 0.5, "plain", prefecture=13, overrides=overrides,
+            reuse_from=src,
+        )
+
+
+def test_reuse_from_ignores_dot_file_hashes_of_an_older_source(tmp_path):
+    repo = _init_git_repo(tmp_path / "repo_dot")
+    src = _populate_step1to3_run_folder(tmp_path / "src_run", repo)
+    start_path = src / run_tables_pipeline.START_FILE
+    start = json.loads(start_path.read_text(encoding="utf-8"))
+    start["input_sha256"]["input/.DS_Store"] = "0" * 64
+    start_path.write_text(json.dumps(start, indent=2) + "\n", encoding="utf-8")
+    facts = run_tables_pipeline.start(tmp_path / "dst_dot", repo, 1, 1, 0.5, "plain", reuse_from=src)
+    assert not [k for k in facts["input_sha256"] if k.rsplit("/", 1)[-1].startswith(".")]

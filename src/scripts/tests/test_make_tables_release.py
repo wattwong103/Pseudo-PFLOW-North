@@ -1190,3 +1190,29 @@ def test_report_only_refuses_a_dest_root_inside_dropbox_and_help_says_it_is_a_fu
     help_text = re.sub(r"(?<=\w)- (?=\w)", "-", " ".join(capsys.readouterr().out.split()))
     assert "full copy of the person-level tables" in help_text
     assert "Dropbox" in help_text
+
+
+def test_release_run_facts_carries_classpath_jars(tmp_path):
+    repo = _init_git_repo(tmp_path / "repo_jars")
+    run_dir = _assemble_run_folder_from_example(tmp_path, repo, "run_jars")
+    start_path = run_dir / run_tables_pipeline.START_FILE
+    start = json.loads(start_path.read_text(encoding="utf-8"))
+    jars = [{"name": "dep-a.jar", "sha256": "a" * 64}, {"name": "dep-b.jar", "sha256": "b" * 64}]
+    start["classpath_jars"] = jars
+    start_path.write_text(json.dumps(start, indent=2) + "\n", encoding="utf-8")
+    rel = make_tables_release.build(
+        run_dir, 1, "plain", tmp_path / "out", "v3.3-plain-20261207-jars-s50", repo=repo
+    )
+    facts = json.loads((rel / "run_facts.json").read_text(encoding="utf-8"))
+    assert facts["classpath_jars"] == jars
+
+    # A start record without a valid list is refused.
+    bad = _assemble_run_folder_from_example(tmp_path, repo, "run_jars_bad")
+    bad_path = bad / run_tables_pipeline.START_FILE
+    data = json.loads(bad_path.read_text(encoding="utf-8"))
+    data["classpath_jars"] = [{"name": "x.jar"}]
+    bad_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="classpath_jars"):
+        make_tables_release.build(
+            bad, 1, "plain", tmp_path / "out", "v3.3-plain-20261207-jarb-s50", repo=repo
+        )

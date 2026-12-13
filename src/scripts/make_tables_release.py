@@ -5,6 +5,8 @@ make_tables_release.py -- assemble and verify an immutable ppflow_tables_v1 rele
 
 Pure stdlib.
 """
+# The scripts here keep a shebang without the executable bit (EXE001), as check_tables_release.py does.
+# ruff: noqa: EXE001
 from __future__ import annotations
 
 import argparse
@@ -354,6 +356,19 @@ def _verify_input_hashes(start_facts: dict, actual_inputs: dict[str, str]) -> di
     return dict(sorted(recorded_inputs.items()))
 
 
+def _classpath_jars(start_facts: dict) -> list[dict]:
+    jars = start_facts.get("classpath_jars")
+    if not isinstance(jars, list) or not all(
+        isinstance(j, dict)
+        and set(j) == {"name", "sha256"}
+        and isinstance(j["name"], str)
+        and isinstance(j["sha256"], str)
+        for j in jars
+    ):
+        raise ValueError(f"{START_FILE} is missing a valid classpath_jars list")
+    return [{"name": j["name"], "sha256": j["sha256"]} for j in jars]
+
+
 def _load_disclosures(repo: Path) -> list[dict]:
     path = repo / "src" / "main" / "resources" / "v33_disclosures.json"
     if not path.is_file():
@@ -688,7 +703,10 @@ def build(
     run_props = _load_run_properties(run_dir, start_facts)
     run_props["run.number"] = str(int(run_number))
     settings, limits, zero_transit_reasons = _build_settings(run_props)
-    actual_inputs = collect_input_hashes(run_props, repo=resolved_repo)
+    actual_inputs = collect_input_hashes(
+        run_props, repo=resolved_repo, prefecture=start_facts.get("prefecture")
+    )
+    classpath_jars = _classpath_jars(start_facts)
     inputs = _verify_input_hashes(start_facts, actual_inputs)
     handoff_sha256 = _collect_handoff_hashes(run_dir, run_number)
     reused_clean: dict | None = None
@@ -763,6 +781,7 @@ def build(
         facts: dict = {
             "checks": {n: "PASS" for n in check_nums},
             "classes_sha256": start_facts["classes_sha256"],
+            "classpath_jars": classpath_jars,
             "counts": merged_counts,
             "disclosures": disclosures,
             "generating_code": gen_code_clean,

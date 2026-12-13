@@ -2493,7 +2493,6 @@ def test_reuse_compares_every_setting_except_those_only_the_trip_step_reads(tmp_
         ("numThreads", "4"),
         ("limit.", "5"),
         ("limits.no_destination", "5"),
-        ("zero.transit.reason.13101", "no rail"),
         ("max.walk.distance.typo", "1"),
     )):
         dst = tmp_path / f"dst_unlisted_{idx}"
@@ -2557,6 +2556,22 @@ def test_reuse_accepts_a_source_whose_limits_differ_because_only_the_release_rea
         overrides={"limit.no_destination": "50", "speed.bus": "10.7"}, reuse_from=src,
     )
     assert facts["reused"]["trip_settings_changed"] == ["speed.bus"]
+
+
+def test_reuse_from_accepts_a_changed_zero_transit_reason(tmp_path):
+    """zero.transit.reason.<city> is read only by make_tables_release (run_facts.zero_transit_reasons) and
+    check 6 of check_tables_release; no engine step reads it, so a source whose reason differs is accepted."""
+    repo = _init_git_repo(tmp_path / "repo_reasons")
+    src = _populate_step1to3_run_folder(
+        tmp_path / "src_reasons", repo, overrides={"zero.transit.reason.13121": "no station in the ward"}
+    )
+    new_reason = {"zero.transit.reason.13121": "the ward has no rail or bus service"}
+    for name, overrides in (("value_differs", new_reason), ("no_reason_in_new_run", {})):
+        dst = tmp_path / f"dst_reason_{name}"
+        facts = run_tables_pipeline.start(dst, repo, 1, 1, 0.5, "plain", overrides=overrides, reuse_from=src)
+        assert facts["reused"]["trip_settings_changed"] == []
+        dst_props = run_tables_pipeline.parse_properties_file(dst / run_tables_pipeline.PIPELINE_PROPS_FILE)
+        assert {k: v for k, v in dst_props.items() if k.startswith("zero.transit.reason.")} == overrides
 
 
 def test_reuse_still_refuses_a_step_1_to_3_setting_that_differs_beside_a_limit(tmp_path):

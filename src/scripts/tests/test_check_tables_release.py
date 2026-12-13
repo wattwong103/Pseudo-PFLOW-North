@@ -965,6 +965,20 @@ def test_routed_city_with_no_rail_or_bus_is_check_6_unless_a_reason_is_given(tmp
     assert checks(r) == []
 
 
+def test_plain_release_city_with_no_transit_is_a_check_6_finding(tmp_path):
+    r = build_example(tmp_path)  # the example is a plain-step release
+    drop_persons(r, [B])
+    found = chk.check_release(r, "engine")
+    assert [(f.check, f.table, f.city) for f in found if f.check == "6"] == [("6", "trips", CITY)]
+
+
+def test_plain_release_city_with_no_transit_and_a_reason_passes(tmp_path):
+    r = build_example(tmp_path)
+    drop_persons(r, [B])
+    edit_facts(r, lambda facts: facts.update(zero_transit_reasons={CITY: "no station in the ward"}))
+    assert "6" not in checks(r)
+
+
 def test_weight_must_be_population_over_kept(tmp_path):
     r = build_example(tmp_path)
     mutate(r, "persons", CITY, only(A, weight="3.000000"))

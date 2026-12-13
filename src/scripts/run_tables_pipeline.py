@@ -13,6 +13,8 @@ every config layer against those protected trees (write keys at, inside or conta
 keys at or inside); and refuses a run directory that already holds run_facts.start.json.
 Pure stdlib.
 """
+# The scripts here keep a shebang without the executable bit (EXE001), as check_tables_release.py does.
+# ruff: noqa: EXE001
 from __future__ import annotations
 
 import argparse
@@ -465,14 +467,16 @@ TRIP_STEP_ONLY_SETTING_KEYS = frozenset({
 })
 TRIP_STEP_ONLY_SETTING_PREFIXES = ("road.prefs.",)
 # Settings no engine step acts on, only the release: limit.<reason> is read by make_tables_release._build_settings
-# into run_facts.limits, which check 6 of check_tables_release holds each municipality's failure counts to.
+# into run_facts.limits, which check 6 of check_tables_release holds each municipality's failure counts to;
+# zero.transit.reason.<city> is read there into run_facts.zero_transit_reasons, which check 6 holds a city with
+# no rail or bus trips to.
 # (ActivityGenerator copies every setting into runProp, but reads runProp only by name, never a limit.* key.) A
 # release refused by check 6 can then be redone from a --reuse-from start with other limits (gate 14f9aac,
 # finding 1). Differences are not listed under reused: the release records the new run's own limits. Every key of
 # the new run is one SETTING_KEY_RE allows (_prepare_pipeline_properties refuses any other first), so a key this
 # exempts cannot write any other setting into the new run's pipeline.properties; and the source's file must read
 # back as the settings it holds (_validate_and_collect_reuse_from).
-RELEASE_ONLY_SETTING_PREFIXES = ("limit.",)
+RELEASE_ONLY_SETTING_PREFIXES = ("limit.", "zero.transit.reason.")
 # Set by this launcher for each run folder, so it always differs between two run folders.
 RUN_FOLDER_SETTING_KEYS = frozenset({"v33.run.dir"})
 
@@ -939,7 +943,7 @@ def _validate_and_collect_reuse_from(
         raise ValueError(
             f"Refusing --reuse-from: setting {key} differs between reuse_from "
             f"({_shown_setting_value(key, s_norm)}) and current run ({_shown_setting_value(key, c_norm)}); "
-            f"only settings the trip step alone reads, and limit.<reason>, may differ"
+            f"only settings the trip step alone reads, limit.<reason> and zero.transit.reason.<city> may differ"
         )
 
     src_inputs = src_facts.get("input_sha256")
@@ -2019,7 +2023,7 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help=(
             "existing V3.3 run folder whose step 1-3 outputs are copied and reused; its settings must match "
-            "this run's, except those only the trip step reads and limit.<reason>"
+            "this run's, except those only the trip step reads, limit.<reason> and zero.transit.reason.<city>"
         ),
     )
     parser.add_argument(

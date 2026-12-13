@@ -87,7 +87,7 @@ CHECKS
      old row, so its mode is the row's). No car_role rule, no limit, no round, and no setting is read.
   6  Every city with a persons file has counts.<city>.failures, a JSON object; every failure count and every
      limit of limits is a whole number of 0 or more; each failure count is at most its limit (a reason with
-     no limit is a finding); in a routed release, a city with trips has some by rail, bus or community bus,
+     no limit is a finding); in a plain or routed release, a city with trips has some by rail, bus or community bus,
      or a reason in zero_transit_reasons.
   7  Weights: for every simulated group of population with a population, at least one person kept, kept
      equal to the group's persons rows, and every weight population / kept within one part in a million;
@@ -1364,9 +1364,9 @@ def _check_failure_counts(facts, cities, findings: list) -> None:
 
 
 def _check_transit_trips(city: str, data: dict, facts, findings: list) -> None:
-    """In a routed release, a city with trips has some of rail, bus or community bus, unless
+    """In a plain or a routed release, a city with trips has some of rail, bus or community bus, unless
     zero_transit_reasons names why not."""
-    if not isinstance(facts, dict) or facts.get("trip_step") != TRIP_STEP_WITH_OFFERS:
+    if not isinstance(facts, dict) or facts.get("trip_step") not in (PLAIN_STEP, TRIP_STEP_WITH_OFFERS):
         return
     if not data["trips"] or any(trip.mode in TRANSIT_MODES for trip in data["trips"]):
         return

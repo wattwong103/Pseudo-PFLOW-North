@@ -13,6 +13,13 @@ import pytest
 import run_tables_pipeline
 from make_tables_example import CITY, RUN_FACTS, write_example
 
+# The bounds of owner's decision D1 (engine speed / 3.6 * 1.02, four decimals; age 105). A plain release has no
+# default for any of them, so every fixture run carries them in its properties.
+BOUND_PROPS = (
+    "bound.max_age=105\nbound.max_speed_mps.1=1.36\nbound.max_speed_mps.2=4.25\n"
+    "bound.max_speed_mps.3=5.6667\nbound.max_speed_mps.4=9.0667\nbound.max_speed_mps.5=3.0317\n"
+)
+
 
 def _init_git_repo(path: Path) -> Path:
     path.mkdir(parents=True, exist_ok=True)
@@ -27,6 +34,7 @@ def _init_git_repo(path: Path) -> Path:
     res_dir.mkdir(parents=True, exist_ok=True)
     (res_dir / "config.properties").write_text(
         "max.time=108000\ndriving.age=18\nmotorbike.age=16\ncycling.age=6\nmax.walk.distance=3000.0\ntrain.service.start=18000\nroad.time=false\n"
+        + BOUND_PROPS +
         "legacy.stat.root=census\n",
         encoding="utf-8",
     )
@@ -439,6 +447,7 @@ def test_config_local_and_pflow_home_and_root_fallback_populate_input_hashes(tmp
         "max.walk.distance=3000.0\n"
         "train.service.start=18000\n"
         "road.time=false\n"
+        + BOUND_PROPS +
         "legacy.stat.root=${PFLOW_HOME}/data/census/\n"
         "api.tls.trustStore=${PFLOW_HOME}/certs/relay.p12\n",
         encoding="utf-8",
@@ -904,6 +913,7 @@ def test_input_hashes_bound_to_start_refuse_post_start_changes(tmp_path, monkeyp
         "max.walk.distance=3000.0\n"
         "train.service.start=18000\n"
         "road.time=false\n"
+        + BOUND_PROPS +
         "legacy.stat.root=${PFLOW_HOME}/data/census/\n",
         encoding="utf-8",
     )
@@ -1272,3 +1282,63 @@ def test_a_start_record_with_no_household_file_is_refused(tmp_path):
             run_dir, 1, "plain", tmp_path / "out", "v3.3-plain-20261207-nohh-s50", repo=repo
         )
     assert not (tmp_path / "out" / "v3.3-plain-20261207-nohh-s50").exists()
+
+
+@pytest.mark.parametrize("bad_name", ["１３１０１_a.csv", "١٣١٠١_a.csv", "13101_sub/a.csv"])
+def test_a_household_file_name_with_non_ascii_digits_or_a_slash_is_refused(bad_name):
+    # Only ASCII digits make a municipality code, and the name is a file name: no '/' in it.
+    with pytest.raises(ValueError, match="five-digit municipality code"):
+        make_tables_release._expected_cities({f"census/kajiwara/{bad_name}": "x"})
+
+
+# ---- Task 2: the bounds a plain release is checked against (owner's decision D1) ------------------------------
+
+_GOOD_BOUNDS = {
+    "bound.max_age": "105", "bound.max_speed_mps.1": "1.36", "bound.max_speed_mps.2": "4.25",
+    "bound.max_speed_mps.3": "5.6667", "bound.max_speed_mps.4": "9.0667", "bound.max_speed_mps.5": "3.0317",
+}
+
+
+def test_a_good_build_writes_the_bounds_into_run_facts_settings(tmp_path):
+    repo = _init_git_repo(tmp_path / "repo")
+    run_dir = _assemble_run_folder_from_example(tmp_path, repo, "run_bounds")
+    rel = make_tables_release.build(run_dir, 1, "plain", tmp_path / "out", "v3.3-plain-20261207-bnd-s50", repo=repo)
+    facts = json.loads((rel / "run_facts.json").read_text(encoding="utf-8"))
+    assert facts["settings"]["max_age"] == 105
+    assert facts["settings"]["max_speed_mps"] == {"1": 1.36, "2": 4.25, "3": 5.6667, "4": 9.0667, "5": 3.0317}
+    assert facts["settings"]["resolved"]["bound.max_age"] == "105"  # the raw keys stay, like any setting
+    assert not any(key.startswith("bound.") for key in facts["limits"])  # check 6 reads limits as failure counts
+
+
+@pytest.mark.parametrize("missing", sorted(_GOOD_BOUNDS))
+def test_a_plain_build_without_a_bound_key_is_refused_naming_the_key(missing):
+    props = {k: v for k, v in _GOOD_BOUNDS.items() if k != missing}
+    with pytest.raises(ValueError, match=re.escape(missing)):
+        make_tables_release._build_settings(props, "plain")
+    make_tables_release._build_settings(props, "routed")  # a routed release does not need them
+
+
+def test_a_plain_build_with_an_unknown_bound_key_is_refused():
+    with pytest.raises(ValueError, match=re.escape("bound.max_speed_mps.7")):
+        make_tables_release._build_settings({**_GOOD_BOUNDS, "bound.max_speed_mps.7": "9"}, "plain")
+    with pytest.raises(ValueError, match=re.escape("bound.speed")):
+        make_tables_release._build_settings({**_GOOD_BOUNDS, "bound.speed": "9"}, "plain")
+
+
+@pytest.mark.parametrize("key,value", [
+    ("bound.max_speed_mps.2", "0"), ("bound.max_speed_mps.2", "-1"), ("bound.max_speed_mps.2", "fast"),
+    ("bound.max_speed_mps.2", "nan"), ("bound.max_speed_mps.2", "inf"),
+    ("bound.max_age", "105.5"), ("bound.max_age", "-1"), ("bound.max_age", "old"),
+])
+def test_a_plain_build_with_a_malformed_bound_is_refused_naming_the_key(key, value):
+    with pytest.raises(ValueError, match=re.escape(key)):
+        make_tables_release._build_settings({**_GOOD_BOUNDS, key: value}, "plain")
+
+
+def test_a_build_through_build_refuses_a_malformed_bound_and_leaves_no_folder(tmp_path):
+    repo = _init_git_repo(tmp_path / "repo")
+    run_dir = _assemble_run_folder_from_example(tmp_path, repo, "run_badbound",
+                                                extra_props={"bound.max_age": "abc"})
+    with pytest.raises(ValueError, match=re.escape("bound.max_age")):
+        make_tables_release.build(run_dir, 1, "plain", tmp_path / "out", "v3.3-plain-20261207-bb-s50", repo=repo)
+    assert not (tmp_path / "out" / "v3.3-plain-20261207-bb-s50").exists()

@@ -39,7 +39,8 @@ FORMAT
   latitude with 7 decimals (6 in the converted example), straight_m with 1, weight with 6. straight_m is
   the engine's straight-line distance between the trip's two stays (tables_distance.straight_m).
   route_m is empty: a plain release has no road route lengths yet, and its run_facts.json says so with
-  settings.road_routes_used false. MANIFEST.sha256 lists
+  settings.road_routes_used false; its settings also hold the bounds a plain release is checked against,
+  max_age 105 and max_speed_mps by mode (the owner's values, decision D1). MANIFEST.sha256 lists
   "<sha256>  <path>" for every other file.
 
 Pure stdlib.
@@ -158,7 +159,9 @@ RUN_FACTS = {
     "run_number": 1,
     "sampling_fraction": 0.5,
     "settings": {"max_time_s": 108000, "driving_age": 18, "motorbike_age": 16, "cycling_age": 6,
-                 "max_walk_m": 3000.0, "train_service_start_s": 18000, "road_routes_used": False},
+                 "max_walk_m": 3000.0, "train_service_start_s": 18000, "road_routes_used": False,
+                 "max_age": 105,
+                 "max_speed_mps": {"1": 1.36, "2": 4.25, "3": 5.6667, "4": 9.0667, "5": 3.0317}},
     "population": [
         {"gcode": CITY, "labor": 12, "population": 2, "kept": 1, "simulated": True},
         {"gcode": CITY, "labor": 15, "population": 2, "kept": 1, "simulated": True},

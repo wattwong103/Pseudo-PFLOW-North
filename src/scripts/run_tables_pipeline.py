@@ -607,14 +607,15 @@ TRIP_STEP_ONLY_SETTING_PREFIXES = ("road.prefs.",)
 # Settings no engine step acts on, only the release: limit.<reason> is read by make_tables_release._build_settings
 # into run_facts.limits, which check 6 of check_tables_release holds each municipality's failure counts to;
 # zero.transit.reason.<city> is read there into run_facts.zero_transit_reasons, which check 6 holds a city with
-# no rail or bus trips to.
+# no rail or bus trips to; bound.max_age and bound.max_speed_mps.<mode> are read there into settings.max_age and
+# settings.max_speed_mps, which the checker holds a plain release's persons and legs to.
 # (ActivityGenerator copies every setting into runProp, but reads runProp only by name, never a limit.* key.) A
 # release refused by check 6 can then be redone from a --reuse-from start with other limits (gate 14f9aac,
 # finding 1). Differences are not listed under reused: the release records the new run's own limits. Every key of
 # the new run is one SETTING_KEY_RE allows (_prepare_pipeline_properties refuses any other first), so a key this
 # exempts cannot write any other setting into the new run's pipeline.properties; and the source's file must read
 # back as the settings it holds (_validate_and_collect_reuse_from).
-RELEASE_ONLY_SETTING_PREFIXES = ("limit.", "zero.transit.reason.")
+RELEASE_ONLY_SETTING_PREFIXES = ("limit.", "zero.transit.reason.", "bound.")
 # Set by this launcher for each run folder, so it always differs between two run folders.
 RUN_FOLDER_SETTING_KEYS = frozenset({"v33.run.dir"})
 

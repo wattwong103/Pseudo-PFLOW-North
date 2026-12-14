@@ -2574,6 +2574,26 @@ def test_reuse_from_accepts_a_changed_zero_transit_reason(tmp_path):
         assert {k: v for k, v in dst_props.items() if k.startswith("zero.transit.reason.")} == overrides
 
 
+def test_reuse_from_accepts_a_changed_bound(tmp_path):
+    """bound.* is read only by make_tables_release (run_facts.settings.max_age and max_speed_mps) and the checker;
+    no engine step reads it, so a source whose bound differs, or that has none, is accepted."""
+    repo = _init_git_repo(tmp_path / "repo_bounds")
+    src = _populate_step1to3_run_folder(
+        tmp_path / "src_bounds", repo,
+        overrides={"bound.max_age": "105", "bound.max_speed_mps.1": "1.36"},
+    )
+    for name, overrides in (
+        ("value_differs", {"bound.max_age": "110", "bound.max_speed_mps.1": "1.5"}),
+        ("key_only_in_new_run", {"bound.max_age": "105", "bound.max_speed_mps.1": "1.36", "bound.max_speed_mps.2": "4.25"}),
+        ("no_bounds_in_new_run", {}),
+    ):
+        dst = tmp_path / f"dst_bound_{name}"
+        facts = run_tables_pipeline.start(dst, repo, 1, 1, 0.5, "plain", overrides=overrides, reuse_from=src)
+        assert facts["reused"]["trip_settings_changed"] == []
+        dst_props = run_tables_pipeline.parse_properties_file(dst / run_tables_pipeline.PIPELINE_PROPS_FILE)
+        assert {k: v for k, v in dst_props.items() if k.startswith("bound.")} == overrides
+
+
 def test_reuse_still_refuses_a_step_1_to_3_setting_that_differs_beside_a_limit(tmp_path):
     """A differing limit does not open the door to the settings steps 1-3 read, whichever side of
     limit.* they sort on (bike.13 before it, numThreads and school.max.distance after it)."""

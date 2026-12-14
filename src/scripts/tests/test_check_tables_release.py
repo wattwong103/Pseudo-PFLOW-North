@@ -5,6 +5,10 @@ from tables_helpers import A, B, C, build_example, mutate
 def checks(release, profile="engine", **kw):
     return sorted({f.check for f in chk.check_release(release, profile, **kw)})
 
+def without_no_bound_findings(release):
+    """The engine findings except check 4's "no speed bound" on a mode (community bus) the plain step has no bound for."""
+    return [f for f in chk.check_release(release, "engine") if "no speed bound" not in f.message]
+
 def only(pid, **change):
     return lambda rows: [dict(x, **change) if x["person_id"] == str(pid) else x for x in rows]
 
@@ -1546,7 +1550,7 @@ TWO_LEGS = ((ex.HOME_2, ex.STATION_NEAR_HOME_B, 27000, 27600), (ex.STATION_NEAR_
 
 
 def b_shape_findings(r):
-    found = chk.check_release(r, "engine")
+    found = without_no_bound_findings(r)
     assert [(f.check, f.table, f.key) for f in found] == [("4", "trips", f"{B}/1")], found
     return found[0].message
 
@@ -1610,7 +1614,7 @@ def test_community_bus_trip_takes_the_bus_shape(tmp_path):
     # B2 names mode 7 with mode 5: one leg on the plain step, or access, community bus and egress.
     r = build_example(tmp_path / "a")
     b_trip_1_legs(r, 7, (7,) + ONE_LEG[0])
-    assert checks(r) == []
+    assert without_no_bound_findings(r) == []  # a mode 7 leg has no speed bound: its own finding, tested below
     r = build_example(tmp_path / "b")
     b_trip_1_legs(r, 7, (1,) + TWO_LEGS[0], (7,) + TWO_LEGS[1])
     assert "[1, 7]" in b_shape_findings(r)
@@ -1643,7 +1647,7 @@ def test_fallback_rail_or_bus_trip_with_three_legs_is_check_4(tmp_path, mode):
     r = build_example(tmp_path)
     mutate(r, "trips", CITY, where(B, {"mode": str(mode)}, seq=2))
     b_leg(r, 2, 2, mode=str(mode))
-    assert checks(r) == []
+    assert without_no_bound_findings(r) == []  # mode 7 has no speed bound: its own finding, tested below
     mutate(r, "trips", CITY, where(B, {"fallback": "1"}, seq=2))
     found = chk.check_release(r, "engine")
     assert [(f.check, f.table, f.key) for f in found] == [("4", "trips", f"{B}/2")], found
@@ -1912,3 +1916,130 @@ def test_cities_expected_that_is_missing_or_malformed_is_a_check_1_finding(tmp_p
         edit_facts(r, lambda f: f.update(cities_expected=value))
     found = [x for x in _check_1_messages(r) if "cities_expected" in x.message]
     assert found and found[0].key == "run_facts.json"
+
+
+# ---- Task 2: speed and age bounds on a plain release (owner's decision D1) ---------------------------------
+
+def _leg_speed(release, person, trip_seq, leg_seq=1):
+    """Straight metres per second of one legs row of the example, as the rule computes it."""
+    import tables_distance
+    from tables_helpers import _read, _table_file
+    for row in _read(_table_file(release, "legs", CITY))[1]:
+        if (row["person_id"], row["trip_seq"], row["leg_seq"]) == (str(person), str(trip_seq), str(leg_seq)):
+            metres = tables_distance.straight_m(float(row["from_lon"]), float(row["from_lat"]),
+                                                float(row["to_lon"]), float(row["to_lat"]))
+            return metres / (int(row["arr_s"]) - int(row["dep_s"]) + 1), metres, int(row["arr_s"]) - int(row["dep_s"]) + 1
+    raise AssertionError("no such leg")
+
+
+def _set_bound(release, mode, value):
+    edit_facts(release, lambda facts: facts["settings"]["max_speed_mps"].update({str(mode): value}))
+
+
+def _bus_trip_for_e(r):
+    mutate(r, "trips", CITY, where(E, {"mode": "5"}, seq=1))
+    mutate(r, "legs", CITY, where(E, {"mode": "5"}, trip_seq=1, leg_seq=1))
+
+
+@pytest.mark.parametrize("mode,person,trip_seq,leg_seq,prepare", [
+    (1, B, 1, 1, None),          # walk
+    (2, D, 1, 1, None),          # bicycle
+    (3, C, 1, 1, None),          # car
+    (4, B, 1, 2, None),          # rail leg: the mode-4 bound is the rail check
+    (5, E, 1, 1, _bus_trip_for_e),  # bus (plain step: one leg of its mode)
+])
+def test_a_leg_faster_than_its_mode_bound_is_a_check_4_finding(tmp_path, mode, person, trip_seq, leg_seq, prepare):
+    r = build_example(tmp_path)
+    if prepare:
+        prepare(r)
+    assert checks(r) == []
+    speed, _metres, _seconds = _leg_speed(r, person, trip_seq, leg_seq)
+    _set_bound(r, mode, speed * 0.999)  # the leg is just over its bound
+    found = chk.check_release(r, "engine")
+    hits = [f for f in found if f.table == "legs" and f.key == f"{person}/{trip_seq}/{leg_seq}"]
+    assert [f.check for f in found] == ["4"] * len(found), found
+    assert len(hits) == 1 and f"mode {mode}" in hits[0].message and "bound" in hits[0].message, found
+    _set_bound(r, mode, speed * 1.001)
+    assert not [f for f in chk.check_release(r, "engine") if f.table == "legs"
+                and f.key == f"{person}/{trip_seq}/{leg_seq}"]
+
+
+def test_a_leg_at_exactly_the_bound_passes(tmp_path):
+    import math
+    r = build_example(tmp_path)
+    _speed, metres, seconds = _leg_speed(r, B, 1, 1)
+    bound = metres / seconds
+    if bound * seconds < metres:  # the rule multiplies; nudge by one ulp if the division rounded down
+        bound = math.nextafter(bound, math.inf)
+    assert bound * seconds >= metres
+    _set_bound(r, 1, bound)
+    assert not [f for f in chk.check_release(r, "engine") if f.key == f"{B}/1/1"]
+
+
+def test_a_fallback_trip_is_exempt_from_the_speed_bound(tmp_path):
+    r = build_example(tmp_path)
+    _set_bound(r, 4, 0.001)
+    key = f"{B}/2/"
+    assert [f for f in chk.check_release(r, "engine") if f.check == "4" and f.table == "legs"
+            and f.key.startswith(key)]  # control: the same bound flags trip 2 while it is not a fallback
+    mutate(r, "trips", CITY, where(B, {"n_legs": "1", "fallback": "1"}, seq=2))
+    mutate(r, "legs", CITY, lambda rows: [x for x in rows if not (x["person_id"] == str(B)
+                                                                   and x["trip_seq"] == "2" and x["leg_seq"] != "1")])
+    mutate(r, "legs", CITY, where(B, {"mode": "4", "from_lon": "139.7752860", "from_lat": "35.6874920",
+                                      "to_lon": "139.7450000", "to_lat": "35.6850000"}, trip_seq=2, leg_seq=1))
+    assert not [f for f in chk.check_release(r, "engine") if f.table == "legs" and f.key.startswith(key)
+                and "bound" in f.message]
+
+
+def test_a_leg_of_a_mode_with_no_bound_is_a_check_4_finding(tmp_path):
+    r = build_example(tmp_path)
+    mutate(r, "trips", CITY, where(E, {"mode": "7"}, seq=1))
+    mutate(r, "legs", CITY, where(E, {"mode": "7"}, trip_seq=1, leg_seq=1))
+    found = [f for f in chk.check_release(r, "engine") if f.check == "4" and "no speed bound" in f.message]
+    assert [(f.table, f.key) for f in found] == [("legs", f"{E}/1/1")], found
+
+
+def test_an_age_over_the_bound_is_a_check_1_finding(tmp_path):
+    r = build_example(tmp_path)
+    mutate(r, "persons", CITY, only(A, age="106", age_class="85"))
+    found = chk.check_release(r, "engine")
+    assert [(f.check, f.table, f.key) for f in found] == [("1", "persons", str(A))], found
+    assert "106" in found[0].message and "max_age 105" in found[0].message
+    mutate(r, "persons", CITY, only(A, age="105", age_class="85"))
+    assert checks(r) == []
+
+
+def test_the_bounds_are_not_applied_to_a_routed_release(tmp_path):
+    r = build_example(tmp_path)
+    edit_facts(r, lambda facts: [facts["settings"].pop("max_age"), facts["settings"].pop("max_speed_mps")])
+    from tables_helpers import make_routed
+    make_routed(r)
+    assert not [f for f in chk.check_release(r, "engine") if "max_age" in f.message or "max_speed" in f.message]
+
+
+@pytest.mark.parametrize("name", ["max_age", "max_speed_mps"])
+def test_a_plain_release_without_a_bound_key_is_a_check_5_finding(tmp_path, name):
+    r = build_example(tmp_path)
+    edit_facts(r, lambda facts: facts["settings"].pop(name))
+    mutate(r, "persons", CITY, only(A, age="106", age_class="85"))  # the rule that reads it is not applied
+    found = chk.check_release(r, "engine")
+    five = [f for f in found if f.check == "5"]
+    assert len(five) == 1 and f"settings.{name}" in five[0].message, found
+    if name == "max_age":
+        assert [f for f in found if f.check == "1"] == []
+
+
+@pytest.mark.parametrize("bad", [0, -1.0, "4.25", None, True, float("inf")])
+def test_a_malformed_speed_bound_is_one_check_5_finding(tmp_path, bad):
+    r = build_example(tmp_path)
+    _set_bound(r, 2, bad)
+    found = chk.check_release(r, "engine")
+    five = [f for f in found if f.check == "5"]
+    assert len(five) == 1 and "max_speed_mps" in five[0].message and "2" in five[0].message, found
+
+
+def test_a_speed_bound_object_missing_a_mode_is_a_check_5_finding_for_that_mode(tmp_path):
+    r = build_example(tmp_path)
+    edit_facts(r, lambda facts: facts["settings"]["max_speed_mps"].pop("3"))
+    five = [f for f in chk.check_release(r, "engine") if f.check == "5"]
+    assert len(five) == 1 and "max_speed_mps" in five[0].message and "3" in five[0].message

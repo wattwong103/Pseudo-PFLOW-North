@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -244,7 +245,49 @@ def _load_run_properties(run_dir: Path, start_facts: dict) -> dict[str, str]:
     return parse_properties_file(pipe_cfg)
 
 
-def _build_settings(layered_props: dict[str, str]) -> tuple[dict, dict[str, int], dict[str, str]]:
+_BOUND_PREFIX = "bound."
+_BOUND_AGE_KEY = "bound.max_age"
+_BOUND_SPEED_PREFIX = "bound.max_speed_mps."
+_BOUND_SPEED_MODES = ("1", "2", "3", "4", "5")  # walk, bicycle, car, train, bus; community bus (7) has none
+
+
+def _plain_bounds(layered_props: dict[str, str]) -> tuple[int, dict[str, float]]:
+    """The bounds a plain release is checked against (owner's decision D1), from the run's bound.* keys:
+    bound.max_age (a whole number of 0 or more) and bound.max_speed_mps.<mode> for modes 1 to 5 (a positive
+    finite number, metres per second). There is no default: a missing or malformed key, and any other
+    bound.* key, refuses the release with a message naming the key."""
+    allowed = {_BOUND_AGE_KEY} | {f"{_BOUND_SPEED_PREFIX}{mode}" for mode in _BOUND_SPEED_MODES}
+    for key in sorted(layered_props):
+        if key.startswith(_BOUND_PREFIX) and key not in allowed:
+            raise ValueError(
+                f"Refusing release: unknown setting {key}; the bound keys are {', '.join(sorted(allowed))}"
+            )
+    for key in sorted(allowed):
+        if key not in layered_props or layered_props[key].strip() == "":
+            raise ValueError(f"Refusing plain release: setting {key} is missing; a plain release is checked "
+                             f"against speed and age bounds and has no default for any of them")
+    raw_age = layered_props[_BOUND_AGE_KEY].strip()
+    if not re.fullmatch(r"[0-9]{1,9}", raw_age):
+        raise ValueError(f"Refusing plain release: {_BOUND_AGE_KEY} is {raw_age!r}; expected a whole number "
+                         f"of 0 or more")
+    speeds: dict[str, float] = {}
+    for mode in _BOUND_SPEED_MODES:
+        key = f"{_BOUND_SPEED_PREFIX}{mode}"
+        raw = layered_props[key].strip()
+        try:
+            value = float(raw)
+        except ValueError:
+            value = float("nan")
+        if not math.isfinite(value) or value <= 0:
+            raise ValueError(f"Refusing plain release: {key} is {raw!r}; expected a positive finite number "
+                             f"(metres per second)")
+        speeds[mode] = value
+    return int(raw_age), speeds
+
+
+def _build_settings(
+    layered_props: dict[str, str], trip_step: str | None = None
+) -> tuple[dict, dict[str, int], dict[str, str]]:
     def _int_prop(key: str, default: int) -> int:
         raw = layered_props.get(key)
         return int(raw.strip()) if raw is not None and raw.strip() != "" else default
@@ -309,7 +352,7 @@ def _build_settings(layered_props: dict[str, str]) -> tuple[dict, dict[str, int]
         resolved[key] = cleaned
 
     canonical_resolved = json.dumps(resolved, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    settings = {
+    settings: dict = {
         "cycling_age": _int_prop("cycling.age", 6),
         "driving_age": _int_prop("driving.age", 18),
         "max_time_s": _int_prop("max.time", 108000),
@@ -321,6 +364,8 @@ def _build_settings(layered_props: dict[str, str]) -> tuple[dict, dict[str, int]
         "train_service_start_s": _int_prop("train.service.start", 18000),
         "withheld": sorted(withheld),
     }
+    if trip_step == "plain":
+        settings["max_age"], settings["max_speed_mps"] = _plain_bounds(layered_props)
     return settings, limits, zero_transit_reasons
 
 
@@ -357,7 +402,7 @@ def _verify_input_hashes(start_facts: dict, actual_inputs: dict[str, str]) -> di
 
 
 _KAJIWARA_PREFIX = "census/kajiwara/"
-_KAJIWARA_NAME_RE = re.compile(r"(\d{5})_.*\.csv")
+_KAJIWARA_NAME_RE = re.compile(r"([0-9]{5})_[^/]*\.csv")
 
 
 def _expected_cities(recorded_inputs: dict[str, str]) -> list[str]:
@@ -730,7 +775,7 @@ def build(
 
     run_props = _load_run_properties(run_dir, start_facts)
     run_props["run.number"] = str(int(run_number))
-    settings, limits, zero_transit_reasons = _build_settings(run_props)
+    settings, limits, zero_transit_reasons = _build_settings(run_props, trip_step)
     actual_inputs = collect_input_hashes(
         run_props, repo=resolved_repo, prefecture=start_facts.get("prefecture")
     )

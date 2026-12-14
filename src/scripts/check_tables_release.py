@@ -37,7 +37,8 @@ CHECKS
      persons.car_access and persons.bicycle are 0 or 1 where filled;
      persons.anchor_gcode is empty exactly when anchor_type is empty and a 5-digit code otherwise;
      gcode is the file's city; age_class is the class of the age; rows are sorted by key, keys unique;
-     MANIFEST.sha256 lists every other file with its true hash.
+     MANIFEST.sha256 lists every other file with its true hash. On the plain step no person is older than
+     settings.max_age.
   2  Ids join inside a city: persons and households, households' member counts, one days row per person,
      stays, trips and days rows of listed persons, legs and offers rows of listed trips.
   3  Every person has stays numbered 1..n; the first is home (purpose 1) at the household's home point.
@@ -65,13 +66,18 @@ CHECKS
      fallback trip, and, in a plain release, on every trip unless settings.road_routes_used is true (spec
      4.2: until enhancement 8 is in; check 5 reads the setting, and where it is missing or not a boolean
      this rule is not applied).
+     Speed: on the plain step every leg of a trip that is not a fallback satisfies
+     straight distance <= bound * (arr_s - dep_s + 1), the bound being settings.max_speed_mps of the leg's
+     mode (1 to 5; check 5 reads the setting); a leg of mode 7 has no bound and is a finding.
      Profile converted runs only the part of spec 7.3: at most one trip leaves a stay; from_seq and to_seq
      name stays k and k + 1; n_legs 1 and one legs row per trip; straight_m within 1 m; fallback 0 (a
      value other than 0 or 1 is reported as such, 1 as a fallback a converted release cannot hold). It
      reads no settings.max_time_s.
   5  Modes and the hard limits of spec 6.2, read from settings (driving_age, motorbike_age, cycling_age,
      max_walk_m; train_service_start_s on the plain step), a missing one being a finding; on the plain
-     step also road_routes_used, a JSON boolean (true or false), for the route_m rule of check 4. Trip and leg
+     step also road_routes_used, a JSON boolean (true or false), for the route_m rule of check 4, and max_age
+     (a whole number) and max_speed_mps (an object of positive numbers for modes "1" to "5"), for the age rule
+     of check 1 and the speed rule of check 4; each missing or malformed one is a finding. Trip and leg
      modes are in 1, 2, 3, 4, 5, 7; car_role is filled exactly on car, and a car trip's leg carries the
      trip's. On a trip that is not a fallback, and on its legs: driver needs car_access 1 and the driving
      age; passenger needs another member of the household with a car; motorbike the motorbike age; bicycle
@@ -165,6 +171,9 @@ WALK, BICYCLE, CAR, TRAIN = 1, 2, 3, 4
 LIMIT_SETTINGS = {"driving_age": True, "motorbike_age": True, "cycling_age": True, "max_walk_m": False}
 TRAIN_START_SETTING = "train_service_start_s"  # read on the plain step only: the routed step has timetables
 ROAD_ROUTES_SETTING = "road_routes_used"  # plain step only: true when route_m holds road-route lengths (spec 4.2)
+MAX_AGE_SETTING = "max_age"  # plain step only: no person is older (check 1)
+MAX_SPEED_SETTING = "max_speed_mps"  # plain step only: object, mode "1".."5" -> metres per second (check 4)
+SPEED_BOUND_MODES = (1, 2, 3, 4, 5)  # modes that have a speed bound; mode 7 (community bus) has none
 PLAIN_STEP = "plain"
 MANIFEST_PEOPLE_LINE = re.compile(r"[0-9a-f]{64}  ((?:households|persons)/.+)")  # the lines check 8 compares
 WEIGHT_TOLERANCE = 1e-6  # one part in a million (spec 4.4, check 7)
@@ -243,6 +252,7 @@ def check_release(release_dir: Path, profile: str, same_people_as: Path | None =
         max_time_s = _setting(facts, "max_time_s", "4", findings) if engine else None
         limits = _limit_settings(facts, findings) if engine else None
         road_routes_used = limits[ROAD_ROUTES_SETTING] if engine else None  # read by the route_m rule of check 4
+        max_age, speed_bounds = _bound_settings(facts, findings) if engine else (None, None)
         groups = _population_groups(facts, findings) if engine else None
         if engine:
             _check_failure_counts(facts, files.get("persons", {}), findings)
@@ -255,7 +265,8 @@ def check_release(release_dir: Path, profile: str, same_people_as: Path | None =
                 continue
             _check_ids_join(city, data, findings)
             _check_first_stay(city, data, findings)
-            _check_days(city, data, profile, trip_step, max_time_s, road_routes_used, findings)
+            _check_ages(city, data, max_age, findings)
+            _check_days(city, data, profile, trip_step, max_time_s, road_routes_used, speed_bounds, findings)
             if engine:
                 _check_modes(city, data, limits, findings)
                 _check_transit_trips(city, data, facts, findings)
@@ -788,7 +799,7 @@ def _point(stay) -> tuple:
     return (stay.lon, stay.lat)
 
 
-def _check_days(city: str, data: dict, profile: str, trip_step, max_time_s, road_routes_used,
+def _check_days(city: str, data: dict, profile: str, trip_step, max_time_s, road_routes_used, speed_bounds,
                 findings: list) -> None:
     """Check 4 for every listed person with at least one stay (check 3 reports a person with none).
 
@@ -796,7 +807,8 @@ def _check_days(city: str, data: dict, profile: str, trip_step, max_time_s, road
     read without raising. max_time_s is None when the setting is missing (already a finding): the upper
     time bound is then not applied. trip_step is run_facts.json's (None when it cannot be read); the leg
     shape of a bus trip depends on it. road_routes_used is settings.road_routes_used of a plain release,
-    None where it is not read or cannot be had (see _check_route_m).
+    None where it is not read or cannot be had (see _check_route_m). speed_bounds is the plain step's
+    settings.max_speed_mps (see _bound_settings), None where the rule is not applied.
 
     Under the converted profile only the part of spec 7.3 runs: at most one trip leaves a stay, from_seq
     and to_seq name two consecutive stays, each trip has n_legs 1 and one legs row, straight_m is within
@@ -838,6 +850,7 @@ def _check_days(city: str, data: dict, profile: str, trip_step, max_time_s, road
                 _check_fallback_goes_home(trip, stay_at, bad)
             if profile == ENGINE:
                 _check_legs(trip, legs.get(trip.seq, []), stay_at, trip_step, bad)
+                _check_leg_speeds(trip, legs.get(trip.seq, []), speed_bounds, bad)
                 _check_offers(trip, offers.get(trip.seq, []), max_time_s, bad)
                 _check_route_m(trip, road_routes_used, bad)
             else:
@@ -1134,6 +1147,38 @@ def _check_route_m(trip, road_routes_used, bad) -> None:
                               f"is false; route_m is empty until road routes are used")
 
 
+def _check_leg_speeds(trip, legs: list, speed_bounds, bad) -> None:
+    """Plain release: no leg of a trip that is not a fallback is faster than its mode's bound,
+    settings.max_speed_mps (metres per second). The leg's speed is its straight distance over arr_s - dep_s + 1
+    seconds, so the rule is the multiplication distance > bound * seconds, never a division. A leg that takes
+    no time or runs back in time is skipped: the leg rules of _check_legs already report it. A rail leg timed under its chord is a rail leg faster than the
+    engine's trains, so the mode-4 bound is the rail check. A mode with no bound (community bus) is a finding.
+    speed_bounds is None where the setting is missing or malformed (already a check-5 finding), and a mode
+    whose own value is malformed is skipped; no tolerance is added."""
+    if speed_bounds is None or trip.fallback == 1:
+        return
+    for leg in legs:
+        key = _key_text(leg)
+        if leg.mode not in SPEED_BOUND_MODES:
+            bad("legs", key, f"mode {leg.mode} has no speed bound in settings.{MAX_SPEED_SETTING}; a plain "
+                             f"release holds a leg to the bound of its mode")
+            continue
+        bound = speed_bounds.get(leg.mode)
+        if bound is None or leg.arr_s <= leg.dep_s:
+            continue  # a malformed bound (check 5), or a leg that takes no time or runs back in time (said above)
+        try:
+            distance = tables_distance.straight_m(leg.from_lon, leg.from_lat, leg.to_lon, leg.to_lat)
+        except (ValueError, OverflowError) as exc:  # points far outside lon/lat range; never raise
+            bad("legs", key, f"the leg's speed cannot be computed between ({leg.from_lon}, {leg.from_lat}) and "
+                             f"({leg.to_lon}, {leg.to_lat}): {exc}")
+            continue
+        seconds = leg.arr_s - leg.dep_s + 1
+        if distance > bound * seconds:
+            bad("legs", key, f"mode {leg.mode} leg covers {distance:.1f} m in {seconds} s "
+                             f"({distance / seconds:.4f} m/s), above the bound {bound} m/s of "
+                             f"settings.{MAX_SPEED_SETTING}.{leg.mode}")
+
+
 # ---- check 5: modes and the hard limits of spec 6.2 ----------------------------------------------------
 
 def _limit_settings(facts, findings: list) -> dict:
@@ -1145,6 +1190,58 @@ def _limit_settings(facts, findings: list) -> dict:
     limits[TRAIN_START_SETTING] = _setting(facts, TRAIN_START_SETTING, "5", findings) if plain else None
     limits[ROAD_ROUTES_SETTING] = _bool_setting(facts, ROAD_ROUTES_SETTING, "5", findings) if plain else None
     return limits
+
+
+def _bound_settings(facts, findings: list) -> tuple:
+    """(max_age, speed_bounds) of a plain release (spec D1: settings.max_age, a whole number of 0 or more, and
+    settings.max_speed_mps, an object with "1" to "5", each a positive finite number); (None, None) on any
+    other step, which is not held to the bounds. A missing or malformed setting is one check-5 finding (one per
+    mode for a bad entry of max_speed_mps), and the rule that reads it is then not applied: max_age None, or
+    speed_bounds None (whole object) or None for that mode."""
+    if not isinstance(facts, dict) or facts.get("trip_step") != PLAIN_STEP:
+        return None, None
+    max_age = _setting(facts, MAX_AGE_SETTING, "5", findings)
+    if max_age is not None and max_age < 0:
+        findings.append(Finding("5", "", "", RUN_FACTS, f"settings.{MAX_AGE_SETTING} is {max_age!r}; expected a "
+                                                        f"whole number of 0 or more"))
+        max_age = None
+    settings = facts.get("settings")
+    if not isinstance(settings, dict) or MAX_SPEED_SETTING not in settings:
+        findings.append(Finding("5", "", "", RUN_FACTS, f"settings.{MAX_SPEED_SETTING} is missing from "
+                                                        f"run_facts.json; the rule that reads it cannot be applied"))
+        return max_age, None
+    table = settings[MAX_SPEED_SETTING]
+    if not isinstance(table, dict):
+        findings.append(Finding("5", "", "", RUN_FACTS, f"settings.{MAX_SPEED_SETTING} is {table!r}; expected an "
+                                                        f"object with a number for each mode 1 to 5"))
+        return max_age, None
+    speed_bounds = {}
+    for mode in SPEED_BOUND_MODES:
+        value = table.get(str(mode))
+        if value is None and str(mode) not in table:
+            findings.append(Finding("5", "", "", RUN_FACTS, f"settings.{MAX_SPEED_SETTING}.{mode} is missing from "
+                                                            f"run_facts.json; the rule that reads it cannot be "
+                                                            f"applied"))
+            speed_bounds[mode] = None
+        elif (isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)
+                or value <= 0):
+            findings.append(Finding("5", "", "", RUN_FACTS, f"settings.{MAX_SPEED_SETTING}.{mode} is {value!r}; "
+                                                            f"expected a positive finite number"))
+            speed_bounds[mode] = None
+        else:
+            speed_bounds[mode] = value
+    return max_age, speed_bounds
+
+
+def _check_ages(city: str, data: dict, max_age, findings: list) -> None:
+    """Plain release, check 1: no person is older than settings.max_age. max_age is None where it is not read
+    or cannot be had (a check-5 finding), and the rule is then not applied."""
+    if max_age is None:
+        return
+    for person in data["persons"]:
+        if person.age is not None and person.age > max_age:
+            findings.append(Finding("1", "persons", city, _key_text(person),
+                                    f"age {person.age} is above settings.{MAX_AGE_SETTING} {max_age}"))
 
 
 def _vehicle(mode, car_role):

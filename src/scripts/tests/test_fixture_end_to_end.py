@@ -196,6 +196,12 @@ def test_fixture_end_to_end(tmp_path):
         "--set", "numThreads=2",
         "--set", "max.walk.distance=3000",
         "--set", "max.station.search.distance=5000",
+        "--set", "bound.max_age=105",
+        "--set", "bound.max_speed_mps.1=1.36",
+        "--set", "bound.max_speed_mps.2=4.25",
+        "--set", "bound.max_speed_mps.3=5.6667",
+        "--set", "bound.max_speed_mps.4=9.0667",
+        "--set", "bound.max_speed_mps.5=3.0317",
         "--run",
     ])
     assert rc == 0

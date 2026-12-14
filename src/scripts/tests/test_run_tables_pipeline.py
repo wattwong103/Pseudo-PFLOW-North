@@ -2514,6 +2514,8 @@ def test_reuse_compares_every_setting_except_those_only_the_trip_step_reads(tmp_
     trip_overrides = {
         "speed.bus": "10.7",
         "max.walk.distance": "2500.0",
+        "max.bicycle.distance": "12000",
+        "max.motorbike.distance": "25000",
         "driving.age": "18",
         "road.prefs.13": "11,12,13,14",
         "road.time": "true",

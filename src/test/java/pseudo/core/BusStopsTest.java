@@ -193,6 +193,8 @@ public class BusStopsTest {
 		prop.setProperty("run.number", "1");
 		prop.setProperty("numThreads", "1");
 		prop.setProperty("max.walk.distance", "3000");
+		prop.setProperty("max.bicycle.distance", "15000");
+		prop.setProperty("max.motorbike.distance", "30000");
 		prop.setProperty("max.station.search.distance", "5000");
 		prop.setProperty("max.busstop.search.distance", "500.0");
 		prop.setProperty("driving.age", "18");
@@ -266,6 +268,8 @@ public class BusStopsTest {
 		prop.setProperty("run.number", "1");
 		prop.setProperty("numThreads", "1");
 		prop.setProperty("max.walk.distance", "3000");
+		prop.setProperty("max.bicycle.distance", "15000");
+		prop.setProperty("max.motorbike.distance", "30000");
 		prop.setProperty("max.station.search.distance", "5000");
 		prop.setProperty("max.busstop.search.distance", "500.0");
 		prop.setProperty("driving.age", "18");

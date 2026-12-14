@@ -81,6 +81,8 @@ public class RepeatabilityTest {
 		prop.setProperty("run.number", Long.toString(runNumber));
 		prop.setProperty("numThreads", Integer.toString(numThreads));
 		prop.setProperty("max.walk.distance", "3000");
+		prop.setProperty("max.bicycle.distance", "15000");
+		prop.setProperty("max.motorbike.distance", "30000");
 		prop.setProperty("max.station.search.distance", "5000");
 		prop.setProperty("max.busstop.search.distance", "500.0");
 		prop.setProperty("driving.age", "18");

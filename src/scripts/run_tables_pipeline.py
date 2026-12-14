@@ -584,7 +584,8 @@ EARLY_STEP_CLASSES = (
 # Settings that only the plain trip step reads. Differences are listed under reused.trip_settings_changed.
 # Readers:
 #   TripGenerator: busStopDir, networkDir, max.station.search.distance, max.walk.distance;
-#   ModeMenu: driving.age, motorbike.age, cycling.age, max.walk.distance; DayClock: max.time;
+#   ModeMenu: driving.age, motorbike.age, cycling.age, max.walk.distance, max.bicycle.distance,
+#   max.motorbike.distance; DayClock: max.time;
 #   BusStops: max.busstop.search.distance; RoadRouteIndex: road.time, road.search.distance;
 #   RoadNetworks: road.prefs.<pref>; Speed: speed.bus. RailNetwork reads no setting.
 # Not listed although the trip step reads them, because steps 1-3 read them too: inputDir, root, run.number,
@@ -593,7 +594,9 @@ TRIP_STEP_ONLY_SETTING_KEYS = frozenset({
     "busStopDir",
     "cycling.age",
     "driving.age",
+    "max.bicycle.distance",
     "max.busstop.search.distance",
+    "max.motorbike.distance",
     "max.station.search.distance",
     "max.time",
     "max.walk.distance",

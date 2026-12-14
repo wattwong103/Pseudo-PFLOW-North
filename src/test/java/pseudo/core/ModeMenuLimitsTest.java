@@ -55,7 +55,7 @@ public class ModeMenuLimitsTest {
 	}
 
 	private static ModeMenu.Limits defaultLimits() {
-		return new ModeMenu.Limits(18, 16, 6, 3000.0, 18000L);
+		return new ModeMenu.Limits(18, 16, 6, 3000.0, 15000.0, 30000.0, 18000L);
 	}
 
 	private static Properties plainProps(Path runDir) {
@@ -69,6 +69,8 @@ public class ModeMenuLimitsTest {
 		p.setProperty("motorbike.age", "16");
 		p.setProperty("cycling.age", "6");
 		p.setProperty("max.walk.distance", "3000.0");
+		p.setProperty("max.bicycle.distance", "15000");
+		p.setProperty("max.motorbike.distance", "30000");
 		p.setProperty("train.service.start", "18000");
 		p.setProperty("max.time", "108000");
 		return p;
@@ -135,7 +137,8 @@ public class ModeMenuLimitsTest {
 		Files.writeString(runDir.resolve("days/1/activities/13/daysin_13101.csv"),
 				"person_id,labor_today,dropped_activities\n", StandardCharsets.UTF_8);
 
-		for (String requiredKey : new String[]{"motorbike.age", "cycling.age", "max.walk.distance", "train.service.start"}) {
+		for (String requiredKey : new String[]{"motorbike.age", "cycling.age", "max.walk.distance",
+				"max.bicycle.distance", "max.motorbike.distance", "train.service.start"}) {
 			Properties missing = plainProps(runDir);
 			missing.remove(requiredKey);
 			RunFolder rf = RunFolder.open(missing);
@@ -465,6 +468,91 @@ public class ModeMenuLimitsTest {
 		assertEquals(2, legs.size());
 		assertEquals("139.7500000", legs.get(1)[5]);
 		assertEquals("139.7400000", legs.get(1)[7]);
+	}
+
+	// Task 7 (rule A, North 2026-12-15): the round's own vehicle is tested against the round's longest trip.
+	@Test
+	public void bicycle_is_closed_when_the_round_is_longer_than_its_bound() {
+		// Order: WALK, BICYCLE, CAR_DRIVER, CAR_PASSENGER, MOTORBIKE, BUS, RAIL
+		List<Double> raw = Arrays.asList(0.20, 0.30, 0.0, 0.0, 0.0, 0.25, 0.25);
+		HouseholdRow hh = household("13101_1", 2, 0);
+		PersonRow adult = person(PID, "13101_1", 30, 0, 1);
+		ModeMenu.Limits lim = defaultLimits();
+
+		// The trip itself is short, the round holds a 15,001 m trip: bicycle is closed, the rest renormalised.
+		List<Double> over = ModeMenu.allowed(raw, adult, hh, Collections.emptySet(), lim, 1000.0, 15001.0);
+		assertEquals(0.0, over.get(ModeOption.BICYCLE.ordinal()), 1e-12);
+		assertEquals(0.20 / 0.70, over.get(ModeOption.WALK.ordinal()), 1e-12);
+
+		// A round of exactly the bound keeps bicycle.
+		List<Double> at = ModeMenu.allowed(raw, adult, hh, Collections.emptySet(), lim, 1000.0, 15000.0);
+		assertTrue(at.get(ModeOption.BICYCLE.ordinal()) > 0.0);
+
+		// The six-argument form (a station leg) stands the trip's own distance in for the round's.
+		List<Double> own = ModeMenu.allowed(raw, adult, hh, Collections.emptySet(), lim, 15001.0);
+		assertEquals(0.0, own.get(ModeOption.BICYCLE.ordinal()), 1e-12);
+	}
+
+	@Test
+	public void motorbike_is_closed_when_the_round_is_longer_than_its_bound() {
+		List<Double> raw = Arrays.asList(0.20, 0.0, 0.0, 0.0, 0.30, 0.25, 0.25);
+		HouseholdRow hh = household("13101_1", 2, 0);
+		PersonRow adult = person(PID, "13101_1", 30, 0, 1);
+		ModeMenu.Limits lim = defaultLimits();
+
+		List<Double> over = ModeMenu.allowed(raw, adult, hh, Collections.emptySet(), lim, 1000.0, 30001.0);
+		assertEquals(0.0, over.get(ModeOption.MOTORBIKE.ordinal()), 1e-12);
+
+		List<Double> at = ModeMenu.allowed(raw, adult, hh, Collections.emptySet(), lim, 1000.0, 30000.0);
+		assertTrue(at.get(ModeOption.MOTORBIKE.ordinal()) > 0.0);
+
+		// A round over the bicycle bound but under the motorbike bound keeps the motorbike.
+		List<Double> mid = ModeMenu.allowed(raw, adult, hh, Collections.emptySet(), lim, 1000.0, 20000.0);
+		assertTrue(mid.get(ModeOption.MOTORBIKE.ordinal()) > 0.0);
+	}
+
+	@Test
+	public void walk_still_reads_the_trips_own_distance() {
+		List<Double> raw = Arrays.asList(0.40, 0.30, 0.0, 0.0, 0.0, 0.15, 0.15);
+		HouseholdRow hh = household("13101_1", 2, 0);
+		PersonRow adult = person(PID, "13101_1", 30, 0, 1);
+
+		List<Double> menu = ModeMenu.allowed(
+				raw, adult, hh, Collections.emptySet(), defaultLimits(), 500.0, 20000.0);
+		assertTrue(menu.get(ModeOption.WALK.ordinal()) > 0.0);
+		assertEquals(0.0, menu.get(ModeOption.BICYCLE.ordinal()), 1e-12);
+	}
+
+	@Test
+	public void a_round_distance_that_is_negative_or_not_finite_is_refused() {
+		List<Double> raw = Arrays.asList(0.50, 0.50, 0.0, 0.0, 0.0, 0.0, 0.0);
+		HouseholdRow hh = household("13101_1", 2, 0);
+		PersonRow adult = person(PID, "13101_1", 30, 0, 1);
+		for (double bad : new double[]{-1.0, Double.NaN, Double.POSITIVE_INFINITY}) {
+			assertThrows(IllegalArgumentException.class, () -> ModeMenu.allowed(
+					raw, adult, hh, Collections.emptySet(), defaultLimits(), 1000.0, bad));
+		}
+	}
+
+	@Test
+	public void a_missing_max_bicycle_distance_stops_the_run_naming_the_key(@TempDir Path tmp) {
+		for (String key : new String[]{"max.bicycle.distance", "max.motorbike.distance"}) {
+			for (String bad : new String[]{null, "", "   ", "0", "-5", "abc", "NaN"}) {
+				Properties p = plainProps(tmp.resolve("unused"));
+				if (bad == null) {
+					p.remove(key);
+				} else {
+					p.setProperty(key, bad);
+				}
+				RuntimeException ex = assertThrows(RuntimeException.class, () -> ModeMenu.resolveLimits(p),
+						key + "=" + bad + " must stop the run");
+				assertTrue(ex.getMessage() != null && ex.getMessage().contains(key),
+						"Expected the error for " + key + "=" + bad + " to name the key, got: " + ex.getMessage());
+			}
+		}
+		ModeMenu.Limits lim = ModeMenu.resolveLimits(plainProps(tmp.resolve("unused")));
+		assertEquals(15000.0, lim.maxBicycleDistanceM(), 0.0);
+		assertEquals(30000.0, lim.maxMotorbikeDistanceM(), 0.0);
 	}
 
 	// S3 fix round, job C item 2: driving.age is a required setting like motorbike.age and the others.

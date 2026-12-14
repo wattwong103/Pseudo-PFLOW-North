@@ -300,6 +300,25 @@ public class TripGenerator {
 	}
 
 	/**
+	 * The longest straight-line trip of the round that starts with the trip into {@code acts.get(i)}: that
+	 * trip itself ({@code firstTripM}), then each following pair of planned activities up to and including the
+	 * first stay at home, or to the day's last activity when the round never returns. Planned activities only:
+	 * it does not predict dropped ones, and it draws no random number.
+	 */
+	private static double roundMaxDistance(List<ActivityRow> acts, int i, String gcode, double firstTripM) {
+		double max = firstTripM;
+		int j = i;
+		while (!"home".equals(acts.get(j).placeKind()) && j + 1 < acts.size()) {
+			ActivityRow a = acts.get(j);
+			ActivityRow b = acts.get(j + 1);
+			max = Math.max(max, DistanceUtils.distance(
+					new GLonLat(a.lon(), a.lat(), gcode), new GLonLat(b.lon(), b.lat(), gcode)));
+			j++;
+		}
+		return max;
+	}
+
+	/**
 	 * The trip-home fallback of design 6.1, or null when the round has no earlier trip to take a mode from
 	 * (the origin is itself a home stay, or no trip has left a stay since the last one reached home).
 	 */
@@ -434,6 +453,9 @@ public class TripGenerator {
 				boolean leavesHome = "home".equals(curPlaceKind);
 				boolean reachesHome = "home".equals(next.placeKind());
 				boolean startsRound = !inRound || leavesHome;
+				double roundMaxDistanceM = startsRound
+						? roundMaxDistance(acts, i, gcode, distance)
+						: distance;
 				ModeOption fixedOpt = startsRound ? null : vehicleRule.fixed();
 				ModeOption parkedOpt = startsRound ? null : vehicleRule.parkedAtStation();
 				Node parkedStation = startsRound ? null : vehicleRule.parkedStation();
@@ -643,7 +665,7 @@ public class TripGenerator {
 
 					try {
 						List<Double> mainAllowed = ModeMenu.allowed(
-								mainRawShares, person, household, mainClosed, limits, distance);
+								mainRawShares, person, household, mainClosed, limits, distance, roundMaxDistanceM);
 						nextOption = modeAcs.getOption(Roulette.choice(mainAllowed, stream.nextDouble()));
 					} catch (Roulette.NoWeight noMainOption) {
 						emptyMenu = true;
@@ -703,7 +725,7 @@ public class TripGenerator {
 							noteRailGate = "rail_closed_no_station_leg";
 							try {
 								List<Double> fallbackMainAllowed = ModeMenu.allowed(
-										mainRawShares, person, household, mainClosed, limits, distance);
+										mainRawShares, person, household, mainClosed, limits, distance, roundMaxDistanceM);
 								nextOption = modeAcs.getOption(
 										Roulette.choice(fallbackMainAllowed, stream.nextDouble()));
 							} catch (Roulette.NoWeight noRemainingOption) {

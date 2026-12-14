@@ -21,6 +21,10 @@ public final class ModeMenu {
 
 	public static final String MAX_WALK_DISTANCE_KEY = "max.walk.distance";
 
+	public static final String MAX_BICYCLE_DISTANCE_KEY = "max.bicycle.distance";
+
+	public static final String MAX_MOTORBIKE_DISTANCE_KEY = "max.motorbike.distance";
+
 	public static final String TRAIN_SERVICE_START_KEY = "train.service.start";
 
 	private ModeMenu() {
@@ -31,6 +35,8 @@ public final class ModeMenu {
 		private final int motorbikeAge;
 		private final int cyclingAge;
 		private final double maxWalkDistanceM;
+		private final double maxBicycleDistanceM;
+		private final double maxMotorbikeDistanceM;
 		private final long trainServiceStartS;
 
 		public Limits(
@@ -38,6 +44,8 @@ public final class ModeMenu {
 				int motorbikeAge,
 				int cyclingAge,
 				double maxWalkDistanceM,
+				double maxBicycleDistanceM,
+				double maxMotorbikeDistanceM,
 				long trainServiceStartS) {
 			if (drivingAge < 0) {
 				throw new IllegalArgumentException(DRIVING_AGE_KEY + " must be >= 0, got: " + drivingAge);
@@ -52,6 +60,14 @@ public final class ModeMenu {
 				throw new IllegalArgumentException(
 						MAX_WALK_DISTANCE_KEY + " must be finite and > 0, got: " + maxWalkDistanceM);
 			}
+			if (!Double.isFinite(maxBicycleDistanceM) || maxBicycleDistanceM <= 0.0) {
+				throw new IllegalArgumentException(
+						MAX_BICYCLE_DISTANCE_KEY + " must be finite and > 0, got: " + maxBicycleDistanceM);
+			}
+			if (!Double.isFinite(maxMotorbikeDistanceM) || maxMotorbikeDistanceM <= 0.0) {
+				throw new IllegalArgumentException(
+						MAX_MOTORBIKE_DISTANCE_KEY + " must be finite and > 0, got: " + maxMotorbikeDistanceM);
+			}
 			if (trainServiceStartS < 0L || trainServiceStartS > DayClock.DAY_END_S) {
 				throw new IllegalArgumentException(
 						TRAIN_SERVICE_START_KEY + " must be in 0.." + DayClock.DAY_END_S
@@ -61,6 +77,8 @@ public final class ModeMenu {
 			this.motorbikeAge = motorbikeAge;
 			this.cyclingAge = cyclingAge;
 			this.maxWalkDistanceM = maxWalkDistanceM;
+			this.maxBicycleDistanceM = maxBicycleDistanceM;
+			this.maxMotorbikeDistanceM = maxMotorbikeDistanceM;
 			this.trainServiceStartS = trainServiceStartS;
 		}
 
@@ -80,6 +98,14 @@ public final class ModeMenu {
 			return maxWalkDistanceM;
 		}
 
+		public double maxBicycleDistanceM() {
+			return maxBicycleDistanceM;
+		}
+
+		public double maxMotorbikeDistanceM() {
+			return maxMotorbikeDistanceM;
+		}
+
 		public long trainServiceStartS() {
 			return trainServiceStartS;
 		}
@@ -93,8 +119,10 @@ public final class ModeMenu {
 		int motorbikeAge = requireNonNegativeInt(prop, MOTORBIKE_AGE_KEY);
 		int cyclingAge = requireNonNegativeInt(prop, CYCLING_AGE_KEY);
 		double maxWalkM = requirePositiveDouble(prop, MAX_WALK_DISTANCE_KEY);
+		double maxBicycleM = requirePositiveDouble(prop, MAX_BICYCLE_DISTANCE_KEY);
+		double maxMotorbikeM = requirePositiveDouble(prop, MAX_MOTORBIKE_DISTANCE_KEY);
 		long trainStartS = requireRangeLong(prop, TRAIN_SERVICE_START_KEY, 0L, DayClock.DAY_END_S);
-		return new Limits(drivingAge, motorbikeAge, cyclingAge, maxWalkM, trainStartS);
+		return new Limits(drivingAge, motorbikeAge, cyclingAge, maxWalkM, maxBicycleM, maxMotorbikeM, trainStartS);
 	}
 
 	private static String requireRaw(Properties prop, String key) {
@@ -148,6 +176,20 @@ public final class ModeMenu {
 	}
 
 	/**
+	 * The six-argument form for a station leg or any trip that stands alone: the trip's own distance also
+	 * stands for the round's longest trip.
+	 */
+	public static List<Double> allowed(
+			List<Double> shares,
+			PersonRow p,
+			HouseholdRow h,
+			Set<ModeOption> closed,
+			Limits limits,
+			double straightDistanceM) {
+		return allowed(shares, p, h, closed, limits, straightDistanceM, straightDistanceM);
+	}
+
+	/**
 	 * The options a person may take on one trip or leg, renormalised to sum to 1.
 	 *
 	 * <p>Rail is on offer at any hour: the menu has no rail-hour gate. The plain trip generator floors the
@@ -160,13 +202,17 @@ public final class ModeMenu {
 			HouseholdRow h,
 			Set<ModeOption> closed,
 			Limits limits,
-			double straightDistanceM) {
+			double straightDistanceM,
+			double roundMaxDistanceM) {
 		Objects.requireNonNull(shares, "shares");
 		Objects.requireNonNull(p, "person");
 		Objects.requireNonNull(h, "household");
 		Objects.requireNonNull(limits, "limits");
 		if (!Double.isFinite(straightDistanceM) || straightDistanceM < 0.0) {
 			throw new IllegalArgumentException("Invalid straightDistanceM: " + straightDistanceM);
+		}
+		if (!Double.isFinite(roundMaxDistanceM) || roundMaxDistanceM < 0.0) {
+			throw new IllegalArgumentException("Invalid roundMaxDistanceM: " + roundMaxDistanceM);
 		}
 		ModeOption[] options = ModeOption.values();
 		if (shares.size() != options.length) {
@@ -206,6 +252,14 @@ public final class ModeMenu {
 		// Task 8: WALK requires straight-line distance <= max.walk.distance
 		if (straightDistanceM > limits.maxWalkDistanceM()) {
 			weights[ModeOption.WALK.ordinal()] = 0.0;
+		}
+
+		// The round's own vehicle is tested against the round's longest trip (rule A, North 2026-12-15)
+		if (roundMaxDistanceM > limits.maxBicycleDistanceM()) {
+			weights[ModeOption.BICYCLE.ordinal()] = 0.0;
+		}
+		if (roundMaxDistanceM > limits.maxMotorbikeDistanceM()) {
+			weights[ModeOption.MOTORBIKE.ordinal()] = 0.0;
 		}
 
 		if (closed != null && !closed.isEmpty()) {

@@ -52,6 +52,8 @@ public class DayClockSecondPassTest {
 		p.setProperty("motorbike.age", "16");
 		p.setProperty("cycling.age", "6");
 		p.setProperty("max.walk.distance", "3000.0");
+		p.setProperty("max.bicycle.distance", "15000");
+		p.setProperty("max.motorbike.distance", "30000");
 		p.setProperty("train.service.start", "18000");
 		p.setProperty("max.time", "108000");
 		return p;

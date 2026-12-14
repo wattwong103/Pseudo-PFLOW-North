@@ -269,6 +269,13 @@ bike.47=0.137
 # Max walking distance for trip generation
 max.walk.distance=3000
 
+# Max straight-line distance of a round's longest trip for a round that starts by bicycle or by motorbike.
+# The round's own vehicle is tested against the round's longest trip, at the round's first trip.
+# Set by North's ruling of 15 Dec 2026, one value for all Japan, no published reference backs the figure.
+# Required, no default; main settings only, never a per-prefecture override.
+max.bicycle.distance=15000
+max.motorbike.distance=30000
+
 # Max station search distance (for nearest-station lookup)
 max.station.search.distance=5000
 

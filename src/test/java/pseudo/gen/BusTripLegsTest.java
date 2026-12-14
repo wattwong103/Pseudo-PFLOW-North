@@ -66,6 +66,8 @@ public class BusTripLegsTest {
 		p.setProperty("run.number", "1");
 		p.setProperty("numThreads", "1");
 		p.setProperty("max.walk.distance", "3000");
+		p.setProperty("max.bicycle.distance", "15000");
+		p.setProperty("max.motorbike.distance", "30000");
 		p.setProperty("max.station.search.distance", "5000");
 		p.setProperty("max.busstop.search.distance", "500.0");
 		p.setProperty("driving.age", "18");

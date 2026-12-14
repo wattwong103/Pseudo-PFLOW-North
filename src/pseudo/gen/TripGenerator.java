@@ -250,6 +250,24 @@ public class TripGenerator {
 		return best;
 	}
 
+	/**
+	 * Whether a bus can take a person between two points: true when no bus stops are loaded, or when both ends have a
+	 * stop within max.busstop.search.distance, the two stops differ, and each end is within max.walk.distance of its
+	 * stop. The main-mode bus and the bus legs to and from a station use this one test.
+	 */
+	private boolean busServes(GLonLat from, GLonLat to) {
+		if (busStops == null) {
+			return true;
+		}
+		GLonLat stop1 = busStops.nearest(from, maxBusStopSearchDistance);
+		GLonLat stop2 = busStops.nearest(to, maxBusStopSearchDistance);
+		return stop1 != null
+				&& stop2 != null
+				&& !DayClock.sameFormattedPoint(stop1, stop2)
+				&& DistanceUtils.distance(from, stop1) <= limits.maxWalkDistanceM()
+				&& DistanceUtils.distance(stop2, to) <= limits.maxWalkDistanceM();
+	}
+
 	private List<Double> lookupModeShares(
 			EPTCity cityType,
 			EGender gender,
@@ -435,6 +453,9 @@ public class TripGenerator {
 				boolean fallbackLeftVehicle = false;
 				boolean noteRailNoNetworkRoute = false;
 				boolean noteBusClosed = false;
+				boolean noteRailParkedVehicle = false;
+				String noteRailGate = null;
+				int busStationLegsClosed = 0;
 				String noteRoadFallback = null;
 
 				if (fixedOpt != null) {
@@ -498,6 +519,10 @@ public class TripGenerator {
 									cityType, gender, tPurpose, age, accDist, gcode, failureCounts);
 							Set<ModeOption> farClosed = VehicleRule.closedForEnd(
 									VehicleRule.FAR_END_OPTIONS, Collections.emptySet());
+							if (!busServes(oll, st1)) {
+								farClosed.add(ModeOption.BUS);
+								busStationLegsClosed++;
+							}
 							try {
 								accAllowed = ModeMenu.allowed(
 										accRaw, person, household, farClosed, limits, accDist);
@@ -540,6 +565,7 @@ public class TripGenerator {
 						noteTripHomeFallback = true;
 						// The vehicle parked at the home station is not brought home by the fallback (design 6.2).
 						fallbackLeftVehicle = true;
+						noteRailParkedVehicle = true;
 						chosenMode = fb.mode();
 						chosenCarRole = fb.carRole();
 						chosenFallback = 1;
@@ -557,14 +583,9 @@ public class TripGenerator {
 					GLonLat busStop1 = null;
 					GLonLat busStop2 = null;
 					if (busStops != null) {
-						GLonLat rawStop1 = busStops.nearest(oll, maxBusStopSearchDistance);
-						GLonLat rawStop2 = busStops.nearest(dll, maxBusStopSearchDistance);
-						boolean busReachable = rawStop1 != null
-								&& rawStop2 != null
-								&& !DayClock.sameFormattedPoint(rawStop1, rawStop2)
-								&& DistanceUtils.distance(oll, rawStop1) <= limits.maxWalkDistanceM()
-								&& DistanceUtils.distance(rawStop2, dll) <= limits.maxWalkDistanceM();
-						if (busReachable) {
+						if (busServes(oll, dll)) {
+							GLonLat rawStop1 = busStops.nearest(oll, maxBusStopSearchDistance);
+							GLonLat rawStop2 = busStops.nearest(dll, maxBusStopSearchDistance);
 							busStop1 = new GLonLat(rawStop1.getLon(), rawStop1.getLat(), gcode);
 							busStop2 = new GLonLat(rawStop2.getLon(), rawStop2.getLat(), gcode);
 						} else {
@@ -582,8 +603,13 @@ public class TripGenerator {
 					boolean egrOnStation = false;
 					long dur2 = 0L;
 					boolean regularRailNoNetworkRoute = false;
+					boolean railOnMenu = mainRawShares.get(ModeOption.RAIL.ordinal()) > 0.0;
 					if (!stationsDiffer) {
 						mainClosed.add(ModeOption.RAIL);
+						if (railOnMenu) {
+							noteRailGate = (station1 == null || station2 == null)
+									? "rail_closed_no_station" : "rail_closed_same_station";
+						}
 					} else {
 						st1 = new GLonLat(station1.getLon(), station1.getLat(), gcode);
 						st2 = new GLonLat(station2.getLon(), station2.getLat(), gcode);
@@ -611,6 +637,9 @@ public class TripGenerator {
 					long dur1 = 0L;
 					long dur3 = 0L;
 					boolean emptyMenu = false;
+					if (railOnMenu && stationsDiffer) {
+						noteRailGate = "rail_open";
+					}
 
 					try {
 						List<Double> mainAllowed = ModeMenu.allowed(
@@ -639,9 +668,17 @@ public class TripGenerator {
 								? null
 								: lookupModeShares(cityType, gender, tPurpose, age, egrDist, gcode, failureCounts);
 						try {
+							if (!accOnStation && !busServes(oll, st1)) {
+								accClosed.add(ModeOption.BUS);
+								busStationLegsClosed++;
+							}
 							List<Double> accAllowed = accOnStation
 									? null
 									: ModeMenu.allowed(accRaw, person, household, accClosed, limits, accDist);
+							if (!egrOnStation && !busServes(st2, dll)) {
+								egrClosed.add(ModeOption.BUS);
+								busStationLegsClosed++;
+							}
 							List<Double> egrAllowed = egrOnStation
 									? null
 									: ModeMenu.allowed(egrRaw, person, household, egrClosed, limits, egrDist);
@@ -663,6 +700,7 @@ public class TripGenerator {
 											: (long) (egrDist / Speed.get(chosenEgrOpt.transport(), prop)));
 						} catch (Roulette.NoWeight railUnavailable) {
 							mainClosed.add(ModeOption.RAIL);
+							noteRailGate = "rail_closed_no_station_leg";
 							try {
 								List<Double> fallbackMainAllowed = ModeMenu.allowed(
 										mainRawShares, person, household, mainClosed, limits, distance);
@@ -817,6 +855,15 @@ public class TripGenerator {
 				}
 				if (noteBusClosed) {
 					failureCounts.note(gcode, "bus_closed", 1L);
+				}
+				if (noteRailGate != null) {
+					failureCounts.note(gcode, noteRailGate, 1L);
+				}
+				if (noteRailParkedVehicle) {
+					failureCounts.note(gcode, "rail_closed_parked_vehicle", 1L);
+				}
+				if (busStationLegsClosed > 0) {
+					failureCounts.note(gcode, "bus_station_leg_closed", (long) busStationLegsClosed);
 				}
 				if (noteRoadFallback != null) {
 					failureCounts.note(gcode, noteRoadFallback, 1L);

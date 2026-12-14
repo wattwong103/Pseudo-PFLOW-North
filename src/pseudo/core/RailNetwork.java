@@ -11,9 +11,12 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 
 import jp.ac.ut.csis.pflow.geom2.DistanceUtils;
@@ -45,7 +48,8 @@ public final class RailNetwork {
 	private final String[] nodeIds;
 	private final double[] nodeLons;
 	private final double[] nodeLats;
-	private final Map<String, Integer> idToIdx;
+	/** Node indices of each rail-file id, ascending: one per station point of the id. */
+	private final Map<String, int[]> idToIdx;
 	private final Map<Long, int[]> grid;
 
 	// Immutable CSR adjacency list
@@ -72,12 +76,16 @@ public final class RailNetwork {
 		this.nodeLons = nodeLons;
 		this.nodeLats = nodeLats;
 
-		Map<String, Integer> idMap = new HashMap<>(Math.max(16, nodeCount * 2));
+		Map<String, List<Integer>> idLists = new HashMap<>(Math.max(16, nodeCount * 2));
 		Map<Long, List<Integer>> buckets = new HashMap<>(Math.max(16, nodeCount));
 		for (int i = 0; i < nodeCount; i++) {
-			idMap.put(nodeIds[i], Integer.valueOf(i));
+			idLists.computeIfAbsent(nodeIds[i], k -> new ArrayList<>(1)).add(Integer.valueOf(i));
 			long cell = packCell(cellCoord(nodeLons[i]), cellCoord(nodeLats[i]));
 			buckets.computeIfAbsent(cell, k -> new ArrayList<>()).add(Integer.valueOf(i));
+		}
+		Map<String, int[]> idMap = new HashMap<>(Math.max(16, idLists.size() * 2));
+		for (Map.Entry<String, List<Integer>> e : idLists.entrySet()) {
+			idMap.put(e.getKey(), e.getValue().stream().mapToInt(Integer::intValue).toArray());
 		}
 		this.idToIdx = Collections.unmodifiableMap(idMap);
 
@@ -234,8 +242,53 @@ public final class RailNetwork {
 		return rail;
 	}
 
+	private static final class TrackRow {
+		final String src;
+		final String tgt;
+		final double length;
+		final double x0;
+		final double y0;
+		final double x1;
+		final double y1;
+
+		TrackRow(String src, String tgt, double length, double x0, double y0, double x1, double y1) {
+			this.src = src;
+			this.tgt = tgt;
+			this.length = length;
+			this.x0 = x0;
+			this.y0 = y0;
+			this.x1 = x1;
+			this.y1 = y1;
+		}
+	}
+
+	/** Index of the first kept point within {@link #ID_COORD_MATCH_TOL_M} of (x, y), or -1. */
+	private static int matchPoint(List<double[]> points, double x, double y) {
+		for (int i = 0; i < points.size(); i++) {
+			double[] q = points.get(i);
+			if (DistanceUtils.distance(x, y, q[0], q[1]) <= ID_COORD_MATCH_TOL_M) {
+				return i;
+			}
+		}
+		return -1;
+	}
+
+	private static void keepPoint(Map<String, List<double[]>> pointsById, String id, double x, double y) {
+		List<double[]> points = pointsById.computeIfAbsent(id, k -> new ArrayList<>(1));
+		if (matchPoint(points, x, y) < 0) {
+			points.add(new double[]{x, y});
+		}
+	}
+
+	/**
+	 * The 9-column file names each station by an id, but one id may stand for a cluster of nearby points. Every
+	 * (id, point) becomes its own node, ordered by id and then by first appearance in the file; a track row joins
+	 * the two points it names, and every two points of one id are joined by a straight link both ways.
+	 */
 	private static RailNetwork loadNineColumnWktTsv(Path railFile) {
-		Network net = new Network(false, false);
+		List<TrackRow> rows = new ArrayList<>();
+		Set<String> seenLinks = new HashSet<>();
+		Map<String, List<double[]>> pointsById = new TreeMap<>();
 		long lineNo = 0L;
 		try (BufferedReader br = Files.newBufferedReader(railFile, StandardCharsets.UTF_8)) {
 			String line;
@@ -283,17 +336,88 @@ public final class RailNetwork {
 					throw new IllegalArgumentException(
 							"Non-finite or negative value in " + railFile + " at line " + lineNo);
 				}
-				if (net.getLink(gid) != null) {
+				if (!seenLinks.add(gid)) {
 					continue;
 				}
-				Node n0 = net.hasNode(src) ? net.getNode(src) : new Node(src, x0, y0);
-				Node n1 = net.hasNode(tgt) ? net.getNode(tgt) : new Node(tgt, x1, y1);
-				net.addLink(new Link(gid, n0, n1, length, length, length, false));
+				keepPoint(pointsById, src, x0, y0);
+				keepPoint(pointsById, tgt, x1, y1);
+				rows.add(new TrackRow(src, tgt, length, x0, y0, x1, y1));
 			}
 		} catch (IOException e) {
 			throw new UncheckedIOException("Failed reading rail network file " + railFile + " at line " + lineNo, e);
 		}
-		return of(net);
+
+		int n = 0;
+		for (List<double[]> points : pointsById.values()) {
+			n += points.size();
+		}
+		String[] ids = new String[n];
+		double[] lons = new double[n];
+		double[] lats = new double[n];
+		Map<String, Integer> firstIdx = new HashMap<>(Math.max(16, pointsById.size() * 2));
+		int k = 0;
+		for (Map.Entry<String, List<double[]>> e : pointsById.entrySet()) {
+			firstIdx.put(e.getKey(), Integer.valueOf(k));
+			for (double[] pt : e.getValue()) {
+				ids[k] = e.getKey();
+				lons[k] = pt[0];
+				lats[k] = pt[1];
+				k++;
+			}
+		}
+
+		int cap = Math.max(16, rows.size() * 2);
+		int[] fromArr = new int[cap];
+		int[] toArr = new int[cap];
+		double[] wArr = new double[cap];
+		int eCount = 0;
+		for (TrackRow r : rows) {
+			int u = firstIdx.get(r.src).intValue() + matchPoint(pointsById.get(r.src), r.x0, r.y0);
+			int v = firstIdx.get(r.tgt).intValue() + matchPoint(pointsById.get(r.tgt), r.x1, r.y1);
+			if (u == v) {
+				continue;
+			}
+			if (eCount + 2 > fromArr.length) {
+				int nextCap = fromArr.length * 2;
+				fromArr = Arrays.copyOf(fromArr, nextCap);
+				toArr = Arrays.copyOf(toArr, nextCap);
+				wArr = Arrays.copyOf(wArr, nextCap);
+			}
+			fromArr[eCount] = u;
+			toArr[eCount] = v;
+			wArr[eCount] = r.length;
+			eCount++;
+			fromArr[eCount] = v;
+			toArr[eCount] = u;
+			wArr[eCount] = r.length;
+			eCount++;
+		}
+
+		// Added links: every two points of one id, both ways, as long as the straight line between them.
+		for (Map.Entry<String, List<double[]>> e : pointsById.entrySet()) {
+			int m = e.getValue().size();
+			int base = firstIdx.get(e.getKey()).intValue();
+			for (int i = 0; i < m; i++) {
+				for (int j = i + 1; j < m; j++) {
+					double len = DistanceUtils.distance(lons[base + i], lats[base + i], lons[base + j], lats[base + j]);
+					if (eCount + 2 > fromArr.length) {
+						int nextCap = fromArr.length * 2;
+						fromArr = Arrays.copyOf(fromArr, nextCap);
+						toArr = Arrays.copyOf(toArr, nextCap);
+						wArr = Arrays.copyOf(wArr, nextCap);
+					}
+					fromArr[eCount] = base + i;
+					toArr[eCount] = base + j;
+					wArr[eCount] = len;
+					eCount++;
+					fromArr[eCount] = base + j;
+					toArr[eCount] = base + i;
+					wArr[eCount] = len;
+					eCount++;
+				}
+			}
+		}
+		return new RailNetwork(MAX_CACHE_ENTRIES, ids, lons, lats, fromArr, toArr, wArr, eCount);
 	}
 
 	public int nodeCount() {
@@ -304,19 +428,38 @@ public final class RailNetwork {
 		return pairCache.size();
 	}
 
-	private int resolveStation(Node station) {
+	/** The point a station resolves to and its straight distance from the station. */
+	private static final class Snap {
+		final int idx;
+		final double dist;
+
+		Snap(int idx, double dist) {
+			this.idx = idx;
+			this.dist = dist;
+		}
+	}
+
+	private Snap resolveStation(Node station) {
 		if (nodeCount == 0 || station == null) {
-			return -1;
+			return null;
 		}
 		String id = station.getNodeID();
 		double lon = station.getLon();
 		double lat = station.getLat();
 		if (id != null) {
-			Integer exact = idToIdx.get(id);
-			if (exact != null) {
-				int idx = exact.intValue();
-				if (DistanceUtils.distance(lon, lat, nodeLons[idx], nodeLats[idx]) <= ID_COORD_MATCH_TOL_M) {
-					return idx;
+			int[] sameId = idToIdx.get(id);
+			if (sameId != null) {
+				int exactIdx = -1;
+				double exactDist = Double.POSITIVE_INFINITY;
+				for (int idx : sameId) {
+					double d = DistanceUtils.distance(lon, lat, nodeLons[idx], nodeLats[idx]);
+					if (d <= ID_COORD_MATCH_TOL_M && d < exactDist) {
+						exactDist = d;
+						exactIdx = idx;
+					}
+				}
+				if (exactIdx >= 0) {
+					return new Snap(exactIdx, exactDist);
 				}
 			}
 		}
@@ -349,12 +492,14 @@ public final class RailNetwork {
 				}
 			}
 		}
-		return bestIdx;
+		return bestIdx < 0 ? null : new Snap(bestIdx, bestDist);
 	}
 
 	/**
-	 * Shortest-path distance (metres) along the rail network between {@code station1} and {@code station2},
-	 * or {@code null} when either station cannot be matched to the rail network or no rail route connects them.
+	 * Distance (metres) between {@code station1} and {@code station2}: the straight stretch from each station to its
+	 * nearest rail-file point plus the shortest path between the two points, and never less than the straight line
+	 * between the stations. {@code null} when either station has no point within {@link #STATION_SNAP_MAX_M}, when
+	 * both resolve to one point, or when no rail route connects the points.
 	 */
 	public Double distance(Node station1, Node station2) {
 		if (station1 == null || station2 == null || nodeCount == 0) {
@@ -363,17 +508,19 @@ public final class RailNetwork {
 		boolean sameStationId = station1.getNodeID() != null
 				&& station1.getNodeID().equals(station2.getNodeID())
 				&& DistanceUtils.distance(station1, station2) <= ID_COORD_MATCH_TOL_M;
-		int u = resolveStation(station1);
-		if (u < 0) {
+		Snap s1 = resolveStation(station1);
+		if (s1 == null) {
 			return null;
 		}
 		if (sameStationId) {
 			return Double.valueOf(0.0);
 		}
-		int v = resolveStation(station2);
-		if (v < 0 || u == v) {
+		Snap s2 = resolveStation(station2);
+		if (s2 == null || s1.idx == s2.idx) {
 			return null;
 		}
+		int u = s1.idx;
+		int v = s2.idx;
 
 		long key = (((long) u) << 32) | (v & 0xffffffffL);
 		Double cached = pairCache.get(key);
@@ -384,7 +531,11 @@ public final class RailNetwork {
 				pairCache.putIfAbsent(key, cached);
 			}
 		}
-		return cached.doubleValue() < 0.0 ? null : cached;
+		if (cached.doubleValue() < 0.0) {
+			return null;
+		}
+		double chord = DistanceUtils.distance(station1, station2);
+		return Double.valueOf(Math.max(chord, s1.dist + cached.doubleValue() + s2.dist));
 	}
 
 	private double runDijkstra(int src, int dst) {

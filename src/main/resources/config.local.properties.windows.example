@@ -98,6 +98,21 @@ pref.45=markov/v2/kyushu2005
 pref.46=markov/v2/kyushu2005
 pref.47=markov/v2/kyushu2005
 
+# Which student table holds high school pupils, one line per table set above (the value of pref.<N>).
+# true: the set split students by age (under 19 in student1), so high school reads student1.
+# false: the set split students by the survey's two student codes, so high school reads student2.
+# tokyo2018 and kinki2010 are split by age. asahikawa2002, akita2005 and kyushu2005 are split by the
+# two student codes (the akita and kyushu labels are inferred from the tables' mean ages).
+# chukyo2011 has one student table (its student2 file is a copy of student1), so its value has no effect.
+# Each table set must have a line; a missing or other value stops the activity step.
+# Builders: src/scripts/Process_PTMaster.ipynb and scripts/markov/.
+student1.includes.high_school.markov/tokyo2018=true
+student1.includes.high_school.markov/kinki2010=true
+student1.includes.high_school.markov/v2/chukyo2011=false
+student1.includes.high_school.markov/v2/asahikawa2002=false
+student1.includes.high_school.markov/v2/akita2005=false
+student1.includes.high_school.markov/v2/kyushu2005=false
+
 # -----------------------------------------------------------------------------
 # API endpoints (CSIS WebAPI routing service)
 # -----------------------------------------------------------------------------

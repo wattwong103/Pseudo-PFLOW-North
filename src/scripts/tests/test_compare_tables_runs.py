@@ -366,6 +366,7 @@ def test_fixture_v33_reuse_from_and_compare_end_to_end(tmp_path):
         "--set", "bike.13=0.194",
         "--set", "school.max.distance=5000",
         "--set", "pref.13=markov/fixture",
+        "--set", "student1.includes.high_school.markov/fixture=false",
         "--set", "numThreads=2",
         "--set", "max.walk.distance=3000",
         "--set", "max.station.search.distance=5000",

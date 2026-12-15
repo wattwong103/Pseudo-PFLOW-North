@@ -1665,18 +1665,19 @@ def _escape_prop_val(val: str) -> str:
 
 
 # A key is written to pipeline.properties as it is, so it must read back as itself in Java's Properties.load and
-# in parse_properties_file: letters, digits, '.', '_' and '-' only, as every key in config.properties is. A key
+# in parse_properties_file: letters, digits, '.', '_', '-' and '/' only, as every key in config.properties is
+# ('/' because a per-table-set key ends in the table set's name, such as markov/tokyo2018). A key
 # that decodes to a line break, a separator, whitespace or a backslash would be written as other settings than
 # the ones compared and recorded: limit.no_destination\=5\nschool.max.distance=3000 is one exempt limit.* key
 # to the --reuse-from comparison and two lines in the file (Codex review of PR #46).
-SETTING_KEY_RE = re.compile(r"[A-Za-z0-9._-]+")
+SETTING_KEY_RE = re.compile(r"[A-Za-z0-9._/-]+")
 
 
 def _check_setting_keys(props: dict[str, str], layer: str) -> None:
     for key in props:
         if not SETTING_KEY_RE.fullmatch(key):
             raise ValueError(
-                f"Refusing setting key {key!r} from {layer}: a key may hold only letters, digits, '.', '_' and '-'"
+                f"Refusing setting key {key!r} from {layer}: a key may hold only letters, digits, '.', '_', '-' and '/'"
             )
 
 

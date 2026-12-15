@@ -85,6 +85,23 @@ Maps each prefecture (1–47) to a Markov chain calibration dataset. These contr
 | 17–24 | `markov/chukyo2011` |
 | 25–47 | `markov/kinki2010` |
 
+### High school table
+
+```properties
+student1.includes.high_school.<table set>=true|false
+```
+
+Required, one per table set (the value of `pref.<N>`, slashes included, for example `student1.includes.high_school.markov/tokyo2018`). `true` means the set split its student tables by age, so high school pupils read the student1 table; `false` means it split by the survey's two student codes, so they read student2. College and junior college read student2 either way. A missing key or any value but `true` or `false` stops the activity step naming the key. The destination parameters (`mnl/student2_params.csv`) are not affected.
+
+| Table set | Value | Basis |
+|-----------|-------|-------|
+| `markov/tokyo2018` | `true` | age split; checked on Tokyo 2018 |
+| `markov/kinki2010` | `true` | age split, from the builder code and the tables only; no Kinki run has measured it |
+| `markov/v2/chukyo2011` | `false` | one student table, so the value has no effect |
+| `markov/v2/asahikawa2002` | `false` | split by the two student codes |
+| `markov/v2/akita2005` | `false` | split by the two student codes (label inferred from mean age) |
+| `markov/v2/kyushu2005` | `false` | split by the two student codes (label inferred from mean age) |
+
 ### Vehicle ownership rates
 
 ```properties

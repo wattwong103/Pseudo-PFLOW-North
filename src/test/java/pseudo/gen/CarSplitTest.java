@@ -293,6 +293,7 @@ public class CarSplitTest {
 		p.setProperty("bike.13", "0.194");
 		p.setProperty("school.max.distance", "5000");
 		p.setProperty("pref.13", "markov/fixture");
+		p.setProperty("student1.includes.high_school.markov/fixture", "false");
 
 		RunFolder rf = RunFolder.open(p);
 		PopulationGenerator.generate(

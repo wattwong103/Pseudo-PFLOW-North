@@ -78,6 +78,7 @@ public class RepeatabilityTest {
 		prop.setProperty("bike.13", "0.194");
 		prop.setProperty("school.max.distance", "5000");
 		prop.setProperty("pref.13", "markov/fixture");
+		prop.setProperty("student1.includes.high_school.markov/fixture", "false");
 		prop.setProperty("run.number", Long.toString(runNumber));
 		prop.setProperty("numThreads", Integer.toString(numThreads));
 		prop.setProperty("max.walk.distance", "3000");

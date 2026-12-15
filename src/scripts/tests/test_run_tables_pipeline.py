@@ -3161,3 +3161,11 @@ def test_reuse_from_ignores_dot_file_hashes_of_an_older_source(tmp_path):
     start_path.write_text(json.dumps(start, indent=2) + "\n", encoding="utf-8")
     facts = run_tables_pipeline.start(tmp_path / "dst_dot", repo, 1, 1, 0.5, "plain", reuse_from=src)
     assert not [k for k in facts["input_sha256"] if k.rsplit("/", 1)[-1].startswith(".")]
+
+
+def test_a_setting_key_ending_in_a_table_set_name_with_slashes_is_accepted():
+    run_tables_pipeline._check_setting_keys(
+        {"student1.includes.high_school.markov/v2/chukyo2011": "false"}, "--set"
+    )
+    with pytest.raises(ValueError, match="Refusing setting key"):
+        run_tables_pipeline._check_setting_keys({"a b": "1"}, "--set")

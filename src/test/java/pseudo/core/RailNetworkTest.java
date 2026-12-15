@@ -81,6 +81,7 @@ public class RailNetworkTest {
 		p.setProperty("train.service.start", "18000");
 		p.setProperty("speed.bus", "11.0");
 		p.setProperty("max.time", "108000");
+		p.setProperty("min.stay", "0");
 		return p;
 	}
 

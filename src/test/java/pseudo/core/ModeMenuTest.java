@@ -193,6 +193,7 @@ public class ModeMenuTest {
 		p1.setProperty("max.motorbike.distance", "30000");
 		p1.setProperty("train.service.start", "18000");
 		p1.setProperty("max.time", "108000");
+		p1.setProperty("min.stay", "0");
 		RunFolder rf1 = RunFolder.open(p1);
 		long pid = 13101000000101L;
 
@@ -252,6 +253,7 @@ public class ModeMenuTest {
 		p2.setProperty("max.motorbike.distance", "30000");
 		p2.setProperty("train.service.start", "18000");
 		p2.setProperty("max.time", "108000");
+		p2.setProperty("min.stay", "0");
 		RunFolder rf2 = RunFolder.open(p2);
 
 		Country c2 = new Country();

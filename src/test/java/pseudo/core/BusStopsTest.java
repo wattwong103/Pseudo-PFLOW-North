@@ -203,6 +203,7 @@ public class BusStopsTest {
 		prop.setProperty("train.service.start", "18000");
 		prop.setProperty("speed.bus", "11.0");
 		prop.setProperty("max.time", "108000");
+		prop.setProperty("min.stay", "0");
 
 		RunFolder rf = RunFolder.open(prop);
 		long pid = 13101000000101L;
@@ -278,6 +279,7 @@ public class BusStopsTest {
 		prop.setProperty("train.service.start", "18000");
 		prop.setProperty("speed.bus", "11.0");
 		prop.setProperty("max.time", "108000");
+		prop.setProperty("min.stay", "0");
 		prop.setProperty("road.prefs.13", "11,12,13,14");
 
 		RunFolder rf = RunFolder.open(prop);

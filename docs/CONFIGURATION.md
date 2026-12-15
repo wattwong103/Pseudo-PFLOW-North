@@ -246,9 +246,12 @@ but they do not read the two keys.
 | `fatigue.bicycle` | 1.2 | multiplier | TripGenerator_WebAPI_refactor |
 | `car.availability` | 0.4 | ratio | TripGenerator_WebAPI_refactor |
 | `train.service.start` | 18000 | seconds | AbstractActivityGenerator |
+| `min.stay` | 300 | seconds | TripGenerator, DayClock |
 | `trajectory.baseYear` | 2020 | year | TripGenerator_WebAPI_refactor, TrajectoryGenerator |
 | `activity.time.interval` | 900 | seconds | AbstractActivityGenerator |
 | `senior.age.threshold` | 65 | years | NonCommuterActivityGenerator |
+
+`min.stay` is required: a stay other than the day's last lasts at least this long (decision D6, 15 Dec 2026). Whole seconds from 0 to 3600; `0` means no minimum. A stay that starts after 24:00 gets no floor. A missing or invalid value stops the trip step naming the key.
 
 All have hardcoded fallback defaults. Override per prefecture via `config.pref.<N>.properties` or globally via `config.local.properties`.
 

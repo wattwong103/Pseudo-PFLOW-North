@@ -63,6 +63,7 @@ public class TripHomeFallbackTest {
 		p.setProperty("max.motorbike.distance", "30000");
 		p.setProperty("train.service.start", "18000");
 		p.setProperty("max.time", "108000");
+		p.setProperty("min.stay", "0");
 		return p;
 	}
 

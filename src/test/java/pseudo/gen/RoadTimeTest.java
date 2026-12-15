@@ -104,6 +104,7 @@ public class RoadTimeTest {
 		p.setProperty("train.service.start", "18000");
 		p.setProperty("speed.bus", "11.0");
 		p.setProperty("max.time", "108000");
+		p.setProperty("min.stay", "0");
 		p.setProperty("road.time", Boolean.toString(roadTime));
 		p.setProperty("road.search.distance", "3000.0");
 		return p;
@@ -607,6 +608,7 @@ public class RoadTimeTest {
 		prop.setProperty("train.service.start", "18000");
 		prop.setProperty("speed.bus", "11.0");
 		prop.setProperty("max.time", "108000");
+		prop.setProperty("min.stay", "0");
 		prop.setProperty("road.prefs.13", "11,12,13,14");
 		if (roadTime) {
 			prop.setProperty("road.time", "true");

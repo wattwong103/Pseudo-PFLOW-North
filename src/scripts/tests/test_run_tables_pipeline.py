@@ -2517,6 +2517,7 @@ def test_reuse_compares_every_setting_except_those_only_the_trip_step_reads(tmp_
         "max.bicycle.distance": "12000",
         "max.motorbike.distance": "25000",
         "driving.age": "18",
+        "min.stay": "240",
         "road.prefs.13": "11,12,13,14",
         "road.time": "true",
         "busStopDir": (tmp_path / "bus_stop").as_posix(),

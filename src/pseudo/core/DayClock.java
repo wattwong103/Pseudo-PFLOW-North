@@ -18,6 +18,8 @@ import pseudo.res.GLonLat;
 public final class DayClock {
 
 	public static final String MAX_TIME_KEY = "max.time";
+	public static final String MIN_STAY_KEY = "min.stay";
+	public static final long MIN_STAY_MAX_S = 3600L;
 	public static final long DAY_END_S = 86400L;
 
 	private DayClock() {
@@ -70,6 +72,31 @@ public final class DayClock {
 		if (val <= DAY_END_S) {
 			throw new IllegalArgumentException(
 					MAX_TIME_KEY + " must be > " + DAY_END_S + ", got: " + val);
+		}
+		return val;
+	}
+
+	/**
+	 * A stay other than the day's last lasts at least this many seconds (decision D6, 15 Dec 2026). Whole seconds,
+	 * 0 to 3600; 0 means no minimum. A missing or invalid value stops the run naming the key.
+	 */
+	public static long resolveMinStayS(Properties prop) {
+		if (prop == null) {
+			throw new IllegalStateException("Missing required setting " + MIN_STAY_KEY + " (properties is null)");
+		}
+		String raw = prop.getProperty(MIN_STAY_KEY);
+		if (raw == null || raw.trim().isEmpty()) {
+			throw new IllegalStateException("Missing required setting " + MIN_STAY_KEY);
+		}
+		final long val;
+		try {
+			val = Long.parseLong(raw.trim());
+		} catch (NumberFormatException e) {
+			throw new IllegalArgumentException("Invalid " + MIN_STAY_KEY + ": " + raw, e);
+		}
+		if (val < 0L || val > MIN_STAY_MAX_S) {
+			throw new IllegalArgumentException(
+					MIN_STAY_KEY + " must be between 0 and " + MIN_STAY_MAX_S + ", got: " + val);
 		}
 		return val;
 	}

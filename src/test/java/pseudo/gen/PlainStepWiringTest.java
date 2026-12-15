@@ -80,6 +80,7 @@ public class PlainStepWiringTest {
 		prop.setProperty("train.service.start", "18000");
 		prop.setProperty("speed.bus", "11.0");
 		prop.setProperty("max.time", "108000");
+		prop.setProperty("min.stay", "0");
 		return prop;
 	}
 

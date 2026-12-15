@@ -102,6 +102,7 @@ public class DayClockTest {
 		p.setProperty("cycling.age", "6");
 		p.setProperty("train.service.start", "18000");
 		p.setProperty("max.time", "108000");
+		p.setProperty("min.stay", "0");
 		return p;
 	}
 
@@ -543,6 +544,34 @@ public class DayClockTest {
 		List<String[]> days = readCsvRows(rf.plainTablesDir(1L).resolve("days/13/days_13101.csv"));
 		assertEquals("-1", days.get(0)[2]);
 		assertEquals("0", days.get(0)[3]);
+	}
+
+	@Test
+	public void min_stay_must_be_a_whole_number_of_seconds_from_0_to_3600() {
+		for (String bad : new String[]{null, "", "-1", "3601", "abc", "1.5"}) {
+			Properties p = new Properties();
+			if (bad != null) {
+				p.setProperty("min.stay", bad);
+			}
+			RuntimeException ex = assertThrows(RuntimeException.class, () -> DayClock.resolveMinStayS(p));
+			assertTrue(ex.getMessage() != null && ex.getMessage().contains("min.stay"),
+					"Expected error naming min.stay for value " + bad + ", got: " + ex.getMessage());
+		}
+		assertThrows(RuntimeException.class, () -> DayClock.resolveMinStayS(null));
+		for (String good : new String[]{"0", "300", " 3600 "}) {
+			Properties p = new Properties();
+			p.setProperty("min.stay", good);
+			assertEquals(Long.parseLong(good.trim()), DayClock.resolveMinStayS(p));
+		}
+	}
+
+	@Test
+	public void a_run_without_min_stay_stops_naming_the_key() {
+		Properties p = plainProps(Paths.get("unused"));
+		p.remove("min.stay");
+		RuntimeException ex = assertThrows(RuntimeException.class,
+				() -> new TripGenerator(new Country(), null, p));
+		assertTrue(ex.getMessage() != null && ex.getMessage().contains("min.stay"), ex.getMessage());
 	}
 
 	@Test

@@ -33,7 +33,7 @@ def _init_git_repo(path: Path) -> Path:
     res_dir = path / "src" / "main" / "resources"
     res_dir.mkdir(parents=True, exist_ok=True)
     (res_dir / "config.properties").write_text(
-        "max.time=108000\ndriving.age=18\nmotorbike.age=16\ncycling.age=6\nmax.walk.distance=3000.0\ntrain.service.start=18000\nroad.time=false\n"
+        "max.time=108000\nmin.stay=0\ndriving.age=18\nmotorbike.age=16\ncycling.age=6\nmax.walk.distance=3000.0\ntrain.service.start=18000\nroad.time=false\n"
         + BOUND_PROPS +
         "legacy.stat.root=census\n",
         encoding="utf-8",
@@ -441,6 +441,7 @@ def test_config_local_and_pflow_home_and_root_fallback_populate_input_hashes(tmp
     res_dir = repo / "src" / "main" / "resources"
     (res_dir / "config.properties").write_text(
         "max.time=108000\n"
+        "min.stay=0\n"
         "driving.age=18\n"
         "motorbike.age=16\n"
         "cycling.age=6\n"
@@ -907,6 +908,7 @@ def test_input_hashes_bound_to_start_refuse_post_start_changes(tmp_path, monkeyp
     res_dir = repo / "src" / "main" / "resources"
     (res_dir / "config.properties").write_text(
         "max.time=108000\n"
+        "min.stay=0\n"
         "driving.age=18\n"
         "motorbike.age=16\n"
         "cycling.age=6\n"

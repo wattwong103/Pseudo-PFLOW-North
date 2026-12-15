@@ -87,12 +87,22 @@ public class TripGenerator {
 	private final double MAX_SEARCH_STATAION_DISTANCE;
 	private final ModeMenu.Limits limits;
 	private final long maxTimeS;
+	private final long minStayS;
 	private final BusStops busStops;
 	private final double maxBusStopSearchDistance;
 	private final RailNetwork railNetwork;
 	private final RoadRouteIndex roadRoutes;
 	private final double roadSearchDistanceM;
 
+
+	/**
+	 * Earliest end of a stay that began at {@code stayStartS}: start plus min.stay, or 0 (no floor) when that would pass
+	 * 24:00, so the minimum never pushes a time past the end of the day.
+	 */
+	private long stayFloorS(long stayStartS) {
+		long floorS = stayStartS + minStayS;
+		return floorS <= DayClock.DAY_END_S ? floorS : 0L;
+	}
 
 	public TripGenerator(Country japan, ModeAccessor modeAcs, Properties prop) {
 		this(japan, modeAcs, prop, null, null, null);
@@ -127,6 +137,7 @@ public class TripGenerator {
 				? Double.parseDouble(prop.getProperty("max.station.search.distance", "5000")) : 5000;
 		this.limits = ModeMenu.resolveLimits(prop);
 		this.maxTimeS = DayClock.resolveMaxTimeS(prop);
+		this.minStayS = DayClock.resolveMinStayS(prop);
 		this.busStops = busStops;
 		if (busStops != null || (prop != null && prop.getProperty(BusStops.MAX_SEARCH_DISTANCE_KEY) != null)) {
 			this.maxBusStopSearchDistance = BusStops.resolveMaxSearchDistanceM(prop);
@@ -411,7 +422,8 @@ public class TripGenerator {
 					if (curPurpose == next.purpose()) {
 						continue;
 					}
-					long startS = Math.max(minTimeS, Math.max(0L, next.transitionS()));
+					long startS = Math.max(Math.max(minTimeS, Math.max(0L, next.transitionS())),
+							stayFloorS(curStartS));
 					boolean isHomeStay = DayClock.isTripHomeStay(next.purpose(), next.placeKind());
 					if (!isHomeStay && startS > DayClock.DAY_END_S) {
 						droppedCount++;
@@ -822,9 +834,11 @@ public class TripGenerator {
 				// A trip departs at the Markov transition (the survey trip's departure) and arrives one travel time
 				// later. When the previous arrival is later than the transition, the departure is pushed to it.
 				long plannedDep = Math.max(0L, next.transitionS());
-				long depS = Math.max(minTimeS, plannedDep);
-				// moved_later (design 6.2): a departure the previous arrival pushed later; starting at 0 under
-				// dep_s >= 0 is not a move. Judged before the first-train floor below, which is counted on its own.
+				long depS = Math.max(Math.max(minTimeS, plannedDep), stayFloorS(curStartS));
+				// The stay lasts at least min.stay (decision D6); a stay that starts after 24:00 has no floor.
+				// moved_later (design 6.2): a departure the previous arrival or the minimum stay pushed later;
+				// starting at 0 under dep_s >= 0 is not a move. Judged before the first-train floor below, which is
+				// counted on its own.
 				boolean movedLater = depS > plannedDep;
 				// Design 6.2, as amended on 2026-12-09 (North): rail is on offer at any hour, and a rail trip chosen
 				// from the menu that would leave before train.service.start, the walk or ride to the station

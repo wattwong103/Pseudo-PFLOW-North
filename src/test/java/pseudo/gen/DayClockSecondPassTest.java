@@ -104,15 +104,16 @@ public class DayClockSecondPassTest {
 
 		// A day with the cases the clock rules act on: a trip the previous arrival pushes later (A -> B), a stay
 		// at B's point with no trip whose start is pushed too, a trip that would arrive after midnight and is
-		// dropped (Work -> far Shop), and a trip home pushed later that keeps its arrival after midnight.
+		// dropped (Work -> far Shop), and a trip home pushed later (it departs at the arrival at Work, after its
+		// transition) that keeps its arrival after midnight.
 		PersonDayInput carDay = new PersonDayInput(PID_CAR, 21, 0, List.of(
 				new ActivityRow(PID_CAR, 1, 0L, 1, 139.7400000, 35.6800000, "home", 0),
 				new ActivityRow(PID_CAR, 2, 30000L, 100, 139.7500000, 35.6800000, "shop", 0),
 				new ActivityRow(PID_CAR, 3, 30100L, 200, 139.7600000, 35.6800000, "restaurant", 0),
 				new ActivityRow(PID_CAR, 4, 30120L, 100, 139.7600000, 35.6800000, "shop", 0),
 				new ActivityRow(PID_CAR, 5, 85900L, 2, 139.7800000, 35.6800000, "work", 0),
-				new ActivityRow(PID_CAR, 6, 86000L, 100, 139.8500000, 35.7200000, "shop", 0),
-				new ActivityRow(PID_CAR, 7, 86300L, 1, 139.7400000, 35.6800000, "home", 0)));
+				new ActivityRow(PID_CAR, 6, 85950L, 100, 139.8500000, 35.7200000, "shop", 0),
+				new ActivityRow(PID_CAR, 7, 86000L, 1, 139.7400000, 35.6800000, "home", 0)));
 		// A rail commuter: three-leg trips through two stations.
 		PersonDayInput railDay = new PersonDayInput(PID_RAIL, 21, 0, List.of(
 				new ActivityRow(PID_RAIL, 1, 0L, 1, 139.7400000, 35.6800000, "home", 0),
@@ -143,5 +144,65 @@ public class DayClockSecondPassTest {
 			assertEquals(trips, day.trips(), "trips of person " + day.personId());
 			assertEquals(dropped, day.droppedActivities(), "dropped_activities of person " + day.personId());
 		}
+	}
+
+	/** Task 10: the walk table sends a 2.4 km move on foot (about 30 minutes). */
+	private TripGenerator walkGenerator(Path tmp) throws IOException {
+		Country country = new Country();
+		new City(country, GCODE, EPTCity.BIG3, ECity.UPPER50, 10.0, 0.5, 0.5, new LonLat(139.74, 35.68));
+		country.setStation(new Network(true, false));
+		return new TripGenerator(country, modeTable(tmp.resolve("walk.csv"), false), plainProps());
+	}
+
+	private static PersonDay walkerDay(TripGenerator gen, PersonDayInput in, FailureCounts counts) {
+		HouseholdRow hh = new HouseholdRow("13101_3", GCODE, 139.7400000, 35.6800000, 16, 1, 0);
+		PersonRow p = new PersonRow(in.personId(), "13101_3", GCODE, 35, 1, 35, "head", 21, 0, 0,
+				"work", 139.7666000, 35.6800000, GCODE, 1.0);
+		return gen.buildPlainPersonDay(in, p, hh, GCODE, EPTCity.BIG3, 1L, counts);
+	}
+
+	@Test
+	public void a_trip_departs_at_the_transition_and_arrives_one_travel_time_later(@TempDir Path tmp)
+			throws IOException {
+		TripGenerator gen = walkGenerator(tmp);
+		PersonDayInput in = new PersonDayInput(PID_CAR, 21, 0, List.of(
+				new ActivityRow(PID_CAR, 1, 0L, 1, 139.7400000, 35.6800000, "home", 0),
+				new ActivityRow(PID_CAR, 2, 28800L, 2, 139.7666000, 35.6800000, "work", 0),
+				new ActivityRow(PID_CAR, 3, 64800L, 1, 139.7400000, 35.6800000, "home", 0)));
+		FailureCounts counts = new FailureCounts();
+		PersonDay day = walkerDay(gen, in, counts);
+
+		TripRow out = day.trips().get(0);
+		long travel = out.arrS() - out.depS();
+		assertEquals(28800L, out.depS());
+		assertTrue(travel >= 1700L && travel <= 1900L, "about 30 minutes of walking, got " + travel + " s");
+		assertEquals(28800L + travel, out.arrS());
+		assertEquals(0L, counts.noteCount(GCODE, "moved_later"));
+		// The stay at home ends at the transition; the stay at work starts at the arrival.
+		assertEquals(28800L, day.stays().get(0).endS());
+		assertEquals(out.arrS(), day.stays().get(1).startS());
+		TripRow back = day.trips().get(1);
+		assertEquals(64800L, back.depS());
+	}
+
+	@Test
+	public void a_trip_that_arrives_after_the_next_transition_pushes_the_next_departure(@TempDir Path tmp)
+			throws IOException {
+		TripGenerator gen = walkGenerator(tmp);
+		// Shop A at 30000 (30 min walk away), restaurant B only 10 minutes later and another 2.4 km on.
+		PersonDayInput in = new PersonDayInput(PID_CAR, 21, 0, List.of(
+				new ActivityRow(PID_CAR, 1, 0L, 1, 139.7400000, 35.6800000, "home", 0),
+				new ActivityRow(PID_CAR, 2, 30000L, 100, 139.7666000, 35.6800000, "shop", 0),
+				new ActivityRow(PID_CAR, 3, 30600L, 200, 139.7932000, 35.6800000, "restaurant", 0),
+				new ActivityRow(PID_CAR, 4, 64800L, 1, 139.7400000, 35.6800000, "home", 0)));
+		FailureCounts counts = new FailureCounts();
+		PersonDay day = walkerDay(gen, in, counts);
+
+		TripRow first = day.trips().get(0);
+		TripRow second = day.trips().get(1);
+		assertEquals(30000L, first.depS());
+		assertTrue(first.arrS() > 30600L, "the first trip arrives after the next transition");
+		assertEquals(first.arrS(), second.depS());
+		assertEquals(1L, counts.noteCount(GCODE, "moved_later"));
 	}
 }

@@ -819,11 +819,13 @@ public class TripGenerator {
 					}
 				}
 
-				long plannedDep = next.transitionS() - travelTime;
-				long depS = Math.max(minTimeS, Math.max(0L, plannedDep));
+				// A trip departs at the Markov transition (the survey trip's departure) and arrives one travel time
+				// later. When the previous arrival is later than the transition, the departure is pushed to it.
+				long plannedDep = Math.max(0L, next.transitionS());
+				long depS = Math.max(minTimeS, plannedDep);
 				// moved_later (design 6.2): a departure the previous arrival pushed later; starting at 0 under
 				// dep_s >= 0 is not a move. Judged before the first-train floor below, which is counted on its own.
-				boolean movedLater = depS > Math.max(0L, plannedDep);
+				boolean movedLater = depS > plannedDep;
 				// Design 6.2, as amended on 2026-12-09 (North): rail is on offer at any hour, and a rail trip chosen
 				// from the menu that would leave before train.service.start, the walk or ride to the station
 				// included, leaves at it and arrives late. A trip-home fallback is not floored (design 6.1).

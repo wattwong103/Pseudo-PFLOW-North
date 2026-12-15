@@ -473,4 +473,23 @@ public class PlainStepWiringTest {
 		assertTrue(secondStart.getMessage().contains("new run folder"),
 				"Expected second-start error to say a new run folder is needed, got: " + secondStart.getMessage());
 	}
+
+	@Test
+	public void no_trip_departs_before_the_days_first_slot_and_the_generator_and_dayclock_still_agree(
+			@TempDir Path tmp) throws IOException, FactoryException {
+		RunFolder rf = prepareThroughActivities(tmp, "run_first_slot", 1L);
+		// generatePlain builds every day and throws IllegalStateException when DayClock.settle would change it.
+		TripGenerator.generatePlain(rf, plainProps(rf.dir(), 1L, 2), 1L);
+		long trips = 0;
+		for (String gcode : new String[]{"13101", "13102"}) {
+			List<String> lines = Files.readAllLines(
+					rf.plainTablesDir(1L).resolve("trips/13/trips_" + gcode + ".csv"), StandardCharsets.UTF_8);
+			for (String line : lines.subList(1, lines.size())) {
+				long depS = Long.parseLong(line.split(",", -1)[4]);
+				assertTrue(depS >= 10800L, "trip departs before 03:00: dep_s=" + depS);
+				trips++;
+			}
+		}
+		assertTrue(trips > 0, "the fixture day set holds trips");
+	}
 }

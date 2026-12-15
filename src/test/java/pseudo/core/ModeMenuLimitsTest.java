@@ -267,12 +267,13 @@ public class ModeMenuLimitsTest {
 
 		// End to end in TripGenerator: ST_HOME at home (0 s access), ST_WORK at work (0 s egress), about 4.5 km of
 		// rail at 32 km/h. The long-distance cell is rail 1.0, so the draw cannot pick bus.
-		// PID: home -> work at transition 18300; planned dep 18300 - rail time (about 17791) < 18000, so the trip
-		// leaves at 18000 and arrives late by the gap: rail_first_train, not moved_later.
-		// PID_CAR: walks to ST_MID arriving at 18000, then rail to work at 18300: the previous arrival pushes the
-		// departure to 18000 (moved_later), which is already at the first train (no rail_first_train).
-		// PID3: walks to ST_MID arriving at 17900, then rail to work at 18300: the previous arrival pushes the
-		// departure to 17900 (moved_later), and the first train to 18000 (rail_first_train).
+		// A trip departs at its transition. PID: home -> work at transition 17791 (before the first train), so the
+		// trip leaves at 18000 and arrives one rail time (509 s) after that: rail_first_train, not moved_later.
+		// PID_CAR: walks to ST_MID leaving at 18000, rail to work at transition 18030: the previous arrival (a
+		// walk later) pushes the departure past 18000 (moved_later), already after the first train (no
+		// rail_first_train).
+		// PID3: walks to ST_MID leaving at 17800, rail to work at transition 17850: the previous arrival pushes the
+		// departure to just before 18000 (moved_later), and the first train to 18000 (rail_first_train).
 		ModeAccessor modes = buildModeTable(tmp.resolve("m_rail_hr.csv"), (dist, purp) -> {
 			if (dist <= 4) return new double[]{1, 0, 0, 0, 0, 0, 0}; // WALK for the short trip
 			return new double[]{0, 0, 0, 0, 0, 0, 1.0}; // RAIL only
@@ -304,15 +305,15 @@ public class ModeMenuLimitsTest {
 				List.of(
 						new PersonDayInput(PID, 21, 0, List.of(
 								new ActivityRow(PID, 1, 0L, 1, 139.7400000, 35.6800000, "home", 0),
-								new ActivityRow(PID, 2, 18300L, 2, 139.7900000, 35.6800000, "work", 0))),
+								new ActivityRow(PID, 2, 17791L, 2, 139.7900000, 35.6800000, "work", 0))),
 						new PersonDayInput(PID_CAR, 21, 0, List.of(
 								new ActivityRow(PID_CAR, 1, 0L, 1, 139.7400000, 35.6800000, "home", 0),
 								new ActivityRow(PID_CAR, 2, 18000L, 100, 139.7410000, 35.6800000, "shop", 0),
-								new ActivityRow(PID_CAR, 3, 18300L, 2, 139.7900000, 35.6800000, "work", 0))),
+								new ActivityRow(PID_CAR, 3, 18030L, 2, 139.7900000, 35.6800000, "work", 0))),
 						new PersonDayInput(PID3, 21, 0, List.of(
 								new ActivityRow(PID3, 1, 0L, 1, 139.7400000, 35.6800000, "home", 0),
-								new ActivityRow(PID3, 2, 17900L, 100, 139.7410000, 35.6800000, "shop", 0),
-								new ActivityRow(PID3, 3, 18300L, 2, 139.7900000, 35.6800000, "work", 0)))));
+								new ActivityRow(PID3, 2, 17800L, 100, 139.7410000, 35.6800000, "shop", 0),
+								new ActivityRow(PID3, 3, 17850L, 2, 139.7900000, 35.6800000, "work", 0)))));
 
 		// The run completing shows that DayClock.settle, the second pass, found nothing to do.
 		TripGenerator.PlainRunResult res = TripGenerator.generatePlain(rf, p, 1L, country, modes, -1);
@@ -329,20 +330,24 @@ public class ModeMenuLimitsTest {
 				.filter(t -> t[tPid].equals(Long.toString(pid)))
 				.collect(Collectors.toList());
 
-		// PID: planned dep 17791 -> TRAIN, dep_s 18000, arr_s 18000 + (18300 - 17791)
+		// PID: transition 17791 -> TRAIN, dep_s 18000 (the first train), arr_s 18000 + 509
 		assertEquals(1, tripsOf.apply(PID).size());
 		assertEquals("4", tripsOf.apply(PID).get(0)[tMode]);
 		assertEquals("18000", tripsOf.apply(PID).get(0)[tDep]);
-		assertEquals(18000L + (18300L - 17791L), Long.parseLong(tripsOf.apply(PID).get(0)[tArr]));
-		// PID_CAR: WALK to the shop arriving at 18000, then TRAIN at 18000; moved_later only
+		assertEquals(18000L + 509L, Long.parseLong(tripsOf.apply(PID).get(0)[tArr]));
+		// PID_CAR: WALK to the shop leaving at 18000, then TRAIN at the walk's arrival (after 18030); moved_later only
 		assertEquals(2, tripsOf.apply(PID_CAR).size());
 		assertEquals("1", tripsOf.apply(PID_CAR).get(0)[tMode]);
-		assertEquals("18000", tripsOf.apply(PID_CAR).get(0)[tArr]);
+		assertEquals("18000", tripsOf.apply(PID_CAR).get(0)[tDep]);
+		long carWalkArr = Long.parseLong(tripsOf.apply(PID_CAR).get(0)[tArr]);
+		assertTrue(carWalkArr > 18030L, "the walk arrives after the rail transition");
 		assertEquals("4", tripsOf.apply(PID_CAR).get(1)[tMode]);
-		assertEquals("18000", tripsOf.apply(PID_CAR).get(1)[tDep]);
-		// PID3: previous arrival 17900 > planned dep (moved_later) and 18000 > 17900 (rail_first_train)
+		assertEquals(Long.toString(carWalkArr), tripsOf.apply(PID_CAR).get(1)[tDep]);
+		// PID3: previous arrival (after 17850, before 18000) > transition (moved_later), 18000 > arrival (rail_first_train)
 		assertEquals(2, tripsOf.apply(PID3).size());
-		assertEquals("17900", tripsOf.apply(PID3).get(0)[tArr]);
+		assertEquals("17800", tripsOf.apply(PID3).get(0)[tDep]);
+		long walk3Arr = Long.parseLong(tripsOf.apply(PID3).get(0)[tArr]);
+		assertTrue(walk3Arr > 17850L && walk3Arr < 18000L, "the walk arrives after the transition, before the first train");
 		assertEquals("4", tripsOf.apply(PID3).get(1)[tMode]);
 		assertEquals("18000", tripsOf.apply(PID3).get(1)[tDep]);
 		for (String[] t : trips) {
@@ -686,19 +691,19 @@ public class ModeMenuLimitsTest {
 				household("13101_1", 1, 0), household("13101_2", 1, 0)));
 		PersonsTableAccessor.writePersons(rf.personsFile(GCODE), List.of(
 				person(PID, "13101_1", 30, 0, 0), person(PID_CAR, "13101_2", 30, 0, 0)));
-		// PID: home, work about 2 km away (leaves at about 40000, arrives 80000), home at 86000 (the trip home
-		// leaves at 80000 and would arrive at about 120000 > 108000: not made), then a shop 0.3 km from work at
-		// 86300 (leaves at about 80300, arrives 86300: made).
-		// PID_CAR: a normal day, home, shop 0.5 km away at 36000, home at 40000.
+		// PID: home, work about 2 km away (leaves at 40000, arrives about 80000), home at 80100 (the trip home
+		// leaves at 80100 and would arrive at about 120100 > 108000: not made), then a shop 0.3 km from work at
+		// 80300 (leaves at 80300, arrives about 86300: made).
+		// PID_CAR: a normal day, home, shop 0.5 km away at 36000 (arrives about 46000), home at 40000.
 		ActivityHandoffAccessor.write(
 				rf.activitiesFile(1L, GCODE),
 				rf.daysInFile(1L, GCODE),
 				List.of(
 						new PersonDayInput(PID, 21, 0, List.of(
 								new ActivityRow(PID, 1, 0L, 1, 139.7400000, 35.6800000, "home", 0),
-								new ActivityRow(PID, 2, 80000L, 2, 139.7621000, 35.6800000, "work", 0),
-								new ActivityRow(PID, 3, 86000L, 1, 139.7400000, 35.6800000, "home", 0),
-								new ActivityRow(PID, 4, 86300L, 100, 139.7654000, 35.6800000, "shop", 0))),
+								new ActivityRow(PID, 2, 40000L, 2, 139.7621000, 35.6800000, "work", 0),
+								new ActivityRow(PID, 3, 80100L, 1, 139.7400000, 35.6800000, "home", 0),
+								new ActivityRow(PID, 4, 80300L, 100, 139.7654000, 35.6800000, "shop", 0))),
 						new PersonDayInput(PID_CAR, 21, 0, List.of(
 								new ActivityRow(PID_CAR, 1, 0L, 1, 139.7400000, 35.6800000, "home", 0),
 								new ActivityRow(PID_CAR, 2, 36000L, 100, 139.7455000, 35.6800000, "shop", 0),
@@ -709,9 +714,9 @@ public class ModeMenuLimitsTest {
 		assertEquals(1L, res.failureCounts().noteCount(GCODE, "day_ends_away"));
 		assertEquals(0L, res.failureCounts().failureCount(GCODE, "not_in_time"));
 		assertEquals(0L, res.failureCounts().noteCount(GCODE, "trip_home_fallback"));
-		// moved_later = 1: only PID_CAR's trip home (departs at 30000, pushed to its arrival at the shop, 36000).
-		// PID's skipped trip home (it would have been pushed from about 46000 to 80000) is not counted, and PID's
-		// shop trip leaves at 80300, after its previous arrival at 80000.
+		// moved_later = 1: only PID_CAR's trip home (transition 40000, pushed to its arrival at the shop, about
+		// 46000). PID's skipped trip home is not counted, and PID's shop trip leaves at 80300, after its previous
+		// arrival at about 80000.
 		assertEquals(1L, res.failureCounts().noteCount(GCODE, "moved_later"));
 
 		List<String> tripHeader = Files.readAllLines(rf.plainTablesDir(1L).resolve("trips/13/trips_13101.csv"))
@@ -759,17 +764,17 @@ public class ModeMenuLimitsTest {
 		country.setStation(new Network(true, false));
 		PersonsTableAccessor.writeHouseholds(rf.householdsFile(GCODE), List.of(household("13101_1", 1, 0)));
 		PersonsTableAccessor.writePersons(rf.personsFile(GCODE), List.of(person(PID, "13101_1", 30, 0, 0)));
-		// Home H, work about 2 km east by bus (arrives 80000), the trip home at 86000 would arrive at about 120000
-		// and is not made, the shop 0.9 km west of H at 86300 (about 1.1 km from work, walk), home at 86390
-		// (about 0.9 km, walk): made, so the day ends at home.
+		// Home H, work about 2 km east by bus (leaves at 40000, arrives about 80000), the trip home at 80100 would
+		// arrive at about 120100 and is not made, the shop 0.9 km east of H at 85000 (about 1.1 km from work, walk),
+		// home at 86390 (about 0.9 km, walk): made, so the day ends at home.
 		ActivityHandoffAccessor.write(
 				rf.activitiesFile(1L, GCODE),
 				rf.daysInFile(1L, GCODE),
 				List.of(new PersonDayInput(PID, 21, 0, List.of(
 						new ActivityRow(PID, 1, 0L, 1, 139.7400000, 35.6800000, "home", 0),
-						new ActivityRow(PID, 2, 80000L, 2, 139.7621000, 35.6800000, "work", 0),
-						new ActivityRow(PID, 3, 86000L, 1, 139.7400000, 35.6800000, "home", 0),
-						new ActivityRow(PID, 4, 86300L, 100, 139.7500000, 35.6800000, "shop", 0),
+						new ActivityRow(PID, 2, 40000L, 2, 139.7621000, 35.6800000, "work", 0),
+						new ActivityRow(PID, 3, 80100L, 1, 139.7400000, 35.6800000, "home", 0),
+						new ActivityRow(PID, 4, 85000L, 100, 139.7500000, 35.6800000, "shop", 0),
 						new ActivityRow(PID, 5, 86390L, 1, 139.7400000, 35.6800000, "home", 0)))));
 
 		TripGenerator.PlainRunResult res = TripGenerator.generatePlain(rf, p, 1L, country, modes, -1);

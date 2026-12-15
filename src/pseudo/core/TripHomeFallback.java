@@ -181,7 +181,8 @@ public final class TripHomeFallback {
 		double straightM = DistanceUtils.distance(from.point(), home.point());
 		double speedMps = Speed.get(bestTransport, prop);
 		long durS = DayClock.legDuration(from.point(), home.point(), (long) (straightM / speedMps));
-		long depS = transitionS - durS;
+		// The trip leaves at the transition and arrives one straight-line duration later.
+		long depS = transitionS;
 		long arrS = depS + durS;
 
 		int fromSeq = staysThroughFrom.size();

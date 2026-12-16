@@ -1510,13 +1510,19 @@ def _check_failure_counts(facts, cities, findings: list) -> None:
                 bad(city, reason, f"{count} failures of reason {reason!r}, which has no limit in limits")
             elif not _is_tally(limits[reason]) or count <= limits[reason]:
                 continue
-            elif reason in rates and _is_tally(rates[reason]) and _is_tally(persons):
+            elif (reason in rates and _is_tally(rates[reason]) and _is_tally(persons) and city in cities):
+                # The rate is used only with a kept_persons that a persons file can vouch for.
                 if count * 100000 > rates[reason] * persons:
                     bad(city, reason, f"{count} failures of reason {reason!r}, over its effective limit "
                                       f"{max(limits[reason], rates[reason] * persons // 100000)}: floor "
                                       f"{limits[reason]}, rate {rates[reason]} per 100000, {persons} kept persons")
-            elif reason not in rates:
+            else:
+                # No rate, or one that cannot be used (invalid, or no usable kept_persons, or no persons file):
+                # the floor alone judges the count, whatever else is reported about the rate.
                 bad(city, reason, f"{count} failures of reason {reason!r}, over its limit {limits[reason]}")
+        if rates and city not in cities and any(r in rates for r in failures):
+            bad(city, "kept_persons", f"counts.{city} has no persons file, so a rate in limit_rates_per_100k "
+                                      f"cannot be taken against its kept_persons; the floor alone applies")
 
 
 def _check_kept_persons(city: str, data: dict, facts, rates: dict, findings: list) -> None:

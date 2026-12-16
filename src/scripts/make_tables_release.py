@@ -231,7 +231,9 @@ def _persons_rows(persons_dir: Path) -> dict[str, int]:
     rows: dict[str, int] = {}
     for src_file in sorted(persons_dir.glob("*/persons_*.csv")):
         city = src_file.name[len("persons_") : -len(".csv")]
-        rows[city] = max(len(src_file.read_bytes().splitlines()) - 1, 0)
+        # As check_tables_release reads a file: lines split on LF alone, the header is the first.
+        text = src_file.read_bytes().decode("utf-8")
+        rows[city] = max(len(text[:-1].split("\n")) - 1, 0) if text else 0
     return rows
 
 

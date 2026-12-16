@@ -2139,3 +2139,40 @@ def test_a_missing_kept_persons_is_no_finding_when_no_rate_is_in_the_release(tmp
     edit_facts(r, lambda facts: facts.update(counts={CITY: {"failures": {"not_in_time": 1}}},
                                              limits={"not_in_time": 25}))
     assert checks(r) == []
+
+
+# ---- Task 15 fix round 1: check 6 fails closed on an unusable rate ---------------------------------------
+
+@pytest.mark.parametrize("rate,kept_persons", [(-1, 100000), ("30", 100000), (30, None), (30, -5), (30, "x")])
+def test_a_count_over_its_floor_is_judged_even_when_the_rate_or_kept_persons_is_unusable(rate, kept_persons):
+    found = _check_6(_rate_facts(26, kept_persons, rate=rate))
+    assert any("over its limit 25" in f.message for f in found)
+
+
+def test_a_count_over_its_floor_in_a_city_with_no_persons_file_is_judged_against_the_floor_alone():
+    facts = _rate_facts(50, 10000000)  # under the rate times a forged kept_persons: 30 x 10000000 / 100000
+    findings = []
+    chk._check_failure_counts(facts, {}, findings)  # no city has a persons file
+    assert any(f.key == "kept_persons" and "persons file" in f.message for f in findings)
+    assert any("over its limit 25" in f.message for f in findings)
+    facts["counts"][CITY]["failures"]["not_in_time"] = 25
+    findings = []
+    chk._check_failure_counts(facts, {}, findings)
+    assert [f.key for f in findings] == ["kept_persons"]
+
+
+def test_a_rate_end_to_end_through_check_release(tmp_path):
+    r = build_example(tmp_path)
+    rows = len(next(iter(r.glob("persons/*/persons_*.csv"))).read_text(encoding="utf-8").splitlines()) - 1
+
+    def set_count(count):
+        edit_facts(r, lambda facts: facts.update(
+            counts={CITY: {"failures": {"not_in_time": count}, "kept_persons": rows}},
+            limits={"not_in_time": 1}, limit_rates_per_100k={"not_in_time": 100000 * 5 // rows + 100000}))
+    # rate x rows / 100000 = 5 + rows, floor 1: effective limit is rows + 5
+    set_count(rows + 5)
+    assert checks(r) == []
+    set_count(rows + 6)
+    assert checks(r) == ["6"]
+    set_count(2)  # over the floor, under the effective limit
+    assert checks(r) == []

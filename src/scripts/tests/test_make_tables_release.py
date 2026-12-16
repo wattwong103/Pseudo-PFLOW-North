@@ -1379,3 +1379,16 @@ def test_each_citys_counts_carry_its_kept_persons_as_the_persons_rows(tmp_path):
     rows = len(persons_file.read_text(encoding="utf-8").splitlines()) - 1
     assert rows > 0 and facts["counts"][CITY]["kept_persons"] == rows
     assert isinstance(facts["counts"][CITY]["kept_persons"], int)
+
+
+def test_persons_rows_counts_rows_as_the_checker_reads_the_file(tmp_path):
+    """Task 15 fix round 1: a line separator splitlines() honours but the checker does not (here a lone carriage return)
+    must not add a row; a trailing blank line is a row for both."""
+    folder = tmp_path / "persons" / "13"
+    folder.mkdir(parents=True)
+    (folder / "persons_13101.csv").write_bytes(b"h\na\nb\rc\n\n")
+    (folder / "persons_13102.csv").write_text("h\n", encoding="utf-8")
+    rows = make_tables_release._persons_rows(tmp_path / "persons")
+    for city, text in (("13101", "h\na\nb\rc\n\n"), ("13102", "h\n")):
+        assert rows[city] == len(text[:-1].split("\n")) - 1
+    assert rows == {"13101": 3, "13102": 0}

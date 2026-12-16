@@ -142,7 +142,7 @@ public final class PersonFactsGenerator {
 	public static boolean parseSplitSharedMeshes(Properties prop) {
 		Objects.requireNonNull(prop, "prop");
 		String raw = prop.getProperty("ecensus.split.shared.meshes");
-		if (raw == null || raw.trim().isEmpty()) {
+		if (raw == null) {
 			return false;
 		}
 		String trimmed = raw.trim();
@@ -153,7 +153,7 @@ public final class PersonFactsGenerator {
 			return false;
 		}
 		throw new IllegalArgumentException(
-				"ecensus.split.shared.meshes must be 'true' or 'false', got: " + raw);
+				"ecensus.split.shared.meshes must be 'true' or 'false', got: '" + raw + "'");
 	}
 
 	public static ReferenceData loadReferenceData(Path inputDir) throws FactoryException {

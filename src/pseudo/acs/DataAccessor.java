@@ -370,10 +370,18 @@ public class DataAccessor {
 				String gcode = items[1];
 				List<Double> values = new ArrayList<>(Math.max(0, items.length - 2));
 				for (int i = 2; i < items.length; i++) {
-					values.add(Double.valueOf(items[i]));
+					double val = Double.parseDouble(items[i]);
+					if (!Double.isFinite(val) || val < 0.0) {
+						throw new IllegalArgumentException(
+								"Non-finite or negative economic census value at mesh=" + mcode
+										+ ", city=" + gcode + ", col=" + i + ": " + items[i]);
+					}
+					values.add(val);
 				}
 				rowsByMesh.computeIfAbsent(mcode, k -> new LinkedHashMap<>()).putIfAbsent(gcode, values);
 			}
+		} catch (IllegalArgumentException e) {
+			throw e;
 		} catch (Exception e) {
 			throw new RuntimeException("Failed to read economic census for shared-mesh apportionment: " + ecensusFilename, e);
 		}
@@ -449,15 +457,15 @@ public class DataAccessor {
 					continue;
 				}
 				GMesh gmesh = city.getMesh(mcode);
-				List<Double> econ = gmesh.getEconomics();
-				if (econ.isEmpty()) {
+				List<Double> rawEcon = touching.get(gcode);
+				if (rawEcon == null || rawEcon.isEmpty() || gmesh.getEconomics().isEmpty()) {
 					continue;
 				}
 				double weight = (totalCap > 0.0)
 						? (caps.getOrDefault(gcode, 0.0) / totalCap)
 						: (1.0 / (double) k);
-				List<Double> scaled = new ArrayList<>(econ.size());
-				for (Double v : econ) {
+				List<Double> scaled = new ArrayList<>(rawEcon.size());
+				for (Double v : rawEcon) {
 					scaled.add(v * weight);
 				}
 				gmesh.setEconomics(scaled);
@@ -472,7 +480,9 @@ public class DataAccessor {
 			return false;
 		}
 		for (int i = 0; i < a.size(); i++) {
-			if (Math.abs(a.get(i) - b.get(i)) > tol) {
+			double va = a.get(i);
+			double vb = b.get(i);
+			if (!Double.isFinite(va) || !Double.isFinite(vb) || Math.abs(va - vb) > tol) {
 				return false;
 			}
 		}

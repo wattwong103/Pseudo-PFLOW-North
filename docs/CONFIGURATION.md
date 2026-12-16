@@ -254,7 +254,9 @@ but they do not read the two keys.
 
 `min.stay` is required: a stay other than the day's last lasts at least this long (decision D6, 15 Dec 2026). Whole seconds from 0 to 3600; `0` means no minimum. A stay that starts after 24:00 gets no floor. A missing or invalid value stops the trip step naming the key.
 
-All have hardcoded fallback defaults. Override per prefecture via `config.pref.<N>.properties` or globally via `config.local.properties`.
+`ecensus.split.shared.meshes` ships as `true` in `config.properties`, apportioning duplicated shared 1-km border-mesh Economic-Census vectors across touching municipalities in proportion to non-residential Zenrin building capacity (`city_tatemono.csv`, with equal `1/k` fallback when a shared mesh has zero building capacity across all touching municipalities; requires `mesh_ecensus.csv` and `city_tatemono.csv` to include the touching municipalities of shared border meshes). If omitted entirely from a custom standalone `Properties` object (or via the single-argument `PersonFactsGenerator.loadReferenceData(Path)`), the programmatic fallback is `false` (legacy unsplit behavior), whereas any explicit blank or non-boolean value (`""`, `"yes"`, `"1"`) stops the step immediately.
+
+Other legacy keys in the table above have hardcoded fallback defaults. Override per prefecture via `config.pref.<N>.properties` or globally via `config.local.properties`.
 
 ## Multi-machine setup
 

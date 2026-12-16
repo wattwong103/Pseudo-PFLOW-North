@@ -3170,3 +3170,17 @@ def test_a_setting_key_ending_in_a_table_set_name_with_slashes_is_accepted():
     )
     with pytest.raises(ValueError, match="Refusing setting key"):
         run_tables_pipeline._check_setting_keys({"a b": "1"}, "--set")
+
+
+def test_limit_rate_is_a_release_only_setting_beside_limit(tmp_path):
+    """Task 15: a reuse run may differ in limit_rate.<reason>, as it may in limit.<reason>."""
+    assert run_tables_pipeline.is_release_only_setting("limit_rate.not_in_time")
+    assert not run_tables_pipeline.is_release_only_setting("limit_rate.")
+    repo = _init_git_repo(tmp_path / "repo_rates")
+    src = _populate_step1to3_run_folder(tmp_path / "src_rates", repo,
+                                        overrides={"limit.not_in_time": "25", "limit_rate.not_in_time": "30"})
+    facts = run_tables_pipeline.start(
+        tmp_path / "dst_rates", repo, 1, 1, 0.5, "plain",
+        overrides={"limit.not_in_time": "25", "limit_rate.not_in_time": "40"}, reuse_from=src,
+    )
+    assert facts["reused"]["trip_settings_changed"] == []

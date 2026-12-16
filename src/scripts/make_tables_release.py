@@ -225,6 +225,16 @@ def _copy_table_tree(
     return cities
 
 
+def _persons_rows(persons_dir: Path) -> dict[str, int]:
+    """The data rows (lines after the header) of each city's persons file under persons_dir: the kept persons
+    of the city, which a failure rate (limit_rate.<reason>) is taken against."""
+    rows: dict[str, int] = {}
+    for src_file in sorted(persons_dir.glob("*/persons_*.csv")):
+        city = src_file.name[len("persons_") : -len(".csv")]
+        rows[city] = max(len(src_file.read_bytes().splitlines()) - 1, 0)
+    return rows
+
+
 def _load_run_properties(run_dir: Path, start_facts: dict) -> dict[str, str]:
     """Read and verify the resolved properties recorded in the run folder at start time."""
     pipe_cfg = run_dir / PIPELINE_PROPS_FILE
@@ -332,6 +342,7 @@ def _build_settings(
     resolved: dict[str, str] = {}
     withheld: list[str] = []
     limits: dict[str, int] = {}
+    limit_rates: dict[str, int] = {}
     zero_transit_reasons: dict[str, str] = {}
 
     for key in sorted(layered_props):
@@ -341,6 +352,11 @@ def _build_settings(
             continue
         if key.startswith("limit.") and len(key) > len("limit."):
             limits[key[len("limit.") :]] = int(val.strip())
+        if key.startswith("limit_rate.") and len(key) > len("limit_rate."):
+            try:
+                limit_rates[key[len("limit_rate.") :]] = int(val.strip())
+            except ValueError:
+                raise ValueError(f"{key} must be a whole number (failures per 100000 kept persons), got {val!r}") from None
         if key.startswith("zero.transit.reason.") and len(key) > len("zero.transit.reason."):
             zero_transit_reasons[key[len("zero.transit.reason.") :]] = val.strip()
         if key in path_keys:
@@ -366,7 +382,7 @@ def _build_settings(
     }
     if trip_step == "plain":
         settings["max_age"], settings["max_speed_mps"] = _plain_bounds(layered_props)
-    return settings, limits, zero_transit_reasons
+    return settings, limits, limit_rates, zero_transit_reasons
 
 
 _collect_input_hashes = collect_input_hashes
@@ -485,6 +501,7 @@ def _merge_city_counts(
     trip_counts: dict,
     *,
     person_cities: set[str] | None = None,
+    kept_persons: dict[str, int] | None = None,
 ) -> dict[str, dict]:
     if not isinstance(activity_counts, dict):
         raise ValueError("activity_counts.json must contain a JSON object")  # noqa: TRY004
@@ -512,6 +529,7 @@ def _merge_city_counts(
                 f"Municipality {city} is missing or invalid in trip_counts.json (counts)"
             )
 
+    kept_persons = kept_persons if kept_persons is not None else {}
     merged: dict[str, dict] = {}
     anchors_map = person_facts.get("anchors", {})
     beyond_map = person_facts.get("schools_beyond_search_limit", {})
@@ -547,6 +565,7 @@ def _merge_city_counts(
             "count_unit": "kept_persons_unweighted",
             "failures": dict(sorted(failures.items())),
             "failures_by_car_access": dict(sorted(by_car.items())),
+            "kept_persons": int(kept_persons.get(city, 0)),
             "largest_time_s": int(t_city.get("largest_time_s", 0)),
             "legs_by_mode": dict(sorted(t_city.get("legs_by_mode", {}).items())),
             "notes": dict(sorted(notes.items())),
@@ -775,7 +794,7 @@ def build(
 
     run_props = _load_run_properties(run_dir, start_facts)
     run_props["run.number"] = str(int(run_number))
-    settings, limits, zero_transit_reasons = _build_settings(run_props, trip_step)
+    settings, limits, limit_rates, zero_transit_reasons = _build_settings(run_props, trip_step)
     actual_inputs = collect_input_hashes(
         run_props, repo=resolved_repo, prefecture=start_facts.get("prefecture")
     )
@@ -836,7 +855,8 @@ def build(
 
         cities = sorted(hh_cities | p_cities)
         merged_counts = _merge_city_counts(
-            cities, person_facts, activity_counts, trip_counts, person_cities=p_cities
+            cities, person_facts, activity_counts, trip_counts, person_cities=p_cities,
+            kept_persons=_persons_rows(partial_dir / "persons"),
         )
         rep = tables_report.report(partial_dir, references=references)
 
@@ -864,6 +884,7 @@ def build(
             "inputs": inputs,
             "java_version": start_facts.get("java_version", "unknown"),
             "layout": LAYOUT,
+            "limit_rates_per_100k": limit_rates,
             "limits": limits,
             "machine": start_facts.get("machine", "unknown"),
             "population": person_facts["population"],

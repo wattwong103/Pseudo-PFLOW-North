@@ -2043,3 +2043,99 @@ def test_a_speed_bound_object_missing_a_mode_is_a_check_5_finding_for_that_mode(
     edit_facts(r, lambda facts: facts["settings"]["max_speed_mps"].pop("3"))
     five = [f for f in chk.check_release(r, "engine") if f.check == "5"]
     assert len(five) == 1 and "max_speed_mps" in five[0].message and "3" in five[0].message
+
+
+# ---- check 6: a failure limit that scales with the city's persons (Task 15) ------------------------------
+
+def _rate_facts(count, kept_persons, floor=25, rate=30, **extra):
+    """A run_facts.json dict for check 6 alone: one city, one reason with its floor and its rate."""
+    facts = {"counts": {CITY: {"failures": {"not_in_time": count}, "kept_persons": kept_persons}},
+             "limits": {"not_in_time": floor}, "limit_rates_per_100k": {"not_in_time": rate}}
+    facts.update(extra)
+    return facts
+
+
+def _check_6(facts):
+    findings = []
+    chk._check_failure_counts(facts, {CITY: "persons.csv"}, findings)
+    return findings
+
+
+@pytest.mark.parametrize("count,kept_persons,passes", [
+    (25, 100000, True), (30, 100000, True), (31, 100000, False),      # the rate rules: 30 per 100000 = 30
+    (25, 10000, True), (26, 10000, False),                            # the floor rules: 3 < 25
+    (94, 315369, True), (95, 315369, False),                          # 30 x 315369 / 100000 = 94.6
+])
+def test_a_rate_raises_the_limit_to_a_share_of_the_citys_persons(count, kept_persons, passes):
+    found = _check_6(_rate_facts(count, kept_persons))
+    assert (found == []) is passes
+    if not passes:
+        assert [(f.check, f.city, f.key) for f in found] == [("6", CITY, "not_in_time")]
+        message = found[0].message
+        for part in (str(count), "25", "30", str(kept_persons), "effective limit"):
+            assert part in message
+
+
+@pytest.mark.parametrize("rate", [-1, 1.5, "30", True, None])
+def test_a_rate_that_is_not_a_whole_number_of_0_or_more_is_check_6(rate):
+    found = _check_6(_rate_facts(1, 100000, rate=rate))
+    assert [f.check for f in found] == ["6"] and "rate" in found[0].message
+
+
+def test_a_rate_of_zero_leaves_the_floor_alone():
+    assert _check_6(_rate_facts(25, 100000, rate=0)) == []
+    assert len(_check_6(_rate_facts(26, 100000, rate=0))) == 1
+
+
+def test_a_rate_for_a_reason_with_no_limit_is_check_6():
+    facts = _rate_facts(0, 100000, limits={})
+    facts["counts"][CITY]["failures"] = {}
+    found = _check_6(facts)
+    assert [f.check for f in found] == ["6"] and "floor" in found[0].message
+
+
+@pytest.mark.parametrize("rates", [[], 30, "x", None])
+def test_limit_rates_that_are_not_a_json_object_are_check_6(rates):
+    found = _check_6(_rate_facts(0, 100000, limit_rates_per_100k=rates))
+    assert [f.check for f in found] == ["6"] and "limit_rates_per_100k" in found[0].message
+
+
+def test_a_release_without_limit_rates_is_checked_as_before(tmp_path):
+    facts = {"counts": {CITY: {"failures": {"not_in_time": 26}}}, "limits": {"not_in_time": 25}}
+    assert len(_check_6(facts)) == 1  # over its floor, as ever
+    facts["counts"][CITY]["failures"]["not_in_time"] = 25
+    assert _check_6(facts) == []      # no limit_rates_per_100k and no kept_persons: no finding
+    r = build_example(tmp_path)
+    assert "limit_rates_per_100k" not in json.loads((r / "run_facts.json").read_text(encoding="utf-8"))
+    assert checks(r) == []
+
+
+def _with_rate(kept_persons="omit"):
+    def edit(facts):
+        entry = {"failures": {"not_in_time": 1}}
+        if kept_persons != "omit":
+            entry["kept_persons"] = kept_persons
+        facts.update(counts={CITY: entry}, limits={"not_in_time": 25}, limit_rates_per_100k={"not_in_time": 30})
+    return edit
+
+
+def test_kept_persons_equal_to_the_persons_rows_passes_when_a_rate_applies(tmp_path):
+    r = build_example(tmp_path)
+    rows = len(next(iter(r.glob("persons/*/persons_*.csv"))).read_text(encoding="utf-8").splitlines()) - 1
+    edit_facts(r, _with_rate(rows))
+    assert checks(r) == []
+
+
+@pytest.mark.parametrize("kept_persons", ["omit", 0, 1000, -1, 2.0, "3", True])
+def test_kept_persons_that_is_not_the_persons_rows_is_check_6_when_a_rate_applies(tmp_path, kept_persons):
+    r = build_example(tmp_path)
+    edit_facts(r, _with_rate(kept_persons))
+    found = chk.check_release(r, "engine")
+    assert [f.check for f in found] == ["6"] and "kept_persons" in found[0].message
+
+
+def test_a_missing_kept_persons_is_no_finding_when_no_rate_is_in_the_release(tmp_path):
+    r = build_example(tmp_path)
+    edit_facts(r, lambda facts: facts.update(counts={CITY: {"failures": {"not_in_time": 1}}},
+                                             limits={"not_in_time": 25}))
+    assert checks(r) == []

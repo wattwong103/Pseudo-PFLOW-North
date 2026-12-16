@@ -1344,3 +1344,38 @@ def test_a_build_through_build_refuses_a_malformed_bound_and_leaves_no_folder(tm
     with pytest.raises(ValueError, match=re.escape("bound.max_age")):
         make_tables_release.build(run_dir, 1, "plain", tmp_path / "out", "v3.3-plain-20261207-bb-s50", repo=repo)
     assert not (tmp_path / "out" / "v3.3-plain-20261207-bb-s50").exists()
+
+
+def test_a_limit_rate_setting_lands_in_run_facts_beside_the_limits_not_in_them(tmp_path):
+    """Task 15: limit_rate.<reason> is a whole number per 100,000 kept persons; limit.<reason> stays its floor."""
+    props = {**_GOOD_BOUNDS, "limit.not_in_time": "25", "limit_rate.not_in_time": "30"}
+    _settings, limits, rates, _zero = make_tables_release._build_settings(props, "plain")
+    assert limits == {"not_in_time": 25} and rates == {"not_in_time": 30}
+    with pytest.raises(ValueError, match=re.escape("limit_rate.not_in_time")):
+        make_tables_release._build_settings({**props, "limit_rate.not_in_time": "3.5"}, "plain")
+
+    repo = _init_git_repo(tmp_path / "repo_rate")
+    dest = tmp_path / "out"
+    with_rate = _assemble_run_folder_from_example(
+        tmp_path, repo, "run_rate", extra_props={"limit.not_in_time": "25", "limit_rate.not_in_time": "30"})
+    rel = make_tables_release.build(with_rate, 1, "plain", dest, "v3.3-plain-20261207-rate-s50", repo=repo)
+    facts = json.loads((rel / "run_facts.json").read_text(encoding="utf-8"))
+    assert facts["limit_rates_per_100k"] == {"not_in_time": 30}
+    assert facts["limits"] == {"not_in_time": 25}
+    assert chk.check_release(rel, "engine") == []
+
+    no_rate = _assemble_run_folder_from_example(tmp_path, repo, "run_no_rate")
+    rel2 = make_tables_release.build(no_rate, 1, "plain", dest, "v3.3-plain-20261207-norate-s50", repo=repo)
+    facts2 = json.loads((rel2 / "run_facts.json").read_text(encoding="utf-8"))
+    assert facts2["limit_rates_per_100k"] == {}
+
+
+def test_each_citys_counts_carry_its_kept_persons_as_the_persons_rows(tmp_path):
+    repo = _init_git_repo(tmp_path / "repo_kept")
+    run_dir = _assemble_run_folder_from_example(tmp_path, repo, "run_kept")
+    rel = make_tables_release.build(run_dir, 1, "plain", tmp_path / "out", "v3.3-plain-20261207-kept-s50", repo=repo)
+    facts = json.loads((rel / "run_facts.json").read_text(encoding="utf-8"))
+    persons_file = next(rel.glob("persons/*/persons_*.csv"))
+    rows = len(persons_file.read_text(encoding="utf-8").splitlines()) - 1
+    assert rows > 0 and facts["counts"][CITY]["kept_persons"] == rows
+    assert isinstance(facts["counts"][CITY]["kept_persons"], int)

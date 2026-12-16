@@ -95,7 +95,9 @@ CHECKS
      old row, so its mode is the row's). No car_role rule, no limit, no round, and no setting is read.
   6  Every city with a persons file has counts.<city>.failures, a JSON object; every failure count and every
      limit of limits is a whole number of 0 or more; each failure count is at most its limit (a reason with
-     no limit is a finding); in a plain or routed release, a city with trips has some by rail, bus or community bus,
+     no limit is a finding), or, for a reason with a rate in limit_rates_per_100k, at most the larger of the limit
+     (its floor) and rate x the city's kept persons / 100000 (each rate a whole number of 0 or more with a floor;
+     counts.<city>.kept_persons then equals the rows of the city's persons file); in a plain or routed release, a city with trips has some by rail, bus or community bus,
      or a reason in zero_transit_reasons.
   7  Weights: for every simulated group of population with a population, at least one person kept, kept
      equal to the group's persons rows, and every weight population / kept within one part in a million;
@@ -256,6 +258,7 @@ def check_release(release_dir: Path, profile: str, same_people_as: Path | None =
         groups = _population_groups(facts, findings) if engine else None
         if engine:
             _check_failure_counts(facts, files.get("persons", {}), findings)
+        rates = _limit_rates(facts)
         cities = sorted(set().union(*files.values()))
         if engine:
             _check_expected_cities(facts, files.get("persons", {}), cities, findings)
@@ -268,6 +271,7 @@ def check_release(release_dir: Path, profile: str, same_people_as: Path | None =
             _check_ages(city, data, max_age, findings)
             _check_days(city, data, profile, trip_step, max_time_s, road_routes_used, speed_bounds, findings)
             if engine:
+                _check_kept_persons(city, data, facts, rates, findings)
                 _check_modes(city, data, limits, findings)
                 _check_transit_trips(city, data, facts, findings)
                 _check_weights(city, data, groups, findings)
@@ -1453,10 +1457,22 @@ def _is_tally(value) -> bool:
     return _is_count(value) and value >= 0
 
 
+def _limit_rates(facts) -> dict:
+    """run_facts.json's limit_rates_per_100k when it is a JSON object, else {} (absent in a release built before
+    rates existed; a value that is not an object is check 6's finding, made by _check_failure_counts)."""
+    rates = facts.get("limit_rates_per_100k") if isinstance(facts, dict) else None
+    return rates if isinstance(rates, dict) else {}
+
+
 def _check_failure_counts(facts, cities, findings: list) -> None:
     """Every city with a persons file (cities) has counts.<city>.failures, a JSON object; every failure count
     and every limit of limits is a whole number of 0 or more; every count is at most its limit; a reason
-    with no limit is a finding."""
+    with no limit is a finding. A reason may carry a rate in limit_rates_per_100k (absent in a release built
+    before rates existed, which is no finding): a whole number of 0 or more, with a limit (its floor) in
+    limits; the count then passes when it is at most the larger of the floor and rate x the city's
+    counts.<city>.kept_persons / 100000, compared in whole numbers (over when count > floor and
+    count x 100000 > rate x kept_persons). kept_persons itself is held to the persons file by
+    _check_kept_persons."""
     def bad(city, key, message):
         findings.append(Finding("6", "", city, key, message))
 
@@ -1466,9 +1482,19 @@ def _check_failure_counts(facts, cities, findings: list) -> None:
     if not isinstance(counts, dict) or not isinstance(limits, dict):
         bad("", RUN_FACTS, f"counts is {counts!r} and limits is {limits!r}; both must be JSON objects")
         return
+    rates = facts.get("limit_rates_per_100k", {})
+    if not isinstance(rates, dict):
+        bad("", "limit_rates_per_100k", f"limit_rates_per_100k is {rates!r}; expected a JSON object")
+        rates = {}
     for reason, limit in sorted(limits.items()):
         if not _is_tally(limit):
             bad("", reason, f"limit {limit!r} of reason {reason!r} is not a whole number of 0 or more")
+    for reason, rate in sorted(rates.items()):
+        if not _is_tally(rate):
+            bad("", reason, f"rate {rate!r} of reason {reason!r} is not a whole number of 0 or more")
+        if reason not in limits:
+            bad("", reason, f"reason {reason!r} has a rate in limit_rates_per_100k but no floor in limits; "
+                            f"a rate needs its floor")
     for city in sorted(set(counts) | set(cities)):
         entry = counts.get(city)
         failures = entry.get("failures") if isinstance(entry, dict) else None
@@ -1476,13 +1502,36 @@ def _check_failure_counts(facts, cities, findings: list) -> None:
             bad(city, RUN_FACTS, f"counts.{city}.failures is {failures!r}; expected a JSON object (every city "
                                  f"with a persons file has its failure counts)")
             continue
+        persons = entry.get("kept_persons")
         for reason, count in sorted(failures.items()):
             if not _is_tally(count):
                 bad(city, reason, f"count {count!r} of reason {reason!r} is not a whole number of 0 or more")
             elif reason not in limits:
                 bad(city, reason, f"{count} failures of reason {reason!r}, which has no limit in limits")
-            elif _is_tally(limits[reason]) and count > limits[reason]:
+            elif not _is_tally(limits[reason]) or count <= limits[reason]:
+                continue
+            elif reason in rates and _is_tally(rates[reason]) and _is_tally(persons):
+                if count * 100000 > rates[reason] * persons:
+                    bad(city, reason, f"{count} failures of reason {reason!r}, over its effective limit "
+                                      f"{max(limits[reason], rates[reason] * persons // 100000)}: floor "
+                                      f"{limits[reason]}, rate {rates[reason]} per 100000, {persons} kept persons")
+            elif reason not in rates:
                 bad(city, reason, f"{count} failures of reason {reason!r}, over its limit {limits[reason]}")
+
+
+def _check_kept_persons(city: str, data: dict, facts, rates: dict, findings: list) -> None:
+    """When a reason has a rate, counts.<city>.kept_persons (what the rate is taken against) is a whole number
+    of 0 or more equal to the rows of the city's persons file. With no rate in the release it is not read."""
+    if not rates:
+        return
+    counts = facts.get("counts") if isinstance(facts, dict) else None
+    entry = counts.get(city) if isinstance(counts, dict) else None
+    kept = entry.get("kept_persons") if isinstance(entry, dict) else None
+    rows = len(data["persons"])
+    if not _is_tally(kept) or kept != rows:
+        findings.append(Finding("6", "persons", city, "kept_persons",
+                                f"counts.{city}.kept_persons is {kept!r}; a rate in limit_rates_per_100k reads it, "
+                                f"so it must be the {rows} rows of the city's persons file"))
 
 
 def _check_transit_trips(city: str, data: dict, facts, findings: list) -> None:

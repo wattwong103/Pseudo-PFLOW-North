@@ -253,6 +253,15 @@ but they do not read the two keys.
 
 `min.stay` is required: a stay other than the day's last lasts at least this long (decision D6, 15 Dec 2026). Whole seconds from 0 to 3600; `0` means no minimum. A stay that starts after 24:00 gets no floor. A missing or invalid value stops the trip step naming the key.
 
+### Failure limits of a tables release (`limit.<reason>`, `limit_rate.<reason>`)
+
+Check 6 of `check_tables_release.py` holds each municipality's count of a failure reason (for example `not_in_time`) to a limit. Both keys are release-only settings: no engine step reads them, and neither is shipped in `config.properties`. A run sets them, and `make_tables_release.py` writes them to `run_facts.json` (`limits` and `limit_rates_per_100k`).
+
+- `limit.<reason>` is a whole number of 0 or more: the most failures of that reason a municipality may have. With no rate it is the whole rule, whatever the city's size.
+- `limit_rate.<reason>` is a whole number of 0 or more: failures per 100,000 kept persons. It needs `limit.<reason>`, which then serves as the floor.
+
+A municipality passes when its count is at most the larger of the floor and `rate x kept persons / 100000`. It is compared in whole numbers: a count is over when `count > floor` and `count x 100000 > rate x kept persons`. Kept persons are the rows of the municipality's persons table, unweighted, and `make_tables_release.py` records them as `counts.<city>.kept_persons`; with a rate in the release, check 6 requires that number to equal the persons file's rows. A reason with no rate behaves as before. A release built before rates existed has neither new key, and passes as it did.
+
 All have hardcoded fallback defaults. Override per prefecture via `config.pref.<N>.properties` or globally via `config.local.properties`.
 
 ## Multi-machine setup

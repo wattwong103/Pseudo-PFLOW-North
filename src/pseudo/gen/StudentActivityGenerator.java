@@ -435,6 +435,9 @@ public class StudentActivityGenerator extends AbstractActivityGenerator {
 		// load data after ecensus
 		String tatemonFile = String.format("%scity_tatemono.csv", inputDir);
 		DataAccessor.loadZenrinTatemono(tatemonFile, japan, 1);
+		if (pseudo.pre.PersonFactsGenerator.parseSplitSharedMeshes(prop)) {
+			DataAccessor.apportionSharedMeshEconomics(meshFile, tatemonFile, japan, 1);
+		}
 
 		
 		// load MNL parmaeters

@@ -203,7 +203,8 @@ public class ActivityGenerator {
 		Objects.requireNonNull(prop, "prop");
 		preflightValidate(run, prop, runNumber, -1);
 		Path inputDir = resolveInputDir(prop);
-		ReferenceData ref = PersonFactsGenerator.loadReferenceData(inputDir);
+		ReferenceData ref = PersonFactsGenerator.loadReferenceData(
+				inputDir, PersonFactsGenerator.parseSplitSharedMeshes(prop));
 		return generate(run, prop, runNumber, holydayAcs, ref, inputDir, -1);
 	}
 
@@ -501,7 +502,8 @@ public class ActivityGenerator {
 				censusRoot.resolve("pre_holiday_rate.csv").toString());
 
 		Path inputDir = resolveInputDir(prop);
-		ReferenceData ref = PersonFactsGenerator.loadReferenceData(inputDir);
+		ReferenceData ref = PersonFactsGenerator.loadReferenceData(
+				inputDir, PersonFactsGenerator.parseSplitSharedMeshes(prop));
 		return generate(run, prop, runNumber, holydayAcs, ref, inputDir, prefFilter);
 	}
 

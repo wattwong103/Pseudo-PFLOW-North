@@ -294,6 +294,9 @@ public class NonCommuterActivityGenerator extends AbstractActivityGenerator {
 		// load data after economic census
 		String tatemonFile = String.format("%scity_tatemono.csv", inputDir);
 		DataAccessor.loadZenrinTatemono(tatemonFile, country, 1);
+		if (pseudo.pre.PersonFactsGenerator.parseSplitSharedMeshes(prop)) {
+			DataAccessor.apportionSharedMeshEconomics(meshFile, tatemonFile, country, 1);
+		}
 
 
 		// load MNL parmaters

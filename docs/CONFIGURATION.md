@@ -250,8 +250,13 @@ but they do not read the two keys.
 | `trajectory.baseYear` | 2020 | year | TripGenerator_WebAPI_refactor, TrajectoryGenerator |
 | `activity.time.interval` | 900 | seconds | AbstractActivityGenerator |
 | `senior.age.threshold` | 65 | years | NonCommuterActivityGenerator |
+| `ecensus.split.shared.meshes` | true | boolean | PersonFactsGenerator, ActivityGenerator |
 
 `min.stay` is required: a stay other than the day's last lasts at least this long (decision D6, 15 Dec 2026). Whole seconds from 0 to 3600; `0` means no minimum. A stay that starts after 24:00 gets no floor. A missing or invalid value stops the trip step naming the key.
+
+`ecensus.split.shared.meshes` ships as `true` in `config.properties`, apportioning duplicated shared 1-km border-mesh Economic-Census vectors across touching municipalities in proportion to non-residential Zenrin building capacity (`city_tatemono.csv`, with equal `1/k` fallback when a shared mesh has zero building capacity across all touching municipalities; requires `mesh_ecensus.csv` and `city_tatemono.csv` to include the touching municipalities of shared border meshes). If omitted entirely from a custom standalone `Properties` object (or via the single-argument `PersonFactsGenerator.loadReferenceData(Path)`), the programmatic fallback is `false` (legacy unsplit behavior), whereas any explicit blank or non-boolean value (`""`, `"yes"`, `"1"`) stops the step immediately.
+
+Other legacy keys in the table above have hardcoded fallback defaults. Override per prefecture via `config.pref.<N>.properties` or globally via `config.local.properties`.
 
 ### Failure limits of a tables release (`limit.<reason>`, `limit_rate.<reason>`)
 
@@ -261,8 +266,6 @@ Check 6 of `check_tables_release.py` holds each municipality's count of a failur
 - `limit_rate.<reason>` is a whole number of 0 or more: failures per 100,000 kept persons. It needs `limit.<reason>`, which then serves as the floor.
 
 A municipality passes when its count is at most the larger of the floor and `rate x kept persons / 100000`. It is compared in whole numbers: a count is over when `count > floor` and `count x 100000 > rate x kept persons`. Kept persons are the rows of the municipality's persons table, unweighted, and `make_tables_release.py` records them as `counts.<city>.kept_persons`; with a rate in the release, check 6 requires that number to equal the persons file's rows. A reason with no rate behaves as before. A release built before rates existed has neither new key, and passes as it did.
-
-All have hardcoded fallback defaults. Override per prefecture via `config.pref.<N>.properties` or globally via `config.local.properties`.
 
 ## Multi-machine setup
 

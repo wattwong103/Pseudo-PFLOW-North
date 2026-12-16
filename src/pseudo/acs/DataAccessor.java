@@ -5,7 +5,12 @@ import java.io.FileReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.function.BiConsumer;
 
 import jp.ac.ut.csis.pflow.geom2.LonLat;
@@ -326,6 +331,162 @@ public class DataAccessor {
             throw new RuntimeException("Failed to load economic census: " + filename, e);
         }
 		return 1;
+	}
+
+	/**
+	 * Apportions duplicated 1-km {@code mesh_ecensus.csv} employee vectors across shared border municipalities
+	 * (Calibration Scope §3.4).
+	 *
+	 * <p>In {@code mesh_ecensus.csv}, a 1-km JIS L3 mesh crossing {@code k >= 2} municipal boundaries appears once per
+	 * touching {@code (mcode, gcode)} with the identical unsplit 1-km mesh employee totals (1.729x across Tokyo's 23
+	 * wards). For every mesh {@code m} that appears under {@code k >= 2} distinct {@code gcode}s in
+	 * {@code ecensusFilename} whose rows carry identical values (within {@code 1e-6}; pre-split meshes with distinct
+	 * non-equal rows are left untouched), each loaded {@code (m, g)} {@link GMesh} in {@code japan} has its economics
+	 * vector scaled by {@code B_{m,g} / sum_{g'} B_{m,g'}} where {@code B_{m,g'}} is the summed positive building
+	 * capacity of municipality {@code g'} inside mesh {@code m} from {@code tatemonoFilename} (sampled at
+	 * {@code tatemonoScale}), falling back to {@code 1.0 / k} when {@code sum_{g'} B_{m,g'} == 0}. Because weights are
+	 * computed over all touching municipalities in the files rather than only the subset loaded in {@code japan},
+	 * single-ward and prefecture-border runs also receive their true municipal share.
+	 *
+	 * @return number of loaded {@code (mcode, gcode)} {@link GMesh} instances whose economics vector was apportioned
+	 */
+	public static int apportionSharedMeshEconomics(
+			String ecensusFilename,
+			String tatemonoFilename,
+			Country japan,
+			int tatemonoScale) {
+		if (tatemonoScale <= 0) {
+			throw new IllegalArgumentException("tatemonoScale must be >= 1, got: " + tatemonoScale);
+		}
+		Map<String, LinkedHashMap<String, List<Double>>> rowsByMesh = new LinkedHashMap<>();
+		try (BufferedReader br = new BufferedReader(new FileReader(ecensusFilename))) {
+			String line = br.readLine();
+			if (line == null) {
+				return 0;
+			}
+			while ((line = br.readLine()) != null) {
+				String[] items = line.split(",");
+				String mcode = items[0];
+				String gcode = items[1];
+				List<Double> values = new ArrayList<>(Math.max(0, items.length - 2));
+				for (int i = 2; i < items.length; i++) {
+					double val = Double.parseDouble(items[i]);
+					if (!Double.isFinite(val) || val < 0.0) {
+						throw new IllegalArgumentException(
+								"Non-finite or negative economic census value at mesh=" + mcode
+										+ ", city=" + gcode + ", col=" + i + ": " + items[i]);
+					}
+					values.add(val);
+				}
+				rowsByMesh.computeIfAbsent(mcode, k -> new LinkedHashMap<>()).putIfAbsent(gcode, values);
+			}
+		} catch (IllegalArgumentException e) {
+			throw e;
+		} catch (Exception e) {
+			throw new RuntimeException("Failed to read economic census for shared-mesh apportionment: " + ecensusFilename, e);
+		}
+
+		Set<String> duplicatedSharedMeshes = new LinkedHashSet<>();
+		for (Map.Entry<String, LinkedHashMap<String, List<Double>>> entry : rowsByMesh.entrySet()) {
+			LinkedHashMap<String, List<Double>> byCity = entry.getValue();
+			if (byCity.size() < 2) {
+				continue;
+			}
+			List<Double> first = null;
+			boolean allEqual = true;
+			for (List<Double> vec : byCity.values()) {
+				if (first == null) {
+					first = vec;
+				} else if (!vectorsEqualWithin(first, vec, 1e-6)) {
+					allEqual = false;
+					break;
+				}
+			}
+			if (allEqual) {
+				duplicatedSharedMeshes.add(entry.getKey());
+			}
+		}
+		if (duplicatedSharedMeshes.isEmpty()) {
+			return 0;
+		}
+
+		Map<String, Map<String, Double>> bldgCapByMeshCity = new HashMap<>();
+		try (BufferedReader br = new BufferedReader(new FileReader(tatemonoFilename))) {
+			br.readLine();
+			String line;
+			int counter = 0;
+			while ((line = br.readLine()) != null) {
+				if (counter++ % tatemonoScale != 0) {
+					continue;
+				}
+				String[] items = line.split(",");
+				String gcode = items[0];
+				double lon = Double.parseDouble(items[1]);
+				double lat = Double.parseDouble(items[2]);
+				double cap = Double.parseDouble(items[3]);
+				if (!(Double.isFinite(cap) && cap > 0.0)) {
+					continue;
+				}
+				String mcode = MeshUtils.createMesh(3, lon, lat).getCode();
+				if (!duplicatedSharedMeshes.contains(mcode)) {
+					continue;
+				}
+				LinkedHashMap<String, List<Double>> touching = rowsByMesh.get(mcode);
+				if (touching != null && touching.containsKey(gcode)) {
+					bldgCapByMeshCity
+							.computeIfAbsent(mcode, k -> new HashMap<>())
+							.merge(gcode, cap, Double::sum);
+				}
+			}
+		} catch (Exception e) {
+			throw new RuntimeException("Failed to read Zenrin tatemono for shared-mesh apportionment: " + tatemonoFilename, e);
+		}
+
+		int apportionedCount = 0;
+		for (String mcode : duplicatedSharedMeshes) {
+			LinkedHashMap<String, List<Double>> touching = rowsByMesh.get(mcode);
+			int k = touching.size();
+			Map<String, Double> caps = bldgCapByMeshCity.getOrDefault(mcode, Map.of());
+			double totalCap = 0.0;
+			for (String gcode : touching.keySet()) {
+				totalCap += caps.getOrDefault(gcode, 0.0);
+			}
+			for (String gcode : touching.keySet()) {
+				City city = japan.getCity(gcode);
+				if (city == null || !city.hasMesh(mcode)) {
+					continue;
+				}
+				GMesh gmesh = city.getMesh(mcode);
+				List<Double> rawEcon = touching.get(gcode);
+				if (rawEcon == null || rawEcon.isEmpty() || gmesh.getEconomics().isEmpty()) {
+					continue;
+				}
+				double weight = (totalCap > 0.0)
+						? (caps.getOrDefault(gcode, 0.0) / totalCap)
+						: (1.0 / (double) k);
+				List<Double> scaled = new ArrayList<>(rawEcon.size());
+				for (Double v : rawEcon) {
+					scaled.add(v * weight);
+				}
+				gmesh.setEconomics(scaled);
+				apportionedCount++;
+			}
+		}
+		return apportionedCount;
+	}
+
+	private static boolean vectorsEqualWithin(List<Double> a, List<Double> b, double tol) {
+		if (a.size() != b.size()) {
+			return false;
+		}
+		for (int i = 0; i < a.size(); i++) {
+			double va = a.get(i);
+			double vb = b.get(i);
+			if (!Double.isFinite(va) || !Double.isFinite(vb) || Math.abs(va - vb) > tol) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 }

@@ -139,7 +139,28 @@ public final class PersonFactsGenerator {
 		public Map<String, Integer> rowsWithoutHomePoint() { return rowsWithoutHomePoint; }
 	}
 
+	public static boolean parseSplitSharedMeshes(Properties prop) {
+		Objects.requireNonNull(prop, "prop");
+		String raw = prop.getProperty("ecensus.split.shared.meshes");
+		if (raw == null) {
+			return false;
+		}
+		String trimmed = raw.trim();
+		if ("true".equals(trimmed)) {
+			return true;
+		}
+		if ("false".equals(trimmed)) {
+			return false;
+		}
+		throw new IllegalArgumentException(
+				"ecensus.split.shared.meshes must be 'true' or 'false', got: '" + raw + "'");
+	}
+
 	public static ReferenceData loadReferenceData(Path inputDir) throws FactoryException {
+		return loadReferenceData(inputDir, false);
+	}
+
+	public static ReferenceData loadReferenceData(Path inputDir, boolean splitSharedMeshEconomics) throws FactoryException {
 		Objects.requireNonNull(inputDir, "inputDir");
 		if (!Files.isDirectory(inputDir)) {
 			throw new IllegalArgumentException("inputDir does not exist: " + inputDir);
@@ -156,8 +177,13 @@ public final class PersonFactsGenerator {
 		DataAccessor.loadRetailData(inputDir.resolve("city_retail.csv").toString(), country);
 		DataAccessor.loadPreSchoolData(inputDir.resolve("city_pre_school.csv").toString(), country);
 		DataAccessor.loadSchoolData(inputDir.resolve("city_school.csv").toString(), country);
-		DataAccessor.loadEconomicCensus(inputDir.resolve("mesh_ecensus.csv").toString(), country);
-		DataAccessor.loadZenrinTatemono(inputDir.resolve("city_tatemono.csv").toString(), country, 1);
+		String ecensusPath = inputDir.resolve("mesh_ecensus.csv").toString();
+		String tatemonoPath = inputDir.resolve("city_tatemono.csv").toString();
+		DataAccessor.loadEconomicCensus(ecensusPath, country);
+		DataAccessor.loadZenrinTatemono(tatemonoPath, country, 1);
+		if (splitSharedMeshEconomics) {
+			DataAccessor.apportionSharedMeshEconomics(ecensusPath, tatemonoPath, country, 1);
+		}
 
 		return new ReferenceData(country, odAcs, inputDir);
 	}
@@ -502,7 +528,7 @@ public final class PersonFactsGenerator {
 			throw new IllegalStateException("inputDir is not set");
 		}
 		Path inputDir = Paths.get(PathResolver.resolve(rawInputDir.trim()));
-		ReferenceData ref = loadReferenceData(inputDir);
+		ReferenceData ref = loadReferenceData(inputDir, parseSplitSharedMeshes(prop));
 
 		Result res = generate(run, prop, seed, fraction, ref);
 		int keptTotal = res.population().stream().mapToInt(Group::kept).sum();

@@ -5,6 +5,10 @@ from tables_helpers import A, B, C, build_example, mutate
 def checks(release, profile="engine", **kw):
     return sorted({f.check for f in chk.check_release(release, profile, **kw)})
 
+def without_no_bound_findings(release):
+    """The engine findings except check 4's "no speed bound" on a mode (community bus) the plain step has no bound for."""
+    return [f for f in chk.check_release(release, "engine") if "no speed bound" not in f.message]
+
 def only(pid, **change):
     return lambda rows: [dict(x, **change) if x["person_id"] == str(pid) else x for x in rows]
 
@@ -965,6 +969,20 @@ def test_routed_city_with_no_rail_or_bus_is_check_6_unless_a_reason_is_given(tmp
     assert checks(r) == []
 
 
+def test_plain_release_city_with_no_transit_is_a_check_6_finding(tmp_path):
+    r = build_example(tmp_path)  # the example is a plain-step release
+    drop_persons(r, [B])
+    found = chk.check_release(r, "engine")
+    assert [(f.check, f.table, f.city) for f in found if f.check == "6"] == [("6", "trips", CITY)]
+
+
+def test_plain_release_city_with_no_transit_and_a_reason_passes(tmp_path):
+    r = build_example(tmp_path)
+    drop_persons(r, [B])
+    edit_facts(r, lambda facts: facts.update(zero_transit_reasons={CITY: "no station in the ward"}))
+    assert "6" not in checks(r)
+
+
 def test_weight_must_be_population_over_kept(tmp_path):
     r = build_example(tmp_path)
     mutate(r, "persons", CITY, only(A, weight="3.000000"))
@@ -1532,7 +1550,7 @@ TWO_LEGS = ((ex.HOME_2, ex.STATION_NEAR_HOME_B, 27000, 27600), (ex.STATION_NEAR_
 
 
 def b_shape_findings(r):
-    found = chk.check_release(r, "engine")
+    found = without_no_bound_findings(r)
     assert [(f.check, f.table, f.key) for f in found] == [("4", "trips", f"{B}/1")], found
     return found[0].message
 
@@ -1596,7 +1614,7 @@ def test_community_bus_trip_takes_the_bus_shape(tmp_path):
     # B2 names mode 7 with mode 5: one leg on the plain step, or access, community bus and egress.
     r = build_example(tmp_path / "a")
     b_trip_1_legs(r, 7, (7,) + ONE_LEG[0])
-    assert checks(r) == []
+    assert without_no_bound_findings(r) == []  # a mode 7 leg has no speed bound: its own finding, tested below
     r = build_example(tmp_path / "b")
     b_trip_1_legs(r, 7, (1,) + TWO_LEGS[0], (7,) + TWO_LEGS[1])
     assert "[1, 7]" in b_shape_findings(r)
@@ -1629,7 +1647,7 @@ def test_fallback_rail_or_bus_trip_with_three_legs_is_check_4(tmp_path, mode):
     r = build_example(tmp_path)
     mutate(r, "trips", CITY, where(B, {"mode": str(mode)}, seq=2))
     b_leg(r, 2, 2, mode=str(mode))
-    assert checks(r) == []
+    assert without_no_bound_findings(r) == []  # mode 7 has no speed bound: its own finding, tested below
     mutate(r, "trips", CITY, where(B, {"fallback": "1"}, seq=2))
     found = chk.check_release(r, "engine")
     assert [(f.check, f.table, f.key) for f in found] == [("4", "trips", f"{B}/2")], found
@@ -1871,3 +1889,290 @@ def test_converted_anchor_gcode_filled_without_anchor_type_is_check_1(tmp_path):
     found = chk.check_release(r, "converted")
     assert [(f.check, f.table, f.key) for f in found] == [("1", "persons", "7")]
     assert "anchor_gcode '13101'" in found[0].message
+
+
+def _check_1_messages(release, profile="engine"):
+    return [x for x in chk.check_release(release, profile) if x.check == "1"]
+
+def test_a_release_missing_an_expected_city_is_a_check_1_finding(tmp_path):
+    r = build_example(tmp_path)
+    edit_facts(r, lambda f: f.update(cities_expected=["13101", "13102"]))
+    found = _check_1_messages(r)
+    assert [x.city for x in found] == ["13102"]
+    assert "13102" in found[0].message and "persons" in found[0].message
+
+def test_a_city_in_the_files_but_not_expected_is_a_check_1_finding(tmp_path):
+    r = build_example(tmp_path)
+    edit_facts(r, lambda f: f.update(cities_expected=["13102"]))
+    found = _check_1_messages(r)
+    assert sorted(x.city for x in found) == ["13101", "13102"]
+
+@pytest.mark.parametrize("value", [None, [], "13101", ["13101", 13102], ["1310"]])
+def test_cities_expected_that_is_missing_or_malformed_is_a_check_1_finding(tmp_path, value):
+    r = build_example(tmp_path)
+    if value is None:
+        edit_facts(r, lambda f: f.pop("cities_expected"))
+    else:
+        edit_facts(r, lambda f: f.update(cities_expected=value))
+    found = [x for x in _check_1_messages(r) if "cities_expected" in x.message]
+    assert found and found[0].key == "run_facts.json"
+
+
+# ---- Task 2: speed and age bounds on a plain release (owner's decision D1) ---------------------------------
+
+def _leg_speed(release, person, trip_seq, leg_seq=1):
+    """Straight metres per second of one legs row of the example, as the rule computes it."""
+    import tables_distance
+    from tables_helpers import _read, _table_file
+    for row in _read(_table_file(release, "legs", CITY))[1]:
+        if (row["person_id"], row["trip_seq"], row["leg_seq"]) == (str(person), str(trip_seq), str(leg_seq)):
+            metres = tables_distance.straight_m(float(row["from_lon"]), float(row["from_lat"]),
+                                                float(row["to_lon"]), float(row["to_lat"]))
+            return metres / (int(row["arr_s"]) - int(row["dep_s"]) + 1), metres, int(row["arr_s"]) - int(row["dep_s"]) + 1
+    raise AssertionError("no such leg")
+
+
+def _set_bound(release, mode, value):
+    edit_facts(release, lambda facts: facts["settings"]["max_speed_mps"].update({str(mode): value}))
+
+
+def _bus_trip_for_e(r):
+    mutate(r, "trips", CITY, where(E, {"mode": "5"}, seq=1))
+    mutate(r, "legs", CITY, where(E, {"mode": "5"}, trip_seq=1, leg_seq=1))
+
+
+@pytest.mark.parametrize("mode,person,trip_seq,leg_seq,prepare", [
+    (1, B, 1, 1, None),          # walk
+    (2, D, 1, 1, None),          # bicycle
+    (3, C, 1, 1, None),          # car
+    (4, B, 1, 2, None),          # rail leg: the mode-4 bound is the rail check
+    (5, E, 1, 1, _bus_trip_for_e),  # bus (plain step: one leg of its mode)
+])
+def test_a_leg_faster_than_its_mode_bound_is_a_check_4_finding(tmp_path, mode, person, trip_seq, leg_seq, prepare):
+    r = build_example(tmp_path)
+    if prepare:
+        prepare(r)
+    assert checks(r) == []
+    speed, _metres, _seconds = _leg_speed(r, person, trip_seq, leg_seq)
+    _set_bound(r, mode, speed * 0.999)  # the leg is just over its bound
+    found = chk.check_release(r, "engine")
+    hits = [f for f in found if f.table == "legs" and f.key == f"{person}/{trip_seq}/{leg_seq}"]
+    assert [f.check for f in found] == ["4"] * len(found), found
+    assert len(hits) == 1 and f"mode {mode}" in hits[0].message and "bound" in hits[0].message, found
+    _set_bound(r, mode, speed * 1.001)
+    assert not [f for f in chk.check_release(r, "engine") if f.table == "legs"
+                and f.key == f"{person}/{trip_seq}/{leg_seq}"]
+
+
+def test_a_leg_at_exactly_the_bound_passes(tmp_path):
+    import math
+    r = build_example(tmp_path)
+    _speed, metres, seconds = _leg_speed(r, B, 1, 1)
+    bound = metres / seconds
+    if bound * seconds < metres:  # the rule multiplies; nudge by one ulp if the division rounded down
+        bound = math.nextafter(bound, math.inf)
+    assert bound * seconds >= metres
+    _set_bound(r, 1, bound)
+    assert not [f for f in chk.check_release(r, "engine") if f.key == f"{B}/1/1"]
+
+
+def test_a_fallback_trip_is_exempt_from_the_speed_bound(tmp_path):
+    r = build_example(tmp_path)
+    _set_bound(r, 4, 0.001)
+    key = f"{B}/2/"
+    assert [f for f in chk.check_release(r, "engine") if f.check == "4" and f.table == "legs"
+            and f.key.startswith(key)]  # control: the same bound flags trip 2 while it is not a fallback
+    mutate(r, "trips", CITY, where(B, {"n_legs": "1", "fallback": "1"}, seq=2))
+    mutate(r, "legs", CITY, lambda rows: [x for x in rows if not (x["person_id"] == str(B)
+                                                                   and x["trip_seq"] == "2" and x["leg_seq"] != "1")])
+    mutate(r, "legs", CITY, where(B, {"mode": "4", "from_lon": "139.7752860", "from_lat": "35.6874920",
+                                      "to_lon": "139.7450000", "to_lat": "35.6850000"}, trip_seq=2, leg_seq=1))
+    assert not [f for f in chk.check_release(r, "engine") if f.table == "legs" and f.key.startswith(key)
+                and "bound" in f.message]
+
+
+def test_a_leg_of_a_mode_with_no_bound_is_a_check_4_finding(tmp_path):
+    r = build_example(tmp_path)
+    mutate(r, "trips", CITY, where(E, {"mode": "7"}, seq=1))
+    mutate(r, "legs", CITY, where(E, {"mode": "7"}, trip_seq=1, leg_seq=1))
+    found = [f for f in chk.check_release(r, "engine") if f.check == "4" and "no speed bound" in f.message]
+    assert [(f.table, f.key) for f in found] == [("legs", f"{E}/1/1")], found
+
+
+def test_an_age_over_the_bound_is_a_check_1_finding(tmp_path):
+    r = build_example(tmp_path)
+    mutate(r, "persons", CITY, only(A, age="106", age_class="85"))
+    found = chk.check_release(r, "engine")
+    assert [(f.check, f.table, f.key) for f in found] == [("1", "persons", str(A))], found
+    assert "106" in found[0].message and "max_age 105" in found[0].message
+    mutate(r, "persons", CITY, only(A, age="105", age_class="85"))
+    assert checks(r) == []
+
+
+def test_the_bounds_are_not_applied_to_a_routed_release(tmp_path):
+    r = build_example(tmp_path)
+    edit_facts(r, lambda facts: [facts["settings"].pop("max_age"), facts["settings"].pop("max_speed_mps")])
+    from tables_helpers import make_routed
+    make_routed(r)
+    assert not [f for f in chk.check_release(r, "engine") if "max_age" in f.message or "max_speed" in f.message]
+
+
+@pytest.mark.parametrize("name", ["max_age", "max_speed_mps"])
+def test_a_plain_release_without_a_bound_key_is_a_check_5_finding(tmp_path, name):
+    r = build_example(tmp_path)
+    edit_facts(r, lambda facts: facts["settings"].pop(name))
+    mutate(r, "persons", CITY, only(A, age="106", age_class="85"))  # the rule that reads it is not applied
+    found = chk.check_release(r, "engine")
+    five = [f for f in found if f.check == "5"]
+    assert len(five) == 1 and f"settings.{name}" in five[0].message, found
+    if name == "max_age":
+        assert [f for f in found if f.check == "1"] == []
+
+
+@pytest.mark.parametrize("bad", [0, -1.0, "4.25", None, True, float("inf")])
+def test_a_malformed_speed_bound_is_one_check_5_finding(tmp_path, bad):
+    r = build_example(tmp_path)
+    _set_bound(r, 2, bad)
+    found = chk.check_release(r, "engine")
+    five = [f for f in found if f.check == "5"]
+    assert len(five) == 1 and "max_speed_mps" in five[0].message and "2" in five[0].message, found
+
+
+def test_a_speed_bound_object_missing_a_mode_is_a_check_5_finding_for_that_mode(tmp_path):
+    r = build_example(tmp_path)
+    edit_facts(r, lambda facts: facts["settings"]["max_speed_mps"].pop("3"))
+    five = [f for f in chk.check_release(r, "engine") if f.check == "5"]
+    assert len(five) == 1 and "max_speed_mps" in five[0].message and "3" in five[0].message
+
+
+# ---- check 6: a failure limit that scales with the city's persons (Task 15) ------------------------------
+
+def _rate_facts(count, kept_persons, floor=25, rate=30, **extra):
+    """A run_facts.json dict for check 6 alone: one city, one reason with its floor and its rate."""
+    facts = {"counts": {CITY: {"failures": {"not_in_time": count}, "kept_persons": kept_persons}},
+             "limits": {"not_in_time": floor}, "limit_rates_per_100k": {"not_in_time": rate}}
+    facts.update(extra)
+    return facts
+
+
+def _check_6(facts):
+    findings = []
+    chk._check_failure_counts(facts, {CITY: "persons.csv"}, findings)
+    return findings
+
+
+@pytest.mark.parametrize("count,kept_persons,passes", [
+    (25, 100000, True), (30, 100000, True), (31, 100000, False),      # the rate rules: 30 per 100000 = 30
+    (25, 10000, True), (26, 10000, False),                            # the floor rules: 3 < 25
+    (94, 315369, True), (95, 315369, False),                          # 30 x 315369 / 100000 = 94.6
+])
+def test_a_rate_raises_the_limit_to_a_share_of_the_citys_persons(count, kept_persons, passes):
+    found = _check_6(_rate_facts(count, kept_persons))
+    assert (found == []) is passes
+    if not passes:
+        assert [(f.check, f.city, f.key) for f in found] == [("6", CITY, "not_in_time")]
+        message = found[0].message
+        for part in (str(count), "25", "30", str(kept_persons), "effective limit"):
+            assert part in message
+
+
+@pytest.mark.parametrize("rate", [-1, 1.5, "30", True, None])
+def test_a_rate_that_is_not_a_whole_number_of_0_or_more_is_check_6(rate):
+    found = _check_6(_rate_facts(1, 100000, rate=rate))
+    assert [f.check for f in found] == ["6"] and "rate" in found[0].message
+
+
+def test_a_rate_of_zero_leaves_the_floor_alone():
+    assert _check_6(_rate_facts(25, 100000, rate=0)) == []
+    assert len(_check_6(_rate_facts(26, 100000, rate=0))) == 1
+
+
+def test_a_rate_for_a_reason_with_no_limit_is_check_6():
+    facts = _rate_facts(0, 100000, limits={})
+    facts["counts"][CITY]["failures"] = {}
+    found = _check_6(facts)
+    assert [f.check for f in found] == ["6"] and "floor" in found[0].message
+
+
+@pytest.mark.parametrize("rates", [[], 30, "x", None])
+def test_limit_rates_that_are_not_a_json_object_are_check_6(rates):
+    found = _check_6(_rate_facts(0, 100000, limit_rates_per_100k=rates))
+    assert [f.check for f in found] == ["6"] and "limit_rates_per_100k" in found[0].message
+
+
+def test_a_release_without_limit_rates_is_checked_as_before(tmp_path):
+    facts = {"counts": {CITY: {"failures": {"not_in_time": 26}}}, "limits": {"not_in_time": 25}}
+    assert len(_check_6(facts)) == 1  # over its floor, as ever
+    facts["counts"][CITY]["failures"]["not_in_time"] = 25
+    assert _check_6(facts) == []      # no limit_rates_per_100k and no kept_persons: no finding
+    r = build_example(tmp_path)
+    assert "limit_rates_per_100k" not in json.loads((r / "run_facts.json").read_text(encoding="utf-8"))
+    assert checks(r) == []
+
+
+def _with_rate(kept_persons="omit"):
+    def edit(facts):
+        entry = {"failures": {"not_in_time": 1}}
+        if kept_persons != "omit":
+            entry["kept_persons"] = kept_persons
+        facts.update(counts={CITY: entry}, limits={"not_in_time": 25}, limit_rates_per_100k={"not_in_time": 30})
+    return edit
+
+
+def test_kept_persons_equal_to_the_persons_rows_passes_when_a_rate_applies(tmp_path):
+    r = build_example(tmp_path)
+    rows = len(next(iter(r.glob("persons/*/persons_*.csv"))).read_text(encoding="utf-8").splitlines()) - 1
+    edit_facts(r, _with_rate(rows))
+    assert checks(r) == []
+
+
+@pytest.mark.parametrize("kept_persons", ["omit", 0, 1000, -1, 2.0, "3", True])
+def test_kept_persons_that_is_not_the_persons_rows_is_check_6_when_a_rate_applies(tmp_path, kept_persons):
+    r = build_example(tmp_path)
+    edit_facts(r, _with_rate(kept_persons))
+    found = chk.check_release(r, "engine")
+    assert [f.check for f in found] == ["6"] and "kept_persons" in found[0].message
+
+
+def test_a_missing_kept_persons_is_no_finding_when_no_rate_is_in_the_release(tmp_path):
+    r = build_example(tmp_path)
+    edit_facts(r, lambda facts: facts.update(counts={CITY: {"failures": {"not_in_time": 1}}},
+                                             limits={"not_in_time": 25}))
+    assert checks(r) == []
+
+
+# ---- Task 15 fix round 1: check 6 fails closed on an unusable rate ---------------------------------------
+
+@pytest.mark.parametrize("rate,kept_persons", [(-1, 100000), ("30", 100000), (30, None), (30, -5), (30, "x")])
+def test_a_count_over_its_floor_is_judged_even_when_the_rate_or_kept_persons_is_unusable(rate, kept_persons):
+    found = _check_6(_rate_facts(26, kept_persons, rate=rate))
+    assert any("over its limit 25" in f.message for f in found)
+
+
+def test_a_count_over_its_floor_in_a_city_with_no_persons_file_is_judged_against_the_floor_alone():
+    facts = _rate_facts(50, 10000000)  # under the rate times a forged kept_persons: 30 x 10000000 / 100000
+    findings = []
+    chk._check_failure_counts(facts, {}, findings)  # no city has a persons file
+    assert any(f.key == "kept_persons" and "persons file" in f.message for f in findings)
+    assert any("over its limit 25" in f.message for f in findings)
+    facts["counts"][CITY]["failures"]["not_in_time"] = 25
+    findings = []
+    chk._check_failure_counts(facts, {}, findings)
+    assert [f.key for f in findings] == ["kept_persons"]
+
+
+def test_a_rate_end_to_end_through_check_release(tmp_path):
+    r = build_example(tmp_path)
+    rows = len(next(iter(r.glob("persons/*/persons_*.csv"))).read_text(encoding="utf-8").splitlines()) - 1
+
+    def set_count(count):
+        edit_facts(r, lambda facts: facts.update(
+            counts={CITY: {"failures": {"not_in_time": count}, "kept_persons": rows}},
+            limits={"not_in_time": 1}, limit_rates_per_100k={"not_in_time": 100000 * 5 // rows + 100000}))
+    # rate x rows / 100000 = 5 + rows, floor 1: effective limit is rows + 5
+    set_count(rows + 5)
+    assert checks(r) == []
+    set_count(rows + 6)
+    assert checks(r) == ["6"]
+    set_count(2)  # over the floor, under the effective limit
+    assert checks(r) == []

@@ -87,12 +87,22 @@ public class TripGenerator {
 	private final double MAX_SEARCH_STATAION_DISTANCE;
 	private final ModeMenu.Limits limits;
 	private final long maxTimeS;
+	private final long minStayS;
 	private final BusStops busStops;
 	private final double maxBusStopSearchDistance;
 	private final RailNetwork railNetwork;
 	private final RoadRouteIndex roadRoutes;
 	private final double roadSearchDistanceM;
 
+
+	/**
+	 * Earliest end of a stay that began at {@code stayStartS}: start plus min.stay, or 0 (no floor) when that would pass
+	 * 24:00, so the minimum never pushes a time past the end of the day.
+	 */
+	private long stayFloorS(long stayStartS) {
+		long floorS = stayStartS + minStayS;
+		return floorS <= DayClock.DAY_END_S ? floorS : 0L;
+	}
 
 	public TripGenerator(Country japan, ModeAccessor modeAcs, Properties prop) {
 		this(japan, modeAcs, prop, null, null, null);
@@ -127,6 +137,7 @@ public class TripGenerator {
 				? Double.parseDouble(prop.getProperty("max.station.search.distance", "5000")) : 5000;
 		this.limits = ModeMenu.resolveLimits(prop);
 		this.maxTimeS = DayClock.resolveMaxTimeS(prop);
+		this.minStayS = DayClock.resolveMinStayS(prop);
 		this.busStops = busStops;
 		if (busStops != null || (prop != null && prop.getProperty(BusStops.MAX_SEARCH_DISTANCE_KEY) != null)) {
 			this.maxBusStopSearchDistance = BusStops.resolveMaxSearchDistanceM(prop);
@@ -250,6 +261,24 @@ public class TripGenerator {
 		return best;
 	}
 
+	/**
+	 * Whether a bus can take a person between two points: true when no bus stops are loaded, or when both ends have a
+	 * stop within max.busstop.search.distance, the two stops differ, and each end is within max.walk.distance of its
+	 * stop. The main-mode bus and the bus legs to and from a station use this one test.
+	 */
+	private boolean busServes(GLonLat from, GLonLat to) {
+		if (busStops == null) {
+			return true;
+		}
+		GLonLat stop1 = busStops.nearest(from, maxBusStopSearchDistance);
+		GLonLat stop2 = busStops.nearest(to, maxBusStopSearchDistance);
+		return stop1 != null
+				&& stop2 != null
+				&& !DayClock.sameFormattedPoint(stop1, stop2)
+				&& DistanceUtils.distance(from, stop1) <= limits.maxWalkDistanceM()
+				&& DistanceUtils.distance(stop2, to) <= limits.maxWalkDistanceM();
+	}
+
 	private List<Double> lookupModeShares(
 			EPTCity cityType,
 			EGender gender,
@@ -279,6 +308,25 @@ public class TripGenerator {
 			this.to = to;
 			this.durS = durS;
 		}
+	}
+
+	/**
+	 * The longest straight-line trip of the round that starts with the trip into {@code acts.get(i)}: that
+	 * trip itself ({@code firstTripM}), then each following pair of planned activities up to and including the
+	 * first stay at home, or to the day's last activity when the round never returns. Planned activities only:
+	 * it does not predict dropped ones, and it draws no random number.
+	 */
+	private static double roundMaxDistance(List<ActivityRow> acts, int i, String gcode, double firstTripM) {
+		double max = firstTripM;
+		int j = i;
+		while (!"home".equals(acts.get(j).placeKind()) && j + 1 < acts.size()) {
+			ActivityRow a = acts.get(j);
+			ActivityRow b = acts.get(j + 1);
+			max = Math.max(max, DistanceUtils.distance(
+					new GLonLat(a.lon(), a.lat(), gcode), new GLonLat(b.lon(), b.lat(), gcode)));
+			j++;
+		}
+		return max;
 	}
 
 	/**
@@ -374,7 +422,8 @@ public class TripGenerator {
 					if (curPurpose == next.purpose()) {
 						continue;
 					}
-					long startS = Math.max(minTimeS, Math.max(0L, next.transitionS()));
+					long startS = Math.max(Math.max(minTimeS, Math.max(0L, next.transitionS())),
+							stayFloorS(curStartS));
 					boolean isHomeStay = DayClock.isTripHomeStay(next.purpose(), next.placeKind());
 					if (!isHomeStay && startS > DayClock.DAY_END_S) {
 						droppedCount++;
@@ -416,6 +465,9 @@ public class TripGenerator {
 				boolean leavesHome = "home".equals(curPlaceKind);
 				boolean reachesHome = "home".equals(next.placeKind());
 				boolean startsRound = !inRound || leavesHome;
+				double roundMaxDistanceM = startsRound
+						? roundMaxDistance(acts, i, gcode, distance)
+						: distance;
 				ModeOption fixedOpt = startsRound ? null : vehicleRule.fixed();
 				ModeOption parkedOpt = startsRound ? null : vehicleRule.parkedAtStation();
 				Node parkedStation = startsRound ? null : vehicleRule.parkedStation();
@@ -435,6 +487,9 @@ public class TripGenerator {
 				boolean fallbackLeftVehicle = false;
 				boolean noteRailNoNetworkRoute = false;
 				boolean noteBusClosed = false;
+				boolean noteRailParkedVehicle = false;
+				String noteRailGate = null;
+				int busStationLegsClosed = 0;
 				String noteRoadFallback = null;
 
 				if (fixedOpt != null) {
@@ -498,6 +553,10 @@ public class TripGenerator {
 									cityType, gender, tPurpose, age, accDist, gcode, failureCounts);
 							Set<ModeOption> farClosed = VehicleRule.closedForEnd(
 									VehicleRule.FAR_END_OPTIONS, Collections.emptySet());
+							if (!busServes(oll, st1)) {
+								farClosed.add(ModeOption.BUS);
+								busStationLegsClosed++;
+							}
 							try {
 								accAllowed = ModeMenu.allowed(
 										accRaw, person, household, farClosed, limits, accDist);
@@ -540,6 +599,7 @@ public class TripGenerator {
 						noteTripHomeFallback = true;
 						// The vehicle parked at the home station is not brought home by the fallback (design 6.2).
 						fallbackLeftVehicle = true;
+						noteRailParkedVehicle = true;
 						chosenMode = fb.mode();
 						chosenCarRole = fb.carRole();
 						chosenFallback = 1;
@@ -557,14 +617,9 @@ public class TripGenerator {
 					GLonLat busStop1 = null;
 					GLonLat busStop2 = null;
 					if (busStops != null) {
-						GLonLat rawStop1 = busStops.nearest(oll, maxBusStopSearchDistance);
-						GLonLat rawStop2 = busStops.nearest(dll, maxBusStopSearchDistance);
-						boolean busReachable = rawStop1 != null
-								&& rawStop2 != null
-								&& !DayClock.sameFormattedPoint(rawStop1, rawStop2)
-								&& DistanceUtils.distance(oll, rawStop1) <= limits.maxWalkDistanceM()
-								&& DistanceUtils.distance(rawStop2, dll) <= limits.maxWalkDistanceM();
-						if (busReachable) {
+						if (busServes(oll, dll)) {
+							GLonLat rawStop1 = busStops.nearest(oll, maxBusStopSearchDistance);
+							GLonLat rawStop2 = busStops.nearest(dll, maxBusStopSearchDistance);
 							busStop1 = new GLonLat(rawStop1.getLon(), rawStop1.getLat(), gcode);
 							busStop2 = new GLonLat(rawStop2.getLon(), rawStop2.getLat(), gcode);
 						} else {
@@ -582,8 +637,13 @@ public class TripGenerator {
 					boolean egrOnStation = false;
 					long dur2 = 0L;
 					boolean regularRailNoNetworkRoute = false;
+					boolean railOnMenu = mainRawShares.get(ModeOption.RAIL.ordinal()) > 0.0;
 					if (!stationsDiffer) {
 						mainClosed.add(ModeOption.RAIL);
+						if (railOnMenu) {
+							noteRailGate = (station1 == null || station2 == null)
+									? "rail_closed_no_station" : "rail_closed_same_station";
+						}
 					} else {
 						st1 = new GLonLat(station1.getLon(), station1.getLat(), gcode);
 						st2 = new GLonLat(station2.getLon(), station2.getLat(), gcode);
@@ -611,10 +671,13 @@ public class TripGenerator {
 					long dur1 = 0L;
 					long dur3 = 0L;
 					boolean emptyMenu = false;
+					if (railOnMenu && stationsDiffer) {
+						noteRailGate = "rail_open";
+					}
 
 					try {
 						List<Double> mainAllowed = ModeMenu.allowed(
-								mainRawShares, person, household, mainClosed, limits, distance);
+								mainRawShares, person, household, mainClosed, limits, distance, roundMaxDistanceM);
 						nextOption = modeAcs.getOption(Roulette.choice(mainAllowed, stream.nextDouble()));
 					} catch (Roulette.NoWeight noMainOption) {
 						emptyMenu = true;
@@ -639,9 +702,17 @@ public class TripGenerator {
 								? null
 								: lookupModeShares(cityType, gender, tPurpose, age, egrDist, gcode, failureCounts);
 						try {
+							if (!accOnStation && !busServes(oll, st1)) {
+								accClosed.add(ModeOption.BUS);
+								busStationLegsClosed++;
+							}
 							List<Double> accAllowed = accOnStation
 									? null
 									: ModeMenu.allowed(accRaw, person, household, accClosed, limits, accDist);
+							if (!egrOnStation && !busServes(st2, dll)) {
+								egrClosed.add(ModeOption.BUS);
+								busStationLegsClosed++;
+							}
 							List<Double> egrAllowed = egrOnStation
 									? null
 									: ModeMenu.allowed(egrRaw, person, household, egrClosed, limits, egrDist);
@@ -663,9 +734,10 @@ public class TripGenerator {
 											: (long) (egrDist / Speed.get(chosenEgrOpt.transport(), prop)));
 						} catch (Roulette.NoWeight railUnavailable) {
 							mainClosed.add(ModeOption.RAIL);
+							noteRailGate = "rail_closed_no_station_leg";
 							try {
 								List<Double> fallbackMainAllowed = ModeMenu.allowed(
-										mainRawShares, person, household, mainClosed, limits, distance);
+										mainRawShares, person, household, mainClosed, limits, distance, roundMaxDistanceM);
 								nextOption = modeAcs.getOption(
 										Roulette.choice(fallbackMainAllowed, stream.nextDouble()));
 							} catch (Roulette.NoWeight noRemainingOption) {
@@ -759,11 +831,15 @@ public class TripGenerator {
 					}
 				}
 
-				long plannedDep = next.transitionS() - travelTime;
-				long depS = Math.max(minTimeS, Math.max(0L, plannedDep));
-				// moved_later (design 6.2): a departure the previous arrival pushed later; starting at 0 under
-				// dep_s >= 0 is not a move. Judged before the first-train floor below, which is counted on its own.
-				boolean movedLater = depS > Math.max(0L, plannedDep);
+				// A trip departs at the Markov transition (the survey trip's departure) and arrives one travel time
+				// later. When the previous arrival is later than the transition, the departure is pushed to it.
+				long plannedDep = Math.max(0L, next.transitionS());
+				long depS = Math.max(Math.max(minTimeS, plannedDep), stayFloorS(curStartS));
+				// The stay lasts at least min.stay (decision D6); a stay that starts after 24:00 has no floor.
+				// moved_later (design 6.2): a departure the previous arrival or the minimum stay pushed later;
+				// starting at 0 under dep_s >= 0 is not a move. Judged before the first-train floor below, which is
+				// counted on its own.
+				boolean movedLater = depS > plannedDep;
 				// Design 6.2, as amended on 2026-12-09 (North): rail is on offer at any hour, and a rail trip chosen
 				// from the menu that would leave before train.service.start, the walk or ride to the station
 				// included, leaves at it and arrives late. A trip-home fallback is not floored (design 6.1).
@@ -817,6 +893,15 @@ public class TripGenerator {
 				}
 				if (noteBusClosed) {
 					failureCounts.note(gcode, "bus_closed", 1L);
+				}
+				if (noteRailGate != null) {
+					failureCounts.note(gcode, noteRailGate, 1L);
+				}
+				if (noteRailParkedVehicle) {
+					failureCounts.note(gcode, "rail_closed_parked_vehicle", 1L);
+				}
+				if (busStationLegsClosed > 0) {
+					failureCounts.note(gcode, "bus_station_leg_closed", (long) busStationLegsClosed);
 				}
 				if (noteRoadFallback != null) {
 					failureCounts.note(gcode, noteRoadFallback, 1L);

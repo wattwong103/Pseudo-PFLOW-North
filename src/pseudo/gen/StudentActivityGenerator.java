@@ -44,6 +44,8 @@ public class StudentActivityGenerator extends AbstractActivityGenerator {
 	private CensusODAccessor odAcs;
 	private SchoolRefAccessor schRefAcs;
 	private final double SCHOOL_MAX_DISTANCE;
+	/** True where the table set split students by age, so high school is in the student1 table. */
+	private final boolean student1IncludesHighSchool;
 
 	public StudentActivityGenerator(Country japan,
 				   Map<EMarkov,Map<EGender,MkChainAccessor>> mrkAcsMap,
@@ -59,20 +61,37 @@ public class StudentActivityGenerator extends AbstractActivityGenerator {
 				   CensusODAccessor odAcs,
 				   SchoolRefAccessor schRefAcs,
 				   Properties prop) {
+		this(japan, mrkAcsMap, mnlAcs, odAcs, schRefAcs, prop, false);
+	}
+
+	public StudentActivityGenerator(Country japan,
+				   Map<EMarkov,Map<EGender,MkChainAccessor>> mrkAcsMap,
+				   MNLParamAccessor mnlAcs,
+				   CensusODAccessor odAcs,
+				   SchoolRefAccessor schRefAcs,
+				   Properties prop,
+				   boolean student1IncludesHighSchool) {
 		super(japan, mnlAcs, mrkAcsMap, prop);
+		this.student1IncludesHighSchool = student1IncludesHighSchool;
 		this.odAcs = odAcs;
 		this.schRefAcs = schRefAcs;
 		this.SCHOOL_MAX_DISTANCE = prop != null
 				? Double.parseDouble(prop.getProperty("school.max.distance", "5000")) : 5000;
 	}
 	
-	private static EMarkov typeMarkovFor(ELabor labor) {
+	/** The table the generator reads for a labor code under this generator's setting. */
+	EMarkov markovFor(ELabor labor) {
+		return typeMarkovFor(labor, student1IncludesHighSchool);
+	}
+
+	static EMarkov typeMarkovFor(ELabor labor, boolean student1IncludesHighSchool) {
 		switch (labor) {
 		case PRE_SCHOOL:
 		case PRIMARY_SCHOOL:
 		case SECONDARY_SCHOOL:
 			return EMarkov.STUDENT1;
 		case HIGH_SCHOOL:
+			return student1IncludesHighSchool ? EMarkov.STUDENT1 : EMarkov.STUDENT2;
 		case JUNIOR_COLLEGE:
 		case COLLEGE:
 		default:
@@ -102,7 +121,7 @@ public class StudentActivityGenerator extends AbstractActivityGenerator {
 		GLonLat home = new GLonLat(hh.homeLon, hh.homeLat, gcode);
 		EGender gender = EGender.getType(pr.gender);
 		ELabor labor = ELabor.getType(in.laborToday());
-		EMarkov type = typeMarkovFor(labor);
+		EMarkov type = markovFor(labor);
 		MkChainAccessor mkAcs = mrkAcsMap.get(type).get(EGender.MALE);
 
 		List<GeneratedActivity> acts = new ArrayList<>();
@@ -200,7 +219,7 @@ public class StudentActivityGenerator extends AbstractActivityGenerator {
 		
 		
 		private EMarkov getTypeMarkov(ELabor labor) {
-			return typeMarkovFor(labor);
+			return typeMarkovFor(labor, false);
 		}
 		
 		private List<String> choiceCityWithSchools(ELabor labor, Set<String> names){

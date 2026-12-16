@@ -59,8 +59,11 @@ public class TripHomeFallbackTest {
 		p.setProperty("motorbike.age", "16");
 		p.setProperty("cycling.age", "6");
 		p.setProperty("max.walk.distance", "3000.0");
+		p.setProperty("max.bicycle.distance", "15000");
+		p.setProperty("max.motorbike.distance", "30000");
 		p.setProperty("train.service.start", "18000");
 		p.setProperty("max.time", "108000");
+		p.setProperty("min.stay", "0");
 		return p;
 	}
 
@@ -219,7 +222,7 @@ public class TripHomeFallbackTest {
 	}
 
 	@Test
-	public void fallback_row_has_one_leg_flag_1_and_no_route_m() {
+	public void the_trip_home_fallback_departs_at_the_transition() {
 		Properties prop = fallbackProps(null);
 		Stay s1 = new Stay(1, HOME_PT, "home", 0, 0L, 30000L);
 		Stay s2 = new Stay(2, WORK_PT, "work", 0, 31000L, 65000L);
@@ -243,8 +246,8 @@ public class TripHomeFallbackTest {
 
 		double dist = DistanceUtils.distance(WORK_PT, HOME_PT);
 		long expectedDur = Math.max(1L, (long) (dist / Speed.get(ETransport.TRAIN, prop)));
-		assertEquals(66000L, fb.arrS());
-		assertEquals(66000L - expectedDur, fb.depS());
+		assertEquals(66000L, fb.depS());
+		assertEquals(66000L + expectedDur, fb.arrS());
 
 		LegRow leg = fb.legs().get(0);
 		assertEquals(4, leg.mode());
@@ -442,7 +445,7 @@ public class TripHomeFallbackTest {
 	 */
 	@Test
 	public void a_fallback_that_breaks_a_hard_limit_names_the_limit() {
-		ModeMenu.Limits limits = new ModeMenu.Limits(18, 16, 6, 3000.0, 18000L);
+		ModeMenu.Limits limits = new ModeMenu.Limits(18, 16, 6, 3000.0, 15000.0, 30000.0, 18000L);
 		int walk = ETransport.WALK.getId();
 		int train = ETransport.TRAIN.getId();
 		int bus = ETransport.BUS.getId();

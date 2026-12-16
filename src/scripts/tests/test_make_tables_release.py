@@ -13,6 +13,13 @@ import pytest
 import run_tables_pipeline
 from make_tables_example import CITY, RUN_FACTS, write_example
 
+# The bounds of owner's decision D1 (engine speed / 3.6 * 1.02, four decimals; age 105). A plain release has no
+# default for any of them, so every fixture run carries them in its properties.
+BOUND_PROPS = (
+    "bound.max_age=105\nbound.max_speed_mps.1=1.36\nbound.max_speed_mps.2=4.25\n"
+    "bound.max_speed_mps.3=5.6667\nbound.max_speed_mps.4=9.0667\nbound.max_speed_mps.5=3.0317\n"
+)
+
 
 def _init_git_repo(path: Path) -> Path:
     path.mkdir(parents=True, exist_ok=True)
@@ -26,9 +33,14 @@ def _init_git_repo(path: Path) -> Path:
     res_dir = path / "src" / "main" / "resources"
     res_dir.mkdir(parents=True, exist_ok=True)
     (res_dir / "config.properties").write_text(
-        "max.time=108000\ndriving.age=18\nmotorbike.age=16\ncycling.age=6\nmax.walk.distance=3000.0\ntrain.service.start=18000\nroad.time=false" + "\n",
+        "max.time=108000\nmin.stay=0\ndriving.age=18\nmotorbike.age=16\ncycling.age=6\nmax.walk.distance=3000.0\ntrain.service.start=18000\nroad.time=false\n"
+        + BOUND_PROPS +
+        "legacy.stat.root=census\n",
         encoding="utf-8",
     )
+    # The start record names one household file per municipality of the run; the fixture run has one city.
+    (path / "census" / "kajiwara").mkdir(parents=True, exist_ok=True)
+    (path / "census" / "kajiwara" / f"{CITY}_households.csv").write_text("h1,h2\n1,2\n", encoding="utf-8")
     (res_dir / "v33_disclosures.json").write_text(
         json.dumps([{"id": "X1", "what": "fixture disclosure", "pr": "S2a"}], indent=2) + "\n",
         encoding="utf-8",
@@ -208,6 +220,8 @@ def test_a_good_run_folder_becomes_a_release_that_passes(tmp_path):
     assert isinstance(facts["disclosures"], list) and len(facts["disclosures"]) > 0
     assert facts["report"]["share_at_home_all_day"] == pytest.approx(0.2)
     assert facts["counts"][CITY]["count_unit"] == "kept_persons_unweighted"
+    # The expected cities come from the start record's household files, not from the files released.
+    assert facts["cities_expected"] == [CITY]
     # The classes fingerprint verified at build time is carried, for compare_tables_runs' provenance.
     start_facts = json.loads((run_dir / run_tables_pipeline.START_FILE).read_text(encoding="utf-8"))
     assert facts["classes_sha256"] == start_facts["classes_sha256"]
@@ -427,12 +441,14 @@ def test_config_local_and_pflow_home_and_root_fallback_populate_input_hashes(tmp
     res_dir = repo / "src" / "main" / "resources"
     (res_dir / "config.properties").write_text(
         "max.time=108000\n"
+        "min.stay=0\n"
         "driving.age=18\n"
         "motorbike.age=16\n"
         "cycling.age=6\n"
         "max.walk.distance=3000.0\n"
         "train.service.start=18000\n"
         "road.time=false\n"
+        + BOUND_PROPS +
         "legacy.stat.root=${PFLOW_HOME}/data/census/\n"
         "api.tls.trustStore=${PFLOW_HOME}/certs/relay.p12\n",
         encoding="utf-8",
@@ -886,16 +902,20 @@ def test_input_hashes_bound_to_start_refuse_post_start_changes(tmp_path, monkeyp
     census_dir.mkdir(parents=True)
     labor_csv = census_dir / "pre_labor_rate.csv"
     labor_csv.write_text("col1,col2\n1,2\n", encoding="utf-8")
+    (census_dir / "kajiwara").mkdir()
+    (census_dir / "kajiwara" / f"{CITY}_households.csv").write_text("h1,h2\n1,2\n", encoding="utf-8")
 
     res_dir = repo / "src" / "main" / "resources"
     (res_dir / "config.properties").write_text(
         "max.time=108000\n"
+        "min.stay=0\n"
         "driving.age=18\n"
         "motorbike.age=16\n"
         "cycling.age=6\n"
         "max.walk.distance=3000.0\n"
         "train.service.start=18000\n"
         "road.time=false\n"
+        + BOUND_PROPS +
         "legacy.stat.root=${PFLOW_HOME}/data/census/\n",
         encoding="utf-8",
     )
@@ -1190,3 +1210,185 @@ def test_report_only_refuses_a_dest_root_inside_dropbox_and_help_says_it_is_a_fu
     help_text = re.sub(r"(?<=\w)- (?=\w)", "-", " ".join(capsys.readouterr().out.split()))
     assert "full copy of the person-level tables" in help_text
     assert "Dropbox" in help_text
+
+
+def test_release_run_facts_carries_classpath_jars(tmp_path):
+    repo = _init_git_repo(tmp_path / "repo_jars")
+    run_dir = _assemble_run_folder_from_example(tmp_path, repo, "run_jars")
+    start_path = run_dir / run_tables_pipeline.START_FILE
+    start = json.loads(start_path.read_text(encoding="utf-8"))
+    jars = [{"name": "dep-a.jar", "sha256": "a" * 64}, {"name": "dep-b.jar", "sha256": "b" * 64}]
+    start["classpath_jars"] = jars
+    start_path.write_text(json.dumps(start, indent=2) + "\n", encoding="utf-8")
+    rel = make_tables_release.build(
+        run_dir, 1, "plain", tmp_path / "out", "v3.3-plain-20261207-jars-s50", repo=repo
+    )
+    facts = json.loads((rel / "run_facts.json").read_text(encoding="utf-8"))
+    assert facts["classpath_jars"] == jars
+
+    # A start record without a valid list is refused.
+    bad = _assemble_run_folder_from_example(tmp_path, repo, "run_jars_bad")
+    bad_path = bad / run_tables_pipeline.START_FILE
+    data = json.loads(bad_path.read_text(encoding="utf-8"))
+    data["classpath_jars"] = [{"name": "x.jar"}]
+    bad_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="classpath_jars"):
+        make_tables_release.build(
+            bad, 1, "plain", tmp_path / "out", "v3.3-plain-20261207-jarb-s50", repo=repo
+        )
+
+
+def _repo_with_census(tmp_path: Path, kajiwara_files: list[str]) -> Path:
+    """A fixture repo whose committed census folder holds exactly these household files."""
+    repo = _init_git_repo(tmp_path / "repo_census")
+    kaj = repo / "census" / "kajiwara"
+    shutil.rmtree(kaj, ignore_errors=True)
+    if kajiwara_files:
+        kaj.mkdir(parents=True)
+        for name in kajiwara_files:
+            (kaj / name).write_text("h1,h2\n1,2\n", encoding="utf-8")
+    else:
+        (repo / "census").mkdir(exist_ok=True)
+        (repo / "census" / "pre_labor_rate.csv").write_text("a,b\n1,2\n", encoding="utf-8")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "census"], cwd=repo, check=True, capture_output=True)
+    return repo
+
+
+def test_cities_expected_is_the_sorted_set_of_household_file_prefixes():
+    inputs = {
+        "census/kajiwara/13102_b.csv": "x",
+        "census/kajiwara/13101_a.csv": "x",
+        "census/kajiwara/13101_second.csv": "x",
+        "census/pre_labor_rate.csv": "x",
+    }
+    assert make_tables_release._expected_cities(inputs) == ["13101", "13102"]
+
+
+@pytest.mark.parametrize("bad_name", ["notes.csv", "1310_a.csv", "13101.csv", "1310x_a.csv"])
+def test_a_household_file_without_a_municipality_code_is_refused(tmp_path, bad_name):
+    repo = _repo_with_census(tmp_path, ["13101_a.csv", bad_name])
+    run_dir = _assemble_run_folder_from_example(tmp_path, repo, "run_badname")
+    with pytest.raises(ValueError, match=re.escape(f"census/kajiwara/{bad_name}")):
+        make_tables_release.build(
+            run_dir, 1, "plain", tmp_path / "out", "v3.3-plain-20261207-bad-s50", repo=repo
+        )
+    assert not (tmp_path / "out" / "v3.3-plain-20261207-bad-s50").exists()
+
+
+def test_a_start_record_with_no_household_file_is_refused(tmp_path):
+    repo = _repo_with_census(tmp_path, [])
+    run_dir = _assemble_run_folder_from_example(tmp_path, repo, "run_nohh")
+    with pytest.raises(ValueError, match="census/kajiwara"):
+        make_tables_release.build(
+            run_dir, 1, "plain", tmp_path / "out", "v3.3-plain-20261207-nohh-s50", repo=repo
+        )
+    assert not (tmp_path / "out" / "v3.3-plain-20261207-nohh-s50").exists()
+
+
+@pytest.mark.parametrize("bad_name", ["１３１０１_a.csv", "١٣١٠١_a.csv", "13101_sub/a.csv"])
+def test_a_household_file_name_with_non_ascii_digits_or_a_slash_is_refused(bad_name):
+    # Only ASCII digits make a municipality code, and the name is a file name: no '/' in it.
+    with pytest.raises(ValueError, match="five-digit municipality code"):
+        make_tables_release._expected_cities({f"census/kajiwara/{bad_name}": "x"})
+
+
+# ---- Task 2: the bounds a plain release is checked against (owner's decision D1) ------------------------------
+
+_GOOD_BOUNDS = {
+    "bound.max_age": "105", "bound.max_speed_mps.1": "1.36", "bound.max_speed_mps.2": "4.25",
+    "bound.max_speed_mps.3": "5.6667", "bound.max_speed_mps.4": "9.0667", "bound.max_speed_mps.5": "3.0317",
+}
+
+
+def test_a_good_build_writes_the_bounds_into_run_facts_settings(tmp_path):
+    repo = _init_git_repo(tmp_path / "repo")
+    run_dir = _assemble_run_folder_from_example(tmp_path, repo, "run_bounds")
+    rel = make_tables_release.build(run_dir, 1, "plain", tmp_path / "out", "v3.3-plain-20261207-bnd-s50", repo=repo)
+    facts = json.loads((rel / "run_facts.json").read_text(encoding="utf-8"))
+    assert facts["settings"]["max_age"] == 105
+    assert facts["settings"]["max_speed_mps"] == {"1": 1.36, "2": 4.25, "3": 5.6667, "4": 9.0667, "5": 3.0317}
+    assert facts["settings"]["resolved"]["bound.max_age"] == "105"  # the raw keys stay, like any setting
+    assert not any(key.startswith("bound.") for key in facts["limits"])  # check 6 reads limits as failure counts
+
+
+@pytest.mark.parametrize("missing", sorted(_GOOD_BOUNDS))
+def test_a_plain_build_without_a_bound_key_is_refused_naming_the_key(missing):
+    props = {k: v for k, v in _GOOD_BOUNDS.items() if k != missing}
+    with pytest.raises(ValueError, match=re.escape(missing)):
+        make_tables_release._build_settings(props, "plain")
+    make_tables_release._build_settings(props, "routed")  # a routed release does not need them
+
+
+def test_a_plain_build_with_an_unknown_bound_key_is_refused():
+    with pytest.raises(ValueError, match=re.escape("bound.max_speed_mps.7")):
+        make_tables_release._build_settings({**_GOOD_BOUNDS, "bound.max_speed_mps.7": "9"}, "plain")
+    with pytest.raises(ValueError, match=re.escape("bound.speed")):
+        make_tables_release._build_settings({**_GOOD_BOUNDS, "bound.speed": "9"}, "plain")
+
+
+@pytest.mark.parametrize("key,value", [
+    ("bound.max_speed_mps.2", "0"), ("bound.max_speed_mps.2", "-1"), ("bound.max_speed_mps.2", "fast"),
+    ("bound.max_speed_mps.2", "nan"), ("bound.max_speed_mps.2", "inf"),
+    ("bound.max_age", "105.5"), ("bound.max_age", "-1"), ("bound.max_age", "old"),
+])
+def test_a_plain_build_with_a_malformed_bound_is_refused_naming_the_key(key, value):
+    with pytest.raises(ValueError, match=re.escape(key)):
+        make_tables_release._build_settings({**_GOOD_BOUNDS, key: value}, "plain")
+
+
+def test_a_build_through_build_refuses_a_malformed_bound_and_leaves_no_folder(tmp_path):
+    repo = _init_git_repo(tmp_path / "repo")
+    run_dir = _assemble_run_folder_from_example(tmp_path, repo, "run_badbound",
+                                                extra_props={"bound.max_age": "abc"})
+    with pytest.raises(ValueError, match=re.escape("bound.max_age")):
+        make_tables_release.build(run_dir, 1, "plain", tmp_path / "out", "v3.3-plain-20261207-bb-s50", repo=repo)
+    assert not (tmp_path / "out" / "v3.3-plain-20261207-bb-s50").exists()
+
+
+def test_a_limit_rate_setting_lands_in_run_facts_beside_the_limits_not_in_them(tmp_path):
+    """Task 15: limit_rate.<reason> is a whole number per 100,000 kept persons; limit.<reason> stays its floor."""
+    props = {**_GOOD_BOUNDS, "limit.not_in_time": "25", "limit_rate.not_in_time": "30"}
+    _settings, limits, rates, _zero = make_tables_release._build_settings(props, "plain")
+    assert limits == {"not_in_time": 25} and rates == {"not_in_time": 30}
+    with pytest.raises(ValueError, match=re.escape("limit_rate.not_in_time")):
+        make_tables_release._build_settings({**props, "limit_rate.not_in_time": "3.5"}, "plain")
+
+    repo = _init_git_repo(tmp_path / "repo_rate")
+    dest = tmp_path / "out"
+    with_rate = _assemble_run_folder_from_example(
+        tmp_path, repo, "run_rate", extra_props={"limit.not_in_time": "25", "limit_rate.not_in_time": "30"})
+    rel = make_tables_release.build(with_rate, 1, "plain", dest, "v3.3-plain-20261207-rate-s50", repo=repo)
+    facts = json.loads((rel / "run_facts.json").read_text(encoding="utf-8"))
+    assert facts["limit_rates_per_100k"] == {"not_in_time": 30}
+    assert facts["limits"] == {"not_in_time": 25}
+    assert chk.check_release(rel, "engine") == []
+
+    no_rate = _assemble_run_folder_from_example(tmp_path, repo, "run_no_rate")
+    rel2 = make_tables_release.build(no_rate, 1, "plain", dest, "v3.3-plain-20261207-norate-s50", repo=repo)
+    facts2 = json.loads((rel2 / "run_facts.json").read_text(encoding="utf-8"))
+    assert facts2["limit_rates_per_100k"] == {}
+
+
+def test_each_citys_counts_carry_its_kept_persons_as_the_persons_rows(tmp_path):
+    repo = _init_git_repo(tmp_path / "repo_kept")
+    run_dir = _assemble_run_folder_from_example(tmp_path, repo, "run_kept")
+    rel = make_tables_release.build(run_dir, 1, "plain", tmp_path / "out", "v3.3-plain-20261207-kept-s50", repo=repo)
+    facts = json.loads((rel / "run_facts.json").read_text(encoding="utf-8"))
+    persons_file = next(rel.glob("persons/*/persons_*.csv"))
+    rows = len(persons_file.read_text(encoding="utf-8").splitlines()) - 1
+    assert rows > 0 and facts["counts"][CITY]["kept_persons"] == rows
+    assert isinstance(facts["counts"][CITY]["kept_persons"], int)
+
+
+def test_persons_rows_counts_rows_as_the_checker_reads_the_file(tmp_path):
+    """Task 15 fix round 1: a line separator splitlines() honours but the checker does not (here a lone carriage return)
+    must not add a row; a trailing blank line is a row for both."""
+    folder = tmp_path / "persons" / "13"
+    folder.mkdir(parents=True)
+    (folder / "persons_13101.csv").write_bytes(b"h\na\nb\rc\n\n")
+    (folder / "persons_13102.csv").write_text("h\n", encoding="utf-8")
+    rows = make_tables_release._persons_rows(tmp_path / "persons")
+    for city, text in (("13101", "h\na\nb\rc\n\n"), ("13102", "h\n")):
+        assert rows[city] == len(text[:-1].split("\n")) - 1
+    assert rows == {"13101": 3, "13102": 0}

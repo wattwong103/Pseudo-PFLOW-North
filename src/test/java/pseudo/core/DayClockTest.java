@@ -93,6 +93,8 @@ public class DayClockTest {
 		p.setProperty("numThreads", "1");
 		p.setProperty("speed.bus", "11.0");
 		p.setProperty("max.walk.distance", "3000.0");
+		p.setProperty("max.bicycle.distance", "15000");
+		p.setProperty("max.motorbike.distance", "30000");
 		p.setProperty("max.station.search.distance", "5000.0");
 		p.setProperty("max.busstop.search.distance", "500.0");
 		p.setProperty("driving.age", "18");
@@ -100,6 +102,7 @@ public class DayClockTest {
 		p.setProperty("cycling.age", "6");
 		p.setProperty("train.service.start", "18000");
 		p.setProperty("max.time", "108000");
+		p.setProperty("min.stay", "0");
 		return p;
 	}
 
@@ -378,9 +381,10 @@ public class DayClockTest {
 	@Test
 	public void only_the_last_trip_may_pass_midnight(@TempDir Path tmp) throws IOException {
 		// Case A, through TripGenerator (S3 fix round, job C item 5; replaces a direct DayClock.settle case whose
-		// expected 88800 came from the dropped stay's stale Shop -> Home duration). Home -> Work arrives at 85900;
-		// Work -> Shop is pushed to depart at 85900 and would arrive after 86400, so Shop is dropped; the trip home
-		// is built from Work, pushed to depart at 85900, and keeps its true arrival after midnight.
+		// expected 88800 came from the dropped stay's stale Shop -> Home duration). Home -> Work departs at its
+		// transition 85500 and arrives inside the day; Work -> Shop is pushed to depart at that arrival and would
+		// arrive after 86400, so Shop is dropped; the trip home is built from Work, pushed to depart at the arrival
+		// at Work (its transition 86000 is earlier), and keeps its true arrival after midnight.
 		ModeAccessor driverOnly = writeUniformModeTable(tmp.resolve("drv_midnight.csv"), 0, 0, 1.0, 0, 0, 0, 0);
 		Path runDir = tmp.resolve("run_last_trip_midnight");
 		Files.createDirectories(runDir);
@@ -394,9 +398,11 @@ public class DayClockTest {
 		double carMps = pseudo.res.Speed.get(pseudo.res.ETransport.CAR, p);
 		long tWorkShop = (long) (jp.ac.ut.csis.pflow.geom2.DistanceUtils.distance(WORK, shopFar) / carMps);
 		long tWorkHome = (long) (jp.ac.ut.csis.pflow.geom2.DistanceUtils.distance(WORK, HOME) / carMps);
-		assertTrue(85900L + tWorkShop > 86400L, "Work -> Shop must miss midnight");
-		assertTrue(86300L - tWorkHome < 85900L && 85900L + tWorkHome > 86400L,
-				"the trip home must be pushed to 85900 and pass midnight");
+		long arrWork = 85500L + tWorkHome; // Home -> Work has the same length as Work -> Home
+		assertTrue(arrWork < 86400L, "Home -> Work must arrive inside the day");
+		assertTrue(arrWork + tWorkShop > 86400L, "Work -> Shop must miss midnight");
+		assertTrue(86000L < arrWork && arrWork + tWorkHome > 86400L,
+				"the trip home must be pushed to the arrival at Work and pass midnight");
 
 		PersonsTableAccessor.writeHouseholds(rf.householdsFile(GCODE), List.of(
 				new HouseholdRow("13101_1", GCODE, 139.7400000, 35.6800000, 16, 1, 1)));
@@ -408,17 +414,18 @@ public class DayClockTest {
 				rf.daysInFile(1L, GCODE),
 				List.of(new PersonDayInput(PID, 21, 0, List.of(
 						new ActivityRow(PID, 1, 0L, 1, 139.7400000, 35.6800000, "home", 0),
-						new ActivityRow(PID, 2, 85900L, 2, 139.7800000, 35.6800000, "work", 0),
-						new ActivityRow(PID, 3, 86000L, 100, 139.8500000, 35.7200000, "shop", 0),
-						new ActivityRow(PID, 4, 86300L, 1, 139.7400000, 35.6800000, "home", 0)))));
+						new ActivityRow(PID, 2, 85500L, 2, 139.7800000, 35.6800000, "work", 0),
+						new ActivityRow(PID, 3, 85800L, 100, 139.8500000, 35.7200000, "shop", 0),
+						new ActivityRow(PID, 4, 86000L, 1, 139.7400000, 35.6800000, "home", 0)))));
 
 		TripGenerator.PlainRunResult runRes = TripGenerator.generatePlain(rf, p, 1L, country, driverOnly, -1);
 		assertEquals(1L, runRes.failureCounts().failureCount(GCODE, "not_in_time"));
 		List<String[]> trips = readCsvRows(rf.plainTablesDir(1L).resolve("trips/13/trips_13101.csv"));
 		assertEquals(2, trips.size());
-		assertEquals("85900", trips.get(0)[5]); // Home -> Work, inside the day
-		assertEquals("85900", trips.get(1)[4]); // Work -> Home departs at the arrival at Work
-		assertEquals(Long.toString(85900L + tWorkHome), trips.get(1)[5]); // its own Work -> Home time
+		assertEquals("85500", trips.get(0)[4]); // Home -> Work departs at its transition
+		assertEquals(Long.toString(arrWork), trips.get(0)[5]); // and arrives inside the day
+		assertEquals(Long.toString(arrWork), trips.get(1)[4]); // Work -> Home departs at the arrival at Work
+		assertEquals(Long.toString(arrWork + tWorkHome), trips.get(1)[5]); // its own Work -> Home time
 		List<String[]> legs = readCsvRows(rf.plainTablesDir(1L).resolve("legs/13/legs_13101.csv"));
 		assertEquals("139.7800000", legs.get(1)[5]); // the trip home leaves from Work
 		List<String[]> days = readCsvRows(rf.plainTablesDir(1L).resolve("days/13/days_13101.csv"));
@@ -502,13 +509,9 @@ public class DayClockTest {
 		}
 
 		// 2. End-to-end through TripGenerator: note day_ends_away == 1, not_in_time == 0, dropped_activities == 0!
-		// Trip 1 (Home -> Work, ~907m walk ~680s): transition_s = 85720 -> dep = 85040, arr = 85720.
-		// Wait: make Trip 1 arrive at exactly 86400! E.g. Trip 0->1 (Home -> Shop, ~3.63 km walk = ~2720s, transition_s = 85000 -> dep = 82280, arr = 85000),
-		// Trip 1->2 (Shop -> Work, ~3.63 km walk = ~2720s, transition_s = 85500 -> planned dep = 82780 < 85000 -> shifted to dep = 85000, arr = 87720 > 86400 -> wait, that drops Work!).
-		// Instead: Shop arrives at 85000; Shop -> Work is ~1.866 km walk? Let's pick exact distance so arr == 86400,
-		// OR Trip 1 arrives at 86399 and Trip 2 (Work -> Shop2, 10m = 1s) departs at 86399 and arrives at 86400!
-		// YES!! Trip 1 arrives at 86399 (transition_s = 86399); Trip 2 (10m = 1s, transition_s = 86399 -> planned dep 86398 < 86399 -> shifted to dep 86399, arr 86400 <= 86400!);
-		// Then Trip 3 (Shop2 -> Home, transition_s = 86399) has minDepS = 86400 >= 86400 -> trip home departs at 86400 -> NOT MADE, day_ends_away!
+		// A trip departs at its transition: the trip home has transition_s = 86400, so it would depart at 24:00 and
+		// is not made. Home -> Work (transition 85000) arrives inside the day, Work -> Shop2 (10 m) is pushed to the
+		// arrival at Work and arrives inside the day too, so the day ends away at Shop2 with nothing dropped.
 		ModeAccessor driverOnly = writeUniformModeTable(tmp.resolve("drv.csv"), 0, 0, 1.0, 0, 0, 0, 0);
 		Path runDir = tmp.resolve("run_ends_away");
 		Files.createDirectories(runDir);
@@ -529,9 +532,9 @@ public class DayClockTest {
 				rf.daysInFile(1L, GCODE),
 				List.of(new PersonDayInput(PID, 21, 0, List.of(
 						new ActivityRow(PID, 1, 0L, 1, 139.7400000, 35.6800000, "home", 0),
-						new ActivityRow(PID, 2, 86399L, 2, 139.7500000, 35.6800000, "work", 0),
-						new ActivityRow(PID, 3, 86399L, 100, 139.7500200, 35.6800000, "shop", 0),
-						new ActivityRow(PID, 4, 86399L, 1, 139.7400000, 35.6800000, "home", 0)))));
+						new ActivityRow(PID, 2, 85000L, 2, 139.7500000, 35.6800000, "work", 0),
+						new ActivityRow(PID, 3, 85100L, 100, 139.7500200, 35.6800000, "shop", 0),
+						new ActivityRow(PID, 4, 86400L, 1, 139.7400000, 35.6800000, "home", 0)))));
 
 		TripGenerator.PlainRunResult runRes =
 				TripGenerator.generatePlain(rf, p, 1L, country, driverOnly, -1);
@@ -541,6 +544,34 @@ public class DayClockTest {
 		List<String[]> days = readCsvRows(rf.plainTablesDir(1L).resolve("days/13/days_13101.csv"));
 		assertEquals("-1", days.get(0)[2]);
 		assertEquals("0", days.get(0)[3]);
+	}
+
+	@Test
+	public void min_stay_must_be_a_whole_number_of_seconds_from_0_to_3600() {
+		for (String bad : new String[]{null, "", "-1", "3601", "abc", "1.5"}) {
+			Properties p = new Properties();
+			if (bad != null) {
+				p.setProperty("min.stay", bad);
+			}
+			RuntimeException ex = assertThrows(RuntimeException.class, () -> DayClock.resolveMinStayS(p));
+			assertTrue(ex.getMessage() != null && ex.getMessage().contains("min.stay"),
+					"Expected error naming min.stay for value " + bad + ", got: " + ex.getMessage());
+		}
+		assertThrows(RuntimeException.class, () -> DayClock.resolveMinStayS(null));
+		for (String good : new String[]{"0", "300", " 3600 "}) {
+			Properties p = new Properties();
+			p.setProperty("min.stay", good);
+			assertEquals(Long.parseLong(good.trim()), DayClock.resolveMinStayS(p));
+		}
+	}
+
+	@Test
+	public void a_run_without_min_stay_stops_naming_the_key() {
+		Properties p = plainProps(Paths.get("unused"));
+		p.remove("min.stay");
+		RuntimeException ex = assertThrows(RuntimeException.class,
+				() -> new TripGenerator(new Country(), null, p));
+		assertTrue(ex.getMessage() != null && ex.getMessage().contains("min.stay"), ex.getMessage());
 	}
 
 	@Test
@@ -599,6 +630,7 @@ public class DayClockTest {
 		prop.setProperty("bike.13", "0.194");
 		prop.setProperty("school.max.distance", "5000");
 		prop.setProperty("pref.13", "markov/fixture");
+		prop.setProperty("student1.includes.high_school.markov/fixture", "false");
 		prop.setProperty("numThreads", "2");
 
 		RunFolder rf = RunFolder.open(prop);
@@ -691,12 +723,13 @@ public class DayClockTest {
 				rf.activitiesFile(1L, GCODE),
 				rf.daysInFile(1L, GCODE),
 				List.of(
-						// Planned departure 100 - tHA < 0: starts at 0 under dep_s >= 0; not a move.
+						// The trip departs at its transition 100, after the day's start: not a move.
 						new PersonDayInput(pClamp, 21, 0, List.of(
 								new ActivityRow(pClamp, 1, 0L, 1, 139.7400000, 35.6800000, "home", 0),
 								new ActivityRow(pClamp, 2, 100L, 100, 139.7500000, 35.6800000, "shop", 0),
 								new ActivityRow(pClamp, 3, 60000L, 1, 139.7400000, 35.6800000, "home", 0))),
-						// A -> B planned at 30100 - tAB, before the arrival at A (30000): moved later, counted.
+						// H -> A departs at 30000 and arrives at 30000 + tHA, after the transition of B (30100):
+						// A -> B is pushed to that arrival, moved later, counted.
 						new PersonDayInput(pOverrun, 21, 0, List.of(
 								new ActivityRow(pOverrun, 1, 0L, 1, 139.7400000, 35.6800000, "home", 0),
 								new ActivityRow(pOverrun, 2, 30000L, 100, 139.7500000, 35.6800000, "shop", 0),
@@ -718,20 +751,20 @@ public class DayClockTest {
 		List<String[]> trips = readCsvRows(rf.plainTablesDir(1L).resolve("trips/13/trips_13101.csv"));
 		List<String[]> clamp = trips.stream().filter(r -> r[0].equals(Long.toString(pClamp)))
 				.collect(Collectors.toList());
-		assertEquals("0", clamp.get(0)[4]);
-		assertEquals(Long.toString(tHA), clamp.get(0)[5]);
+		assertEquals("100", clamp.get(0)[4]);
+		assertEquals(Long.toString(100L + tHA), clamp.get(0)[5]);
 		for (long pid : new long[]{pOverrun, pSamePoint}) {
 			List<String[]> rows = trips.stream().filter(r -> r[0].equals(Long.toString(pid)))
 					.collect(Collectors.toList());
-			assertEquals(Long.toString(30000L - tHA), rows.get(0)[4]);
-			assertEquals("30000", rows.get(0)[5]);
-			assertEquals("30000", rows.get(1)[4], "A -> B departs at the arrival at A, not at 30100 - tAB");
-			assertEquals(Long.toString(30000L + tAB), rows.get(1)[5]);
+			assertEquals("30000", rows.get(0)[4]);
+			assertEquals(Long.toString(30000L + tHA), rows.get(0)[5]);
+			assertEquals(Long.toString(30000L + tHA), rows.get(1)[4], "A -> B departs at the arrival at A, not at 30100");
+			assertEquals(Long.toString(30000L + tHA + tAB), rows.get(1)[5]);
 		}
 		List<String[]> stays = readCsvRows(rf.plainTablesDir(1L).resolve("stays/13/stays_13101.csv"));
 		List<String[]> samePointStays = stays.stream().filter(r -> r[0].equals(Long.toString(pSamePoint)))
 				.collect(Collectors.toList());
-		assertEquals(Long.toString(30000L + tAB), samePointStays.get(2)[8], "the restaurant stay shrinks to zero");
-		assertEquals(Long.toString(30000L + tAB), samePointStays.get(3)[7], "the shop stay at B starts at the arrival");
+		assertEquals(Long.toString(30000L + tHA + tAB), samePointStays.get(2)[8], "the restaurant stay shrinks to zero");
+		assertEquals(Long.toString(30000L + tHA + tAB), samePointStays.get(3)[7], "the shop stay at B starts at the arrival");
 	}
 }

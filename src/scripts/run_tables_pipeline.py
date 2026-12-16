@@ -13,6 +13,8 @@ every config layer against those protected trees (write keys at, inside or conta
 keys at or inside); and refuses a run directory that already holds run_facts.start.json.
 Pure stdlib.
 """
+# The scripts here keep a shebang without the executable bit (EXE001), as check_tables_release.py does.
+# ruff: noqa: EXE001
 from __future__ import annotations
 
 import argparse
@@ -290,9 +292,14 @@ def _detect_java_version(java_bin: str) -> str:
             check=False,
         )
         combined = (res.stderr or "") + "\n" + (res.stdout or "")
-        for line in combined.splitlines():
-            if line.strip():
-                return line.strip()
+        lines = [line.strip() for line in combined.splitlines() if line.strip()]
+        # `java -version` prints a "Picked up JAVA_TOOL_OPTIONS" banner first when that variable is set; the
+        # version is the line that holds 'version "'.
+        for line in lines:
+            if 'version "' in line:
+                return line
+        if lines:
+            return lines[0]
     except OSError:
         pass
     return "unknown"
@@ -383,28 +390,106 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+_ROAD_PREFS_PREFIX = "road.prefs."
+_RAIL_FILE_NAME = "railnetwork.tsv"
+
+
+def _engine_dir(
+    props: dict[str, str], key: str, default_name: str, input_dir: Path, repo: Path | None
+) -> tuple[Path, bool]:
+    """The folder TripGenerator.resolveBusStopDir / resolveNetworkDir picks: the setting, else
+    <inputDir>/<default_name> when that is a folder, else <inputDir>/../<default_name> when that is, else
+    <inputDir>/<default_name>. Returns (folder, configured)."""
+    raw = props.get(key)
+    if raw and raw.strip():
+        return _resolve_prop_path(raw.strip(), repo), True
+    under_input = input_dir / default_name
+    if under_input.is_dir():
+        return under_input, False
+    beside = input_dir.parent / default_name
+    if input_dir.parent != input_dir and beside.is_dir():
+        return beside, False
+    return under_input, False
+
+
+def _pref_code(raw: str, context: str) -> str:
+    """Two-digit prefecture code as RoadNetworks.parsePrefCode / formatPref read it (1..47)."""
+    try:
+        code = int(raw.strip())
+    except ValueError:
+        raise ValueError(f"Invalid prefecture code {raw!r} in {context} (expected 1..47)") from None
+    if not 1 <= code <= 47:
+        raise ValueError(f"Prefecture code out of range 1..47 in {context}: {code}")
+    return f"{code:02d}"
+
+
+def _road_neighbours(home: str, props: dict[str, str]) -> list[str]:
+    """RoadNetworks.neighbours: the codes in road.prefs.<home>, or [home] when no such setting exists."""
+    code = int(home)
+    raw = None
+    for key in (f"{_ROAD_PREFS_PREFIX}{home}", f"{_ROAD_PREFS_PREFIX}{code}"):
+        if key in props:
+            raw = props[key]
+            break
+    if raw is None:
+        return [home]
+    if not raw.strip():
+        raise ValueError(f"Setting {_ROAD_PREFS_PREFIX}{home} must not be empty")
+    seen: dict[str, None] = {}
+    for tok in raw.split(","):
+        seen[_pref_code(tok, f"{_ROAD_PREFS_PREFIX}{home}")] = None
+    return list(seen)
+
+
+def _run_home_prefectures(props: dict[str, str], prefecture: int | None) -> list[str]:
+    """The prefectures whose cities the trip step runs: the run's prefecture, else every prefecture that has a
+    road.prefs.<pref> setting (the activities files, which name the cities, do not exist when a run starts)."""
+    if prefecture is not None:
+        return [f"{int(prefecture):02d}"]
+    homes: dict[str, None] = {}
+    for key in props:
+        if key.startswith(_ROAD_PREFS_PREFIX):
+            homes[_pref_code(key[len(_ROAD_PREFS_PREFIX):], key)] = None
+    return sorted(homes)
+
+
+def _road_time_enabled(props: dict[str, str]) -> bool:
+    raw = props.get("road.time")
+    if raw is None or not raw.strip():
+        return False
+    lower = raw.strip().lower()
+    if lower not in ("true", "false"):
+        raise ValueError(f"Setting road.time must be 'true' or 'false', got {raw!r}")
+    return lower == "true"
+
+
 def collect_input_hashes(
-    repo_props: dict[str, str], repo: Path | None = None
+    repo_props: dict[str, str], repo: Path | None = None, prefecture: int | None = None
 ) -> dict[str, str]:
-    """Hash input tables and household files from repo/run layered config (with ${PFLOW_HOME} expanded)."""
+    """Hash the files the run reads, from repo/run layered config (with ${PFLOW_HOME} expanded): the census
+    rate and household tables, every non-dot file under inputDir, the rail network file, the bus-stop archives
+    of the run's prefectures (and of their neighbours when present) and, when road.time is true, the drm road
+    files. A configured census or input folder that is not a folder stops the run, as does a file the trip step
+    would stop on."""
     hashes: dict[str, str] = {}
     census_raw = repo_props.get("v33.census.root") or repo_props.get("legacy.stat.root")
     if census_raw and census_raw.strip():
         census_dir = _resolve_prop_path(census_raw, repo)
-        if census_dir.is_dir():
-            for rate_name in (
-                "pre_labor_rate.csv",
-                "pre_holiday_rate.csv",
-                "pre_enrollment_rate.csv",
-            ):
-                p = census_dir / rate_name
-                if p.is_file():
-                    hashes[f"census/{rate_name}"] = _sha256_file(p)
-            kaj = census_dir / "kajiwara"
-            if kaj.is_dir():
-                for p in sorted(kaj.iterdir()):
-                    if p.is_file() and p.name.endswith(".csv"):
-                        hashes[f"census/kajiwara/{p.name}"] = _sha256_file(p)
+        if not census_dir.is_dir():
+            raise ValueError(f"Census directory does not exist: {census_dir}")
+        for rate_name in (
+            "pre_labor_rate.csv",
+            "pre_holiday_rate.csv",
+            "pre_enrollment_rate.csv",
+        ):
+            p = census_dir / rate_name
+            if p.is_file():
+                hashes[f"census/{rate_name}"] = _sha256_file(p)
+        kaj = census_dir / "kajiwara"
+        if kaj.is_dir():
+            for p in sorted(kaj.iterdir()):
+                if p.is_file() and p.name.endswith(".csv"):
+                    hashes[f"census/kajiwara/{p.name}"] = _sha256_file(p)
 
     input_raw = repo_props.get("inputDir")
     input_dir: Path | None = None
@@ -415,12 +500,67 @@ def collect_input_hashes(
         if root_raw and root_raw.strip():
             input_dir = _resolve_prop_path(root_raw, repo) / "processing"
 
-    if input_dir is not None and input_dir.is_dir():
+    if input_dir is not None:
+        if not input_dir.is_dir():
+            raise ValueError(f"Input directory does not exist: {input_dir}")
         for p in sorted(input_dir.rglob("*")):
-            if p.is_file():
+            if p.is_file() and not p.name.startswith("."):
                 rel = p.relative_to(input_dir).as_posix()
                 hashes[f"input/{rel}"] = _sha256_file(p)
+        _hash_trip_step_files(repo_props, repo, input_dir, prefecture, hashes)
     return dict(sorted(hashes.items()))
+
+
+def _hash_trip_step_files(
+    props: dict[str, str],
+    repo: Path | None,
+    input_dir: Path,
+    prefecture: int | None,
+    hashes: dict[str, str],
+) -> None:
+    """Add the network/ and bus_stop/ keys the trip step (TripGenerator.runFullPlain) reads for this run."""
+    homes = _run_home_prefectures(props, prefecture)
+    road_time = _road_time_enabled(props)
+    net_dir, net_configured = _engine_dir(props, "networkDir", "network", input_dir, repo)
+    bus_dir, bus_configured = _engine_dir(props, "busStopDir", "bus_stop", input_dir, repo)
+    if not homes and (road_time or bus_dir.is_dir()):
+        what = "road and bus-stop inputs" if road_time else "bus-stop inputs"
+        raise ValueError(
+            f"The {what} cannot be pinned: the run's prefectures are unknown. Give the run's prefecture "
+            f"(--prefecture) or set a road.prefs.<pref> setting"
+        )
+
+    if net_dir.is_dir():
+        rail = net_dir / _RAIL_FILE_NAME
+        if not rail.is_file():
+            raise ValueError(f"Missing rail network file: {rail}")
+        hashes[f"network/{_RAIL_FILE_NAME}"] = _sha256_file(rail)
+        if road_time:
+            road_prefs: dict[str, None] = {}
+            for home in homes:
+                for code in _road_neighbours(home, props):
+                    road_prefs[code] = None
+            for code in sorted(road_prefs):
+                drm = net_dir / f"drm_{code}.tsv"
+                if not drm.is_file():
+                    raise ValueError(f"Missing road network file: {drm}")
+                hashes[f"network/drm_{code}.tsv"] = _sha256_file(drm)
+    elif net_configured or road_time:
+        raise ValueError(f"Network directory does not exist: {net_dir}")
+
+    if bus_dir.is_dir():
+        for home in homes:
+            zip_path = bus_dir / f"P11-22_{home}_GML.zip"
+            if not zip_path.is_file():
+                raise ValueError(f"Missing bus-stop file: {zip_path}")
+            hashes[f"bus_stop/{zip_path.name}"] = _sha256_file(zip_path)
+        for home in homes:
+            for code in _road_neighbours(home, props):
+                zip_path = bus_dir / f"P11-22_{code}_GML.zip"
+                if code not in homes and zip_path.is_file():
+                    hashes[f"bus_stop/{zip_path.name}"] = _sha256_file(zip_path)
+    elif bus_configured:
+        raise ValueError(f"Bus-stop directory does not exist: {bus_dir}")
 
 
 _IO_REPARSE_TAG_MOUNT_POINT = 0xA0000003
@@ -444,7 +584,8 @@ EARLY_STEP_CLASSES = (
 # Settings that only the plain trip step reads. Differences are listed under reused.trip_settings_changed.
 # Readers:
 #   TripGenerator: busStopDir, networkDir, max.station.search.distance, max.walk.distance;
-#   ModeMenu: driving.age, motorbike.age, cycling.age, max.walk.distance; DayClock: max.time;
+#   ModeMenu: driving.age, motorbike.age, cycling.age, max.walk.distance, max.bicycle.distance,
+#   max.motorbike.distance; DayClock: max.time, min.stay;
 #   BusStops: max.busstop.search.distance; RoadRouteIndex: road.time, road.search.distance;
 #   RoadNetworks: road.prefs.<pref>; Speed: speed.bus. RailNetwork reads no setting.
 # Not listed although the trip step reads them, because steps 1-3 read them too: inputDir, root, run.number,
@@ -453,10 +594,13 @@ TRIP_STEP_ONLY_SETTING_KEYS = frozenset({
     "busStopDir",
     "cycling.age",
     "driving.age",
+    "max.bicycle.distance",
     "max.busstop.search.distance",
+    "max.motorbike.distance",
     "max.station.search.distance",
     "max.time",
     "max.walk.distance",
+    "min.stay",
     "motorbike.age",
     "networkDir",
     "road.search.distance",
@@ -464,15 +608,19 @@ TRIP_STEP_ONLY_SETTING_KEYS = frozenset({
     "speed.bus",
 })
 TRIP_STEP_ONLY_SETTING_PREFIXES = ("road.prefs.",)
-# Settings no engine step acts on, only the release: limit.<reason> is read by make_tables_release._build_settings
-# into run_facts.limits, which check 6 of check_tables_release holds each municipality's failure counts to.
+# Settings no engine step acts on, only the release: limit.<reason> and limit_rate.<reason> are read by
+# make_tables_release._build_settings into run_facts.limits and run_facts.limit_rates_per_100k, which check 6 of
+# check_tables_release holds each municipality's failure counts to;
+# zero.transit.reason.<city> is read there into run_facts.zero_transit_reasons, which check 6 holds a city with
+# no rail or bus trips to; bound.max_age and bound.max_speed_mps.<mode> are read there into settings.max_age and
+# settings.max_speed_mps, which the checker holds a plain release's persons and legs to.
 # (ActivityGenerator copies every setting into runProp, but reads runProp only by name, never a limit.* key.) A
 # release refused by check 6 can then be redone from a --reuse-from start with other limits (gate 14f9aac,
 # finding 1). Differences are not listed under reused: the release records the new run's own limits. Every key of
 # the new run is one SETTING_KEY_RE allows (_prepare_pipeline_properties refuses any other first), so a key this
 # exempts cannot write any other setting into the new run's pipeline.properties; and the source's file must read
 # back as the settings it holds (_validate_and_collect_reuse_from).
-RELEASE_ONLY_SETTING_PREFIXES = ("limit.",)
+RELEASE_ONLY_SETTING_PREFIXES = ("limit.", "limit_rate.", "zero.transit.reason.", "bound.")
 # Set by this launcher for each run folder, so it always differs between two run folders.
 RUN_FOLDER_SETTING_KEYS = frozenset({"v33.run.dir"})
 
@@ -780,6 +928,10 @@ def _changed_src_files(repo: Path, src_commit: str, cur_commit: str, label: str)
     )
 
 
+def _reuse_ignores_input_key(key: str) -> bool:
+    return key.startswith(("network/", "bus_stop/")) or key.rsplit("/", 1)[-1].startswith(".")
+
+
 def _validate_and_collect_reuse_from(
     reuse_from: Path,
     run_dir: Path,
@@ -939,7 +1091,7 @@ def _validate_and_collect_reuse_from(
         raise ValueError(
             f"Refusing --reuse-from: setting {key} differs between reuse_from "
             f"({_shown_setting_value(key, s_norm)}) and current run ({_shown_setting_value(key, c_norm)}); "
-            f"only settings the trip step alone reads, and limit.<reason>, may differ"
+            f"only settings the trip step alone reads, limit.<reason> and zero.transit.reason.<city> may differ"
         )
 
     src_inputs = src_facts.get("input_sha256")
@@ -947,10 +1099,14 @@ def _validate_and_collect_reuse_from(
         isinstance(k, str) and isinstance(v, str) for k, v in src_inputs.items()
     ):
         raise ValueError(f"{src_start_path} is missing a valid input_sha256 mapping")
-    if current_inputs != src_inputs:
-        for key in sorted(set(src_inputs) | set(current_inputs)):
-            s_val = src_inputs.get(key)
-            c_val = current_inputs.get(key)
+    # Only the trip step reads the network and bus-stop files, and no step reads a dot file (an older record
+    # may hold one, such as input/.DS_Store), so a difference in those keys does not make a source unusable.
+    cmp_src = {k: v for k, v in src_inputs.items() if not _reuse_ignores_input_key(k)}
+    cmp_cur = {k: v for k, v in current_inputs.items() if not _reuse_ignores_input_key(k)}
+    if cmp_cur != cmp_src:
+        for key in sorted(set(cmp_src) | set(cmp_cur)):
+            s_val = cmp_src.get(key)
+            c_val = cmp_cur.get(key)
             if s_val != c_val:
                 raise ValueError(
                     f"Refusing --reuse-from: input file {key} differs between reuse_from "
@@ -1313,7 +1469,7 @@ def _start_impl(
     )
     facts["classpath_jars"] = fingerprint_classpath_jars(resolved_cp)
     props_bytes = _serialize_properties(merged_props)
-    input_sha256 = collect_input_hashes(merged_props, repo=repo)
+    input_sha256 = collect_input_hashes(merged_props, repo=repo, prefecture=prefecture)
 
     reuse_payloads: list[tuple[str, bytes, str]] = []
     if reuse_from is not None:
@@ -1511,18 +1667,19 @@ def _escape_prop_val(val: str) -> str:
 
 
 # A key is written to pipeline.properties as it is, so it must read back as itself in Java's Properties.load and
-# in parse_properties_file: letters, digits, '.', '_' and '-' only, as every key in config.properties is. A key
+# in parse_properties_file: letters, digits, '.', '_', '-' and '/' only, as every key in config.properties is
+# ('/' because a per-table-set key ends in the table set's name, such as markov/tokyo2018). A key
 # that decodes to a line break, a separator, whitespace or a backslash would be written as other settings than
 # the ones compared and recorded: limit.no_destination\=5\nschool.max.distance=3000 is one exempt limit.* key
 # to the --reuse-from comparison and two lines in the file (Codex review of PR #46).
-SETTING_KEY_RE = re.compile(r"[A-Za-z0-9._-]+")
+SETTING_KEY_RE = re.compile(r"[A-Za-z0-9._/-]+")
 
 
 def _check_setting_keys(props: dict[str, str], layer: str) -> None:
     for key in props:
         if not SETTING_KEY_RE.fullmatch(key):
             raise ValueError(
-                f"Refusing setting key {key!r} from {layer}: a key may hold only letters, digits, '.', '_' and '-'"
+                f"Refusing setting key {key!r} from {layer}: a key may hold only letters, digits, '.', '_', '-' and '/'"
             )
 
 
@@ -2019,7 +2176,7 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help=(
             "existing V3.3 run folder whose step 1-3 outputs are copied and reused; its settings must match "
-            "this run's, except those only the trip step reads and limit.<reason>"
+            "this run's, except those only the trip step reads, limit.<reason> and zero.transit.reason.<city>"
         ),
     )
     parser.add_argument(

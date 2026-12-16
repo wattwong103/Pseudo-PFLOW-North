@@ -12,6 +12,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Properties;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
@@ -70,6 +71,8 @@ public class RailNetworkTest {
 		p.setProperty("run.number", "1");
 		p.setProperty("numThreads", "2");
 		p.setProperty("max.walk.distance", "3000");
+		p.setProperty("max.bicycle.distance", "15000");
+		p.setProperty("max.motorbike.distance", "30000");
 		p.setProperty("max.station.search.distance", "5000");
 		p.setProperty("max.busstop.search.distance", "500.0");
 		p.setProperty("driving.age", "18");
@@ -78,6 +81,7 @@ public class RailNetworkTest {
 		p.setProperty("train.service.start", "18000");
 		p.setProperty("speed.bus", "11.0");
 		p.setProperty("max.time", "108000");
+		p.setProperty("min.stay", "0");
 		return p;
 	}
 
@@ -301,5 +305,181 @@ public class RailNetworkTest {
 		long durS = Long.parseLong(railLeg[10]) - Long.parseLong(railLeg[9]);
 		long expectedChordDur = (long) (DistanceUtils.distance(st1, st2) / Speed.get(ETransport.TRAIN, prop));
 		assertEquals(expectedChordDur, durS);
+	}
+
+	// ---- Task 5: rail legs are measured on the rail file's own station points ----
+
+	private static final double[] ORIGIN = {139.7000000, 35.6600000};
+
+	/** Point {@code m} metres east of {@code p} (west when negative), by the same distance the code uses. */
+	private static double[] east(double[] p, double m) {
+		double lo = 0.0;
+		double hi = 0.1;
+		for (int i = 0; i < 80; i++) {
+			double mid = 0.5 * (lo + hi);
+			if (DistanceUtils.distance(p[0], p[1], p[0] + mid, p[1]) < Math.abs(m)) {
+				lo = mid;
+			} else {
+				hi = mid;
+			}
+		}
+		return new double[]{p[0] + Math.signum(m) * hi, p[1]};
+	}
+
+	/** Point {@code m} metres north of {@code p}. */
+	private static double[] north(double[] p, double m) {
+		double lo = 0.0;
+		double hi = 0.1;
+		for (int i = 0; i < 80; i++) {
+			double mid = 0.5 * (lo + hi);
+			if (DistanceUtils.distance(p[0], p[1], p[0], p[1] + mid) < m) {
+				lo = mid;
+			} else {
+				hi = mid;
+			}
+		}
+		return new double[]{p[0], p[1] + hi};
+	}
+
+	private static String railRow(String gid, String src, String tgt, double len, double[] p0, double[] p1) {
+		return String.format(Locale.ROOT,
+				"%s\t%s\t%s\t%.3f\t%.10f\t%.10f\t%.10f\t%.10f\tLINESTRING (%.10f %.10f, %.10f %.10f)\n",
+				gid, src, tgt, len, p0[0], p0[1], p1[0], p1[1], p0[0], p0[1], p1[0], p1[1]);
+	}
+
+	private static RailNetwork loadRows(Path dir, String... rows) throws IOException {
+		Path file = dir.resolve("rail9.tsv");
+		Files.writeString(file, String.join("", rows), StandardCharsets.UTF_8);
+		return RailNetwork.load(file);
+	}
+
+	private static Node station(String id, double[] p) {
+		return new Node(id, p[0], p[1]);
+	}
+
+	/** Id X has two points: p (end of line A-X) and q, 300 m east of p (start of line X-C, which runs north). */
+	private static double[][] clusterLayout() {
+		double[] p = ORIGIN;
+		double[] a = east(p, -1000.0);
+		double[] q = east(p, 300.0);
+		double[] c = north(q, 1000.0);
+		return new double[][]{a, p, q, c};
+	}
+
+	@Test
+	public void two_points_of_one_id_are_two_nodes(@TempDir Path tmp) throws IOException {
+		double[][] l = clusterLayout();
+		RailNetwork rail = loadRows(tmp,
+				railRow("1", "A", "X", 1000.0, l[0], l[1]),
+				railRow("2", "X", "C", 1000.0, l[2], l[3]));
+		Double d = rail.distance(station("SA", l[0]), station("SC", l[3]));
+		assertNotNull(d);
+		assertEquals(2300.0, d.doubleValue(), 1.0);
+	}
+
+	@Test
+	public void track_between_two_points_of_one_id_counts(@TempDir Path tmp) throws IOException {
+		double[][] l = clusterLayout();
+		RailNetwork rail = loadRows(tmp,
+				railRow("1", "A", "X", 1000.0, l[0], l[1]),
+				railRow("2", "X", "X", 250.0, l[1], l[2]),
+				railRow("3", "X", "C", 1000.0, l[2], l[3]));
+		Double d = rail.distance(station("SA", l[0]), station("SC", l[3]));
+		assertNotNull(d);
+		assertEquals(2250.0, d.doubleValue(), 1.0);
+	}
+
+	@Test
+	public void distance_adds_the_station_to_point_stretches(@TempDir Path tmp) throws IOException {
+		double[] a = ORIGIN;
+		double[] b = east(a, 1000.0);
+		double[] c = east(b, 1000.0);
+		RailNetwork rail = loadRows(tmp,
+				railRow("1", "A", "B", 1000.0, a, b),
+				railRow("2", "B", "C", 1000.0, b, c));
+		Double d = rail.distance(station("S1", east(a, -200.0)), station("S2", east(c, 300.0)));
+		assertNotNull(d);
+		assertEquals(2500.0, d.doubleValue(), 1.0);
+	}
+
+	@Test
+	public void distance_is_never_under_the_straight_line(@TempDir Path tmp) throws IOException {
+		double[] a = ORIGIN;
+		double[] b = east(a, 2900.0);
+		RailNetwork rail = loadRows(tmp, railRow("1", "A", "B", 1000.0, a, b));
+		Node s1 = station("S1", a);
+		Node s2 = station("S2", b);
+		Double d = rail.distance(s1, s2);
+		assertNotNull(d);
+		assertTrue(d.doubleValue() >= 2899.0, "Expected at least 2,900 m, got " + d);
+		assertTrue(d.doubleValue() >= DistanceUtils.distance(s1, s2) - 1e-9,
+				"Expected at least the straight line, got " + d);
+	}
+
+	@Test
+	public void two_stations_on_one_point_still_give_null(@TempDir Path tmp) throws IOException {
+		double[] a = ORIGIN;
+		double[] b = east(a, 1000.0);
+		RailNetwork rail = loadRows(tmp, railRow("1", "A", "B", 1000.0, a, b));
+		assertNull(rail.distance(station("S1", a), station("S2", east(a, 10.0))));
+	}
+
+	@Test
+	public void the_cache_does_not_leak_one_stations_stretch_to_another(@TempDir Path tmp) throws IOException {
+		double[] a = ORIGIN;
+		double[] b = east(a, 1000.0);
+		double[] c = east(b, 1000.0);
+		RailNetwork rail = loadRows(tmp,
+				railRow("1", "A", "B", 1000.0, a, b),
+				railRow("2", "B", "C", 1000.0, b, c));
+		Double onPoints = rail.distance(station("S1", a), station("S2", c));
+		Double beyond = rail.distance(station("S3", east(a, -200.0)), station("S4", east(c, 300.0)));
+		Double onPointsAgain = rail.distance(station("S1", a), station("S2", c));
+		assertNotNull(onPoints);
+		assertNotNull(beyond);
+		assertEquals(2000.0, onPoints.doubleValue(), 1.0);
+		assertEquals(2500.0, beyond.doubleValue(), 1.0);
+		assertEquals(onPoints, onPointsAgain);
+		assertEquals(1, rail.cachedPairCount());
+	}
+
+	@Test
+	public void a_row_whose_ends_are_one_point_is_skipped(@TempDir Path tmp) throws IOException {
+		double[] a = ORIGIN;
+		double[] b = east(a, 1000.0);
+		double[] far = north(east(a, 5000.0), 5000.0);
+		RailNetwork rail = loadRows(tmp,
+				railRow("1", "A", "B", 1000.0, a, b),
+				railRow("2", "S", "S", 500.0, far, far));
+		Double d = rail.distance(station("S1", a), station("S2", b));
+		assertNotNull(d);
+		assertEquals(1000.0, d.doubleValue(), 1e-6);
+	}
+
+	@Test
+	public void points_within_one_metre_are_one_point(@TempDir Path tmp) throws IOException {
+		double[] a = ORIGIN;
+		double[] p = east(a, 1000.0);
+		double[] pNear = east(p, 0.5);
+		double[] c = east(p, 1000.0);
+		RailNetwork rail = loadRows(tmp,
+				railRow("1", "A", "X", 1000.0, a, p),
+				railRow("2", "X", "C", 1000.0, pNear, c));
+		assertEquals(3, rail.nodeCount());
+		Double d = rail.distance(station("S1", a), station("S2", c));
+		assertNotNull(d);
+		assertEquals(2000.0, d.doubleValue(), 1.0);
+	}
+
+	@Test
+	public void a_station_resolves_to_its_nearest_point_of_a_cluster(@TempDir Path tmp) throws IOException {
+		double[][] l = clusterLayout();
+		RailNetwork rail = loadRows(tmp,
+				railRow("1", "A", "X", 1000.0, l[0], l[1]),
+				railRow("2", "X", "C", 1000.0, l[2], l[3]));
+		// 10 m east of q: q is the nearest point of X, p is 310 m away.
+		Double d = rail.distance(station("S1", east(l[2], 10.0)), station("SC", l[3]));
+		assertNotNull(d);
+		assertEquals(1010.0, d.doubleValue(), 1.0);
 	}
 }

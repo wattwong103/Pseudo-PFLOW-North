@@ -28,6 +28,8 @@ CHECKS
      release is read; the release folder itself may be a link);
      run_facts.json names the layout, and has converted_from exactly when the profile is converted;
      trip_step is "plain" or "routed" under the engine profile and "converted" under the converted one;
+     under the engine profile cities_expected is a non-empty list of five-digit municipality codes, each with
+     a persons file, and no city has files without being in it;
      schema.json and codes.json equal the bundled ones (of the profile); each table folder holds only <table>/<pref>/<table>_<city>.csv; households, persons, days, stays, trips
      and legs exist for every city (trips and legs may hold a header alone); offers exists, for every
      city, exactly when trip_step is "routed"; a file that cannot be read is a finding; each file is UTF-8 with LF line ends and no byte-order mark, has the schema's header, and
@@ -35,7 +37,8 @@ CHECKS
      persons.car_access and persons.bicycle are 0 or 1 where filled;
      persons.anchor_gcode is empty exactly when anchor_type is empty and a 5-digit code otherwise;
      gcode is the file's city; age_class is the class of the age; rows are sorted by key, keys unique;
-     MANIFEST.sha256 lists every other file with its true hash.
+     MANIFEST.sha256 lists every other file with its true hash. On the plain step no person is older than
+     settings.max_age.
   2  Ids join inside a city: persons and households, households' member counts, one days row per person,
      stays, trips and days rows of listed persons, legs and offers rows of listed trips.
   3  Every person has stays numbered 1..n; the first is home (purpose 1) at the household's home point.
@@ -63,13 +66,18 @@ CHECKS
      fallback trip, and, in a plain release, on every trip unless settings.road_routes_used is true (spec
      4.2: until enhancement 8 is in; check 5 reads the setting, and where it is missing or not a boolean
      this rule is not applied).
+     Speed: on the plain step every leg of a trip that is not a fallback satisfies
+     straight distance <= bound * (arr_s - dep_s + 1), the bound being settings.max_speed_mps of the leg's
+     mode (1 to 5; check 5 reads the setting); a leg of mode 7 has no bound and is a finding.
      Profile converted runs only the part of spec 7.3: at most one trip leaves a stay; from_seq and to_seq
      name stays k and k + 1; n_legs 1 and one legs row per trip; straight_m within 1 m; fallback 0 (a
      value other than 0 or 1 is reported as such, 1 as a fallback a converted release cannot hold). It
      reads no settings.max_time_s.
   5  Modes and the hard limits of spec 6.2, read from settings (driving_age, motorbike_age, cycling_age,
      max_walk_m; train_service_start_s on the plain step), a missing one being a finding; on the plain
-     step also road_routes_used, a JSON boolean (true or false), for the route_m rule of check 4. Trip and leg
+     step also road_routes_used, a JSON boolean (true or false), for the route_m rule of check 4, and max_age
+     (a whole number) and max_speed_mps (an object of positive numbers for modes "1" to "5"), for the age rule
+     of check 1 and the speed rule of check 4; each missing or malformed one is a finding. Trip and leg
      modes are in 1, 2, 3, 4, 5, 7; car_role is filled exactly on car, and a car trip's leg carries the
      trip's. On a trip that is not a fallback, and on its legs: driver needs car_access 1 and the driving
      age; passenger needs another member of the household with a car; motorbike the motorbike age; bicycle
@@ -87,7 +95,9 @@ CHECKS
      old row, so its mode is the row's). No car_role rule, no limit, no round, and no setting is read.
   6  Every city with a persons file has counts.<city>.failures, a JSON object; every failure count and every
      limit of limits is a whole number of 0 or more; each failure count is at most its limit (a reason with
-     no limit is a finding); in a routed release, a city with trips has some by rail, bus or community bus,
+     no limit is a finding), or, for a reason with a rate in limit_rates_per_100k, at most the larger of the limit
+     (its floor) and rate x the city's kept persons / 100000 (each rate a whole number of 0 or more with a floor;
+     counts.<city>.kept_persons then equals the rows of the city's persons file); in a plain or routed release, a city with trips has some by rail, bus or community bus,
      or a reason in zero_transit_reasons.
   7  Weights: for every simulated group of population with a population, at least one person kept, kept
      equal to the group's persons rows, and every weight population / kept within one part in a million;
@@ -163,6 +173,9 @@ WALK, BICYCLE, CAR, TRAIN = 1, 2, 3, 4
 LIMIT_SETTINGS = {"driving_age": True, "motorbike_age": True, "cycling_age": True, "max_walk_m": False}
 TRAIN_START_SETTING = "train_service_start_s"  # read on the plain step only: the routed step has timetables
 ROAD_ROUTES_SETTING = "road_routes_used"  # plain step only: true when route_m holds road-route lengths (spec 4.2)
+MAX_AGE_SETTING = "max_age"  # plain step only: no person is older (check 1)
+MAX_SPEED_SETTING = "max_speed_mps"  # plain step only: object, mode "1".."5" -> metres per second (check 4)
+SPEED_BOUND_MODES = (1, 2, 3, 4, 5)  # modes that have a speed bound; mode 7 (community bus) has none
 PLAIN_STEP = "plain"
 MANIFEST_PEOPLE_LINE = re.compile(r"[0-9a-f]{64}  ((?:households|persons)/.+)")  # the lines check 8 compares
 WEIGHT_TOLERANCE = 1e-6  # one part in a million (spec 4.4, check 7)
@@ -241,18 +254,24 @@ def check_release(release_dir: Path, profile: str, same_people_as: Path | None =
         max_time_s = _setting(facts, "max_time_s", "4", findings) if engine else None
         limits = _limit_settings(facts, findings) if engine else None
         road_routes_used = limits[ROAD_ROUTES_SETTING] if engine else None  # read by the route_m rule of check 4
+        max_age, speed_bounds = _bound_settings(facts, findings) if engine else (None, None)
         groups = _population_groups(facts, findings) if engine else None
         if engine:
             _check_failure_counts(facts, files.get("persons", {}), findings)
+        rates = _limit_rates(facts)
         cities = sorted(set().union(*files.values()))
+        if engine:
+            _check_expected_cities(facts, files.get("persons", {}), cities, findings)
         for city in cities:
             data = _read_city(city, files, required, schema["tables"], codes, findings)
             if data is None:
                 continue
             _check_ids_join(city, data, findings)
             _check_first_stay(city, data, findings)
-            _check_days(city, data, profile, trip_step, max_time_s, road_routes_used, findings)
+            _check_ages(city, data, max_age, findings)
+            _check_days(city, data, profile, trip_step, max_time_s, road_routes_used, speed_bounds, findings)
             if engine:
+                _check_kept_persons(city, data, facts, rates, findings)
                 _check_modes(city, data, limits, findings)
                 _check_transit_trips(city, data, facts, findings)
                 _check_weights(city, data, groups, findings)
@@ -267,6 +286,27 @@ def check_release(release_dir: Path, profile: str, same_people_as: Path | None =
         # (a stat refused on an unreadable release folder, say), so a bad release still never raises.
         findings.append(Finding("1", "", "", "", f"the release cannot be read: {exc}; later checks skipped"))
     return findings
+
+
+def _check_expected_cities(facts, person_cities, cities, findings: list) -> None:
+    """Engine profile: run_facts.json names the municipalities the run was set to simulate (cities_expected,
+    from the start record), and the release's files agree: each has a persons file, and no city has files
+    that the record does not name. A missing or malformed list is a finding, so a release cannot hide a
+    lost city by leaving the list out."""
+    def bad(city, message):
+        findings.append(Finding("1", "", city, RUN_FACTS, message))
+
+    if not isinstance(facts, dict):
+        return  # run_facts.json is unreadable: already a check-1 finding
+    expected = facts.get("cities_expected")
+    if (not isinstance(expected, list) or not expected
+            or not all(isinstance(c, str) and re.fullmatch(r"[0-9]{5}", c) for c in expected)):
+        bad("", f"cities_expected is {expected!r}; expected a non-empty list of five-digit municipality codes")
+        return
+    for city in sorted(set(expected) - set(person_cities)):
+        bad(city, f"city {city} is in cities_expected but the release has no persons file for it")
+    for city in sorted(set(cities) - set(expected)):
+        bad(city, f"city {city} has files in the release but is not in cities_expected")
 
 
 def _required_tables(facts) -> tuple:
@@ -763,7 +803,7 @@ def _point(stay) -> tuple:
     return (stay.lon, stay.lat)
 
 
-def _check_days(city: str, data: dict, profile: str, trip_step, max_time_s, road_routes_used,
+def _check_days(city: str, data: dict, profile: str, trip_step, max_time_s, road_routes_used, speed_bounds,
                 findings: list) -> None:
     """Check 4 for every listed person with at least one stay (check 3 reports a person with none).
 
@@ -771,7 +811,8 @@ def _check_days(city: str, data: dict, profile: str, trip_step, max_time_s, road
     read without raising. max_time_s is None when the setting is missing (already a finding): the upper
     time bound is then not applied. trip_step is run_facts.json's (None when it cannot be read); the leg
     shape of a bus trip depends on it. road_routes_used is settings.road_routes_used of a plain release,
-    None where it is not read or cannot be had (see _check_route_m).
+    None where it is not read or cannot be had (see _check_route_m). speed_bounds is the plain step's
+    settings.max_speed_mps (see _bound_settings), None where the rule is not applied.
 
     Under the converted profile only the part of spec 7.3 runs: at most one trip leaves a stay, from_seq
     and to_seq name two consecutive stays, each trip has n_legs 1 and one legs row, straight_m is within
@@ -813,6 +854,7 @@ def _check_days(city: str, data: dict, profile: str, trip_step, max_time_s, road
                 _check_fallback_goes_home(trip, stay_at, bad)
             if profile == ENGINE:
                 _check_legs(trip, legs.get(trip.seq, []), stay_at, trip_step, bad)
+                _check_leg_speeds(trip, legs.get(trip.seq, []), speed_bounds, bad)
                 _check_offers(trip, offers.get(trip.seq, []), max_time_s, bad)
                 _check_route_m(trip, road_routes_used, bad)
             else:
@@ -1109,6 +1151,38 @@ def _check_route_m(trip, road_routes_used, bad) -> None:
                               f"is false; route_m is empty until road routes are used")
 
 
+def _check_leg_speeds(trip, legs: list, speed_bounds, bad) -> None:
+    """Plain release: no leg of a trip that is not a fallback is faster than its mode's bound,
+    settings.max_speed_mps (metres per second). The leg's speed is its straight distance over arr_s - dep_s + 1
+    seconds, so the rule is the multiplication distance > bound * seconds, never a division. A leg that takes
+    no time or runs back in time is skipped: the leg rules of _check_legs already report it. A rail leg timed under its chord is a rail leg faster than the
+    engine's trains, so the mode-4 bound is the rail check. A mode with no bound (community bus) is a finding.
+    speed_bounds is None where the setting is missing or malformed (already a check-5 finding), and a mode
+    whose own value is malformed is skipped; no tolerance is added."""
+    if speed_bounds is None or trip.fallback == 1:
+        return
+    for leg in legs:
+        key = _key_text(leg)
+        if leg.mode not in SPEED_BOUND_MODES:
+            bad("legs", key, f"mode {leg.mode} has no speed bound in settings.{MAX_SPEED_SETTING}; a plain "
+                             f"release holds a leg to the bound of its mode")
+            continue
+        bound = speed_bounds.get(leg.mode)
+        if bound is None or leg.arr_s <= leg.dep_s:
+            continue  # a malformed bound (check 5), or a leg that takes no time or runs back in time (said above)
+        try:
+            distance = tables_distance.straight_m(leg.from_lon, leg.from_lat, leg.to_lon, leg.to_lat)
+        except (ValueError, OverflowError) as exc:  # points far outside lon/lat range; never raise
+            bad("legs", key, f"the leg's speed cannot be computed between ({leg.from_lon}, {leg.from_lat}) and "
+                             f"({leg.to_lon}, {leg.to_lat}): {exc}")
+            continue
+        seconds = leg.arr_s - leg.dep_s + 1
+        if distance > bound * seconds:
+            bad("legs", key, f"mode {leg.mode} leg covers {distance:.1f} m in {seconds} s "
+                             f"({distance / seconds:.4f} m/s), above the bound {bound} m/s of "
+                             f"settings.{MAX_SPEED_SETTING}.{leg.mode}")
+
+
 # ---- check 5: modes and the hard limits of spec 6.2 ----------------------------------------------------
 
 def _limit_settings(facts, findings: list) -> dict:
@@ -1120,6 +1194,58 @@ def _limit_settings(facts, findings: list) -> dict:
     limits[TRAIN_START_SETTING] = _setting(facts, TRAIN_START_SETTING, "5", findings) if plain else None
     limits[ROAD_ROUTES_SETTING] = _bool_setting(facts, ROAD_ROUTES_SETTING, "5", findings) if plain else None
     return limits
+
+
+def _bound_settings(facts, findings: list) -> tuple:
+    """(max_age, speed_bounds) of a plain release (spec D1: settings.max_age, a whole number of 0 or more, and
+    settings.max_speed_mps, an object with "1" to "5", each a positive finite number); (None, None) on any
+    other step, which is not held to the bounds. A missing or malformed setting is one check-5 finding (one per
+    mode for a bad entry of max_speed_mps), and the rule that reads it is then not applied: max_age None, or
+    speed_bounds None (whole object) or None for that mode."""
+    if not isinstance(facts, dict) or facts.get("trip_step") != PLAIN_STEP:
+        return None, None
+    max_age = _setting(facts, MAX_AGE_SETTING, "5", findings)
+    if max_age is not None and max_age < 0:
+        findings.append(Finding("5", "", "", RUN_FACTS, f"settings.{MAX_AGE_SETTING} is {max_age!r}; expected a "
+                                                        f"whole number of 0 or more"))
+        max_age = None
+    settings = facts.get("settings")
+    if not isinstance(settings, dict) or MAX_SPEED_SETTING not in settings:
+        findings.append(Finding("5", "", "", RUN_FACTS, f"settings.{MAX_SPEED_SETTING} is missing from "
+                                                        f"run_facts.json; the rule that reads it cannot be applied"))
+        return max_age, None
+    table = settings[MAX_SPEED_SETTING]
+    if not isinstance(table, dict):
+        findings.append(Finding("5", "", "", RUN_FACTS, f"settings.{MAX_SPEED_SETTING} is {table!r}; expected an "
+                                                        f"object with a number for each mode 1 to 5"))
+        return max_age, None
+    speed_bounds = {}
+    for mode in SPEED_BOUND_MODES:
+        value = table.get(str(mode))
+        if value is None and str(mode) not in table:
+            findings.append(Finding("5", "", "", RUN_FACTS, f"settings.{MAX_SPEED_SETTING}.{mode} is missing from "
+                                                            f"run_facts.json; the rule that reads it cannot be "
+                                                            f"applied"))
+            speed_bounds[mode] = None
+        elif (isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)
+                or value <= 0):
+            findings.append(Finding("5", "", "", RUN_FACTS, f"settings.{MAX_SPEED_SETTING}.{mode} is {value!r}; "
+                                                            f"expected a positive finite number"))
+            speed_bounds[mode] = None
+        else:
+            speed_bounds[mode] = value
+    return max_age, speed_bounds
+
+
+def _check_ages(city: str, data: dict, max_age, findings: list) -> None:
+    """Plain release, check 1: no person is older than settings.max_age. max_age is None where it is not read
+    or cannot be had (a check-5 finding), and the rule is then not applied."""
+    if max_age is None:
+        return
+    for person in data["persons"]:
+        if person.age is not None and person.age > max_age:
+            findings.append(Finding("1", "persons", city, _key_text(person),
+                                    f"age {person.age} is above settings.{MAX_AGE_SETTING} {max_age}"))
 
 
 def _vehicle(mode, car_role):
@@ -1331,10 +1457,22 @@ def _is_tally(value) -> bool:
     return _is_count(value) and value >= 0
 
 
+def _limit_rates(facts) -> dict:
+    """run_facts.json's limit_rates_per_100k when it is a JSON object, else {} (absent in a release built before
+    rates existed; a value that is not an object is check 6's finding, made by _check_failure_counts)."""
+    rates = facts.get("limit_rates_per_100k") if isinstance(facts, dict) else None
+    return rates if isinstance(rates, dict) else {}
+
+
 def _check_failure_counts(facts, cities, findings: list) -> None:
     """Every city with a persons file (cities) has counts.<city>.failures, a JSON object; every failure count
     and every limit of limits is a whole number of 0 or more; every count is at most its limit; a reason
-    with no limit is a finding."""
+    with no limit is a finding. A reason may carry a rate in limit_rates_per_100k (absent in a release built
+    before rates existed, which is no finding): a whole number of 0 or more, with a limit (its floor) in
+    limits; the count then passes when it is at most the larger of the floor and rate x the city's
+    counts.<city>.kept_persons / 100000, compared in whole numbers (over when count > floor and
+    count x 100000 > rate x kept_persons). kept_persons itself is held to the persons file by
+    _check_kept_persons."""
     def bad(city, key, message):
         findings.append(Finding("6", "", city, key, message))
 
@@ -1344,9 +1482,19 @@ def _check_failure_counts(facts, cities, findings: list) -> None:
     if not isinstance(counts, dict) or not isinstance(limits, dict):
         bad("", RUN_FACTS, f"counts is {counts!r} and limits is {limits!r}; both must be JSON objects")
         return
+    rates = facts.get("limit_rates_per_100k", {})
+    if not isinstance(rates, dict):
+        bad("", "limit_rates_per_100k", f"limit_rates_per_100k is {rates!r}; expected a JSON object")
+        rates = {}
     for reason, limit in sorted(limits.items()):
         if not _is_tally(limit):
             bad("", reason, f"limit {limit!r} of reason {reason!r} is not a whole number of 0 or more")
+    for reason, rate in sorted(rates.items()):
+        if not _is_tally(rate):
+            bad("", reason, f"rate {rate!r} of reason {reason!r} is not a whole number of 0 or more")
+        if reason not in limits:
+            bad("", reason, f"reason {reason!r} has a rate in limit_rates_per_100k but no floor in limits; "
+                            f"a rate needs its floor")
     for city in sorted(set(counts) | set(cities)):
         entry = counts.get(city)
         failures = entry.get("failures") if isinstance(entry, dict) else None
@@ -1354,19 +1502,48 @@ def _check_failure_counts(facts, cities, findings: list) -> None:
             bad(city, RUN_FACTS, f"counts.{city}.failures is {failures!r}; expected a JSON object (every city "
                                  f"with a persons file has its failure counts)")
             continue
+        persons = entry.get("kept_persons")
         for reason, count in sorted(failures.items()):
             if not _is_tally(count):
                 bad(city, reason, f"count {count!r} of reason {reason!r} is not a whole number of 0 or more")
             elif reason not in limits:
                 bad(city, reason, f"{count} failures of reason {reason!r}, which has no limit in limits")
-            elif _is_tally(limits[reason]) and count > limits[reason]:
+            elif not _is_tally(limits[reason]) or count <= limits[reason]:
+                continue
+            elif (reason in rates and _is_tally(rates[reason]) and _is_tally(persons) and city in cities):
+                # The rate is used only with a kept_persons that a persons file can vouch for.
+                if count * 100000 > rates[reason] * persons:
+                    bad(city, reason, f"{count} failures of reason {reason!r}, over its effective limit "
+                                      f"{max(limits[reason], rates[reason] * persons // 100000)}: floor "
+                                      f"{limits[reason]}, rate {rates[reason]} per 100000, {persons} kept persons")
+            else:
+                # No rate, or one that cannot be used (invalid, or no usable kept_persons, or no persons file):
+                # the floor alone judges the count, whatever else is reported about the rate.
                 bad(city, reason, f"{count} failures of reason {reason!r}, over its limit {limits[reason]}")
+        if rates and city not in cities and any(r in rates for r in failures):
+            bad(city, "kept_persons", f"counts.{city} has no persons file, so a rate in limit_rates_per_100k "
+                                      f"cannot be taken against its kept_persons; the floor alone applies")
+
+
+def _check_kept_persons(city: str, data: dict, facts, rates: dict, findings: list) -> None:
+    """When a reason has a rate, counts.<city>.kept_persons (what the rate is taken against) is a whole number
+    of 0 or more equal to the rows of the city's persons file. With no rate in the release it is not read."""
+    if not rates:
+        return
+    counts = facts.get("counts") if isinstance(facts, dict) else None
+    entry = counts.get(city) if isinstance(counts, dict) else None
+    kept = entry.get("kept_persons") if isinstance(entry, dict) else None
+    rows = len(data["persons"])
+    if not _is_tally(kept) or kept != rows:
+        findings.append(Finding("6", "persons", city, "kept_persons",
+                                f"counts.{city}.kept_persons is {kept!r}; a rate in limit_rates_per_100k reads it, "
+                                f"so it must be the {rows} rows of the city's persons file"))
 
 
 def _check_transit_trips(city: str, data: dict, facts, findings: list) -> None:
-    """In a routed release, a city with trips has some of rail, bus or community bus, unless
+    """In a plain or a routed release, a city with trips has some of rail, bus or community bus, unless
     zero_transit_reasons names why not."""
-    if not isinstance(facts, dict) or facts.get("trip_step") != TRIP_STEP_WITH_OFFERS:
+    if not isinstance(facts, dict) or facts.get("trip_step") not in (PLAIN_STEP, TRIP_STEP_WITH_OFFERS):
         return
     if not data["trips"] or any(trip.mode in TRANSIT_MODES for trip in data["trips"]):
         return

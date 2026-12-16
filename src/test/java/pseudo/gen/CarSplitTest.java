@@ -56,6 +56,8 @@ public class CarSplitTest {
 		p.setProperty("run.number", "1");
 		p.setProperty("numThreads", "1");
 		p.setProperty("max.walk.distance", "3000");
+		p.setProperty("max.bicycle.distance", "15000");
+		p.setProperty("max.motorbike.distance", "30000");
 		p.setProperty("max.station.search.distance", "5000");
 		p.setProperty("max.busstop.search.distance", "500.0");
 		p.setProperty("driving.age", "18");
@@ -64,6 +66,7 @@ public class CarSplitTest {
 		p.setProperty("train.service.start", "18000");
 		p.setProperty("speed.bus", "11.0");
 		p.setProperty("max.time", "108000");
+		p.setProperty("min.stay", "0");
 		return p;
 	}
 
@@ -291,6 +294,7 @@ public class CarSplitTest {
 		p.setProperty("bike.13", "0.194");
 		p.setProperty("school.max.distance", "5000");
 		p.setProperty("pref.13", "markov/fixture");
+		p.setProperty("student1.includes.high_school.markov/fixture", "false");
 
 		RunFolder rf = RunFolder.open(p);
 		PopulationGenerator.generate(

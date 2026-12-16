@@ -5,11 +5,14 @@ make_tables_release.py -- assemble and verify an immutable ppflow_tables_v1 rele
 
 Pure stdlib.
 """
+# The scripts here keep a shebang without the executable bit (EXE001), as check_tables_release.py does.
+# ruff: noqa: EXE001
 from __future__ import annotations
 
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -222,6 +225,18 @@ def _copy_table_tree(
     return cities
 
 
+def _persons_rows(persons_dir: Path) -> dict[str, int]:
+    """The data rows (lines after the header) of each city's persons file under persons_dir: the kept persons
+    of the city, which a failure rate (limit_rate.<reason>) is taken against."""
+    rows: dict[str, int] = {}
+    for src_file in sorted(persons_dir.glob("*/persons_*.csv")):
+        city = src_file.name[len("persons_") : -len(".csv")]
+        # As check_tables_release reads a file: lines split on LF alone, the header is the first.
+        text = src_file.read_bytes().decode("utf-8")
+        rows[city] = max(len(text[:-1].split("\n")) - 1, 0) if text else 0
+    return rows
+
+
 def _load_run_properties(run_dir: Path, start_facts: dict) -> dict[str, str]:
     """Read and verify the resolved properties recorded in the run folder at start time."""
     pipe_cfg = run_dir / PIPELINE_PROPS_FILE
@@ -242,7 +257,49 @@ def _load_run_properties(run_dir: Path, start_facts: dict) -> dict[str, str]:
     return parse_properties_file(pipe_cfg)
 
 
-def _build_settings(layered_props: dict[str, str]) -> tuple[dict, dict[str, int], dict[str, str]]:
+_BOUND_PREFIX = "bound."
+_BOUND_AGE_KEY = "bound.max_age"
+_BOUND_SPEED_PREFIX = "bound.max_speed_mps."
+_BOUND_SPEED_MODES = ("1", "2", "3", "4", "5")  # walk, bicycle, car, train, bus; community bus (7) has none
+
+
+def _plain_bounds(layered_props: dict[str, str]) -> tuple[int, dict[str, float]]:
+    """The bounds a plain release is checked against (owner's decision D1), from the run's bound.* keys:
+    bound.max_age (a whole number of 0 or more) and bound.max_speed_mps.<mode> for modes 1 to 5 (a positive
+    finite number, metres per second). There is no default: a missing or malformed key, and any other
+    bound.* key, refuses the release with a message naming the key."""
+    allowed = {_BOUND_AGE_KEY} | {f"{_BOUND_SPEED_PREFIX}{mode}" for mode in _BOUND_SPEED_MODES}
+    for key in sorted(layered_props):
+        if key.startswith(_BOUND_PREFIX) and key not in allowed:
+            raise ValueError(
+                f"Refusing release: unknown setting {key}; the bound keys are {', '.join(sorted(allowed))}"
+            )
+    for key in sorted(allowed):
+        if key not in layered_props or layered_props[key].strip() == "":
+            raise ValueError(f"Refusing plain release: setting {key} is missing; a plain release is checked "
+                             f"against speed and age bounds and has no default for any of them")
+    raw_age = layered_props[_BOUND_AGE_KEY].strip()
+    if not re.fullmatch(r"[0-9]{1,9}", raw_age):
+        raise ValueError(f"Refusing plain release: {_BOUND_AGE_KEY} is {raw_age!r}; expected a whole number "
+                         f"of 0 or more")
+    speeds: dict[str, float] = {}
+    for mode in _BOUND_SPEED_MODES:
+        key = f"{_BOUND_SPEED_PREFIX}{mode}"
+        raw = layered_props[key].strip()
+        try:
+            value = float(raw)
+        except ValueError:
+            value = float("nan")
+        if not math.isfinite(value) or value <= 0:
+            raise ValueError(f"Refusing plain release: {key} is {raw!r}; expected a positive finite number "
+                             f"(metres per second)")
+        speeds[mode] = value
+    return int(raw_age), speeds
+
+
+def _build_settings(
+    layered_props: dict[str, str], trip_step: str | None = None
+) -> tuple[dict, dict[str, int], dict[str, str]]:
     def _int_prop(key: str, default: int) -> int:
         raw = layered_props.get(key)
         return int(raw.strip()) if raw is not None and raw.strip() != "" else default
@@ -287,6 +344,7 @@ def _build_settings(layered_props: dict[str, str]) -> tuple[dict, dict[str, int]
     resolved: dict[str, str] = {}
     withheld: list[str] = []
     limits: dict[str, int] = {}
+    limit_rates: dict[str, int] = {}
     zero_transit_reasons: dict[str, str] = {}
 
     for key in sorted(layered_props):
@@ -296,6 +354,11 @@ def _build_settings(layered_props: dict[str, str]) -> tuple[dict, dict[str, int]
             continue
         if key.startswith("limit.") and len(key) > len("limit."):
             limits[key[len("limit.") :]] = int(val.strip())
+        if key.startswith("limit_rate.") and len(key) > len("limit_rate."):
+            try:
+                limit_rates[key[len("limit_rate.") :]] = int(val.strip())
+            except ValueError:
+                raise ValueError(f"{key} must be a whole number (failures per 100000 kept persons), got {val!r}") from None
         if key.startswith("zero.transit.reason.") and len(key) > len("zero.transit.reason."):
             zero_transit_reasons[key[len("zero.transit.reason.") :]] = val.strip()
         if key in path_keys:
@@ -307,7 +370,7 @@ def _build_settings(layered_props: dict[str, str]) -> tuple[dict, dict[str, int]
         resolved[key] = cleaned
 
     canonical_resolved = json.dumps(resolved, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    settings = {
+    settings: dict = {
         "cycling_age": _int_prop("cycling.age", 6),
         "driving_age": _int_prop("driving.age", 18),
         "max_time_s": _int_prop("max.time", 108000),
@@ -319,7 +382,9 @@ def _build_settings(layered_props: dict[str, str]) -> tuple[dict, dict[str, int]
         "train_service_start_s": _int_prop("train.service.start", 18000),
         "withheld": sorted(withheld),
     }
-    return settings, limits, zero_transit_reasons
+    if trip_step == "plain":
+        settings["max_age"], settings["max_speed_mps"] = _plain_bounds(layered_props)
+    return settings, limits, limit_rates, zero_transit_reasons
 
 
 _collect_input_hashes = collect_input_hashes
@@ -352,6 +417,47 @@ def _verify_input_hashes(start_facts: dict, actual_inputs: dict[str, str]) -> di
                     f"({act} != {rec})"
                 )
     return dict(sorted(recorded_inputs.items()))
+
+
+_KAJIWARA_PREFIX = "census/kajiwara/"
+_KAJIWARA_NAME_RE = re.compile(r"([0-9]{5})_[^/]*\.csv")
+
+
+def _expected_cities(recorded_inputs: dict[str, str]) -> list[str]:
+    """The municipalities the run was set to simulate: the five-digit prefixes of the census household files
+    named in the start record's input_sha256 (the population step reads every .csv of census/kajiwara/).
+    A household file whose name does not start with five digits and '_', or no household file at all, stops
+    the release: the expected cities are never guessed from the files present."""
+    cities: set[str] = set()
+    for key in sorted(recorded_inputs):
+        if not key.startswith(_KAJIWARA_PREFIX):
+            continue
+        match = _KAJIWARA_NAME_RE.fullmatch(key[len(_KAJIWARA_PREFIX):])
+        if match is None:
+            raise ValueError(
+                f"Refusing release: {START_FILE} input {key} does not start with a five-digit municipality "
+                f"code and '_', so the expected cities cannot be read from it"
+            )
+        cities.add(match.group(1))
+    if not cities:
+        raise ValueError(
+            f"Refusing release: {START_FILE} input_sha256 names no {_KAJIWARA_PREFIX}*.csv household file, "
+            f"so the expected cities cannot be read"
+        )
+    return sorted(cities)
+
+
+def _classpath_jars(start_facts: dict) -> list[dict]:
+    jars = start_facts.get("classpath_jars")
+    if not isinstance(jars, list) or not all(
+        isinstance(j, dict)
+        and set(j) == {"name", "sha256"}
+        and isinstance(j["name"], str)
+        and isinstance(j["sha256"], str)
+        for j in jars
+    ):
+        raise ValueError(f"{START_FILE} is missing a valid classpath_jars list")
+    return [{"name": j["name"], "sha256": j["sha256"]} for j in jars]
 
 
 def _load_disclosures(repo: Path) -> list[dict]:
@@ -397,6 +503,7 @@ def _merge_city_counts(
     trip_counts: dict,
     *,
     person_cities: set[str] | None = None,
+    kept_persons: dict[str, int] | None = None,
 ) -> dict[str, dict]:
     if not isinstance(activity_counts, dict):
         raise ValueError("activity_counts.json must contain a JSON object")  # noqa: TRY004
@@ -424,6 +531,7 @@ def _merge_city_counts(
                 f"Municipality {city} is missing or invalid in trip_counts.json (counts)"
             )
 
+    kept_persons = kept_persons if kept_persons is not None else {}
     merged: dict[str, dict] = {}
     anchors_map = person_facts.get("anchors", {})
     beyond_map = person_facts.get("schools_beyond_search_limit", {})
@@ -459,6 +567,7 @@ def _merge_city_counts(
             "count_unit": "kept_persons_unweighted",
             "failures": dict(sorted(failures.items())),
             "failures_by_car_access": dict(sorted(by_car.items())),
+            "kept_persons": int(kept_persons.get(city, 0)),
             "largest_time_s": int(t_city.get("largest_time_s", 0)),
             "legs_by_mode": dict(sorted(t_city.get("legs_by_mode", {}).items())),
             "notes": dict(sorted(notes.items())),
@@ -687,9 +796,13 @@ def build(
 
     run_props = _load_run_properties(run_dir, start_facts)
     run_props["run.number"] = str(int(run_number))
-    settings, limits, zero_transit_reasons = _build_settings(run_props)
-    actual_inputs = collect_input_hashes(run_props, repo=resolved_repo)
+    settings, limits, limit_rates, zero_transit_reasons = _build_settings(run_props, trip_step)
+    actual_inputs = collect_input_hashes(
+        run_props, repo=resolved_repo, prefecture=start_facts.get("prefecture")
+    )
+    classpath_jars = _classpath_jars(start_facts)
     inputs = _verify_input_hashes(start_facts, actual_inputs)
+    cities_expected = _expected_cities(inputs)
     handoff_sha256 = _collect_handoff_hashes(run_dir, run_number)
     reused_clean: dict | None = None
     if "reused" in start_facts:
@@ -744,7 +857,8 @@ def build(
 
         cities = sorted(hh_cities | p_cities)
         merged_counts = _merge_city_counts(
-            cities, person_facts, activity_counts, trip_counts, person_cities=p_cities
+            cities, person_facts, activity_counts, trip_counts, person_cities=p_cities,
+            kept_persons=_persons_rows(partial_dir / "persons"),
         )
         rep = tables_report.report(partial_dir, references=references)
 
@@ -763,6 +877,8 @@ def build(
         facts: dict = {
             "checks": {n: "PASS" for n in check_nums},
             "classes_sha256": start_facts["classes_sha256"],
+            "cities_expected": cities_expected,
+            "classpath_jars": classpath_jars,
             "counts": merged_counts,
             "disclosures": disclosures,
             "generating_code": gen_code_clean,
@@ -770,6 +886,7 @@ def build(
             "inputs": inputs,
             "java_version": start_facts.get("java_version", "unknown"),
             "layout": LAYOUT,
+            "limit_rates_per_100k": limit_rates,
             "limits": limits,
             "machine": start_facts.get("machine", "unknown"),
             "population": person_facts["population"],

@@ -266,6 +266,7 @@ public class ActivityGenerator {
 				throw new IllegalStateException("Missing config key: " + prefKey);
 			}
 			String relPrefix = prefRelPath.trim();
+			boolean student1HighSchool = student1IncludesHighSchool(runProp, relPrefix);
 			String twoDigitPref = String.format(java.util.Locale.ROOT, "%02d", prefInt);
 
 			Map<EMarkov, Map<EGender, MkChainAccessor>> mrkCommuter = loadCommuterMarkov(inputDir, relPrefix, runProp);
@@ -278,7 +279,7 @@ public class ActivityGenerator {
 			NonCommuterActivityGenerator nonCommuter = new NonCommuterActivityGenerator(
 					ref.country(), mrkNonCommuter, mnlNonCommuter, runProp);
 			StudentActivityGenerator student = new StudentActivityGenerator(
-					ref.country(), mrkStudent, mnlStudent, ref.odAccessor(), schRef, runProp);
+					ref.country(), mrkStudent, mnlStudent, ref.odAccessor(), schRef, runProp, student1HighSchool);
 
 			for (Path personsFile : prefEntry.getValue()) {
 				String gcode = extractGcode(personsFile);
@@ -435,6 +436,28 @@ public class ActivityGenerator {
 				inputDir.resolve(relPrefix + "_trip_student2_prob.csv").toString(), prop));
 		mrkMap.put(EMarkov.STUDENT2, s2);
 		return mrkMap;
+	}
+
+	/**
+	 * Whether the table set built its student1 table to include high school (split by age) or not
+	 * (split by the survey's two student codes). One required true/false setting per table set, keyed
+	 * by the set's own name; there is no default.
+	 */
+	static boolean student1IncludesHighSchool(Properties prop, String tableSet) {
+		String key = "student1.includes.high_school." + tableSet;
+		String value = prop.getProperty(key);
+		if (value != null) {
+			String v = value.trim();
+			if (v.equals("true")) {
+				return true;
+			}
+			if (v.equals("false")) {
+				return false;
+			}
+		}
+		throw new IllegalStateException(
+				"Config key " + key + " must be true or false, found: "
+						+ (value == null ? "(missing)" : "'" + value + "'"));
 	}
 
 	private static String extractGcode(Path personsFile) {

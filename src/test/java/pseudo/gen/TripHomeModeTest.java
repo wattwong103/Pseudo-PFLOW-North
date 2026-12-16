@@ -87,11 +87,14 @@ public class TripHomeModeTest {
 		p.setProperty("speed.train", "11.11");
 		p.setProperty("max.station.search.distance", "5000.0");
 		p.setProperty("max.walk.distance", "3000.0");
+		p.setProperty("max.bicycle.distance", "15000");
+		p.setProperty("max.motorbike.distance", "30000");
 		p.setProperty("driving.age", "18");
 		p.setProperty("motorbike.age", "16");
 		p.setProperty("cycling.age", "6");
 		p.setProperty("train.service.start", "18000");
 		p.setProperty("max.time", "108000");
+		p.setProperty("min.stay", "0");
 		return p;
 	}
 
@@ -218,6 +221,84 @@ public class TripHomeModeTest {
 		assertEquals(1L, ran.res().failureCounts().noteCount(GCODE, "trip_home_fallback_vehicle_left"));
 		assertEquals(0L, ran.res().failureCounts().noteCount(GCODE, "trip_home_fallback_over_walk_cap"));
 		assertEquals(0L, ran.res().failureCounts().noteCount(GCODE, "trip_home_fallback_before_first_train"));
+	}
+
+	/**
+	 * Task 7 (rule A, North 2026-12-15): the round's longest trip gates the vehicle at the round's first trip.
+	 * Home -> A (1.5 km) -> B (1.5 km) -> C (18 km, over the 15 km bicycle bound) -> home. Bicycle and walk only:
+	 * the 18 km trip has no mode (walk is over 3 km, bicycle is closed by the round), so that stay is dropped, and
+	 * the round starts on foot, not by bicycle. B is 2.1 km from home, so the trip home is a walk.
+	 */
+	@Test
+	public void a_round_with_a_long_third_trip_does_not_start_by_bicycle(@TempDir Path tmp) throws IOException {
+		// WALK 0.01, BICYCLE 0.99 at every distance: without the rule the first trip rides.
+		ModeAccessor modes = buildModeTable(tmp.resolve("m_long_third.csv"),
+				(dist, purp) -> new double[]{0.01, 0.99, 0, 0, 0, 0, 0});
+		HouseholdRow hh = new HouseholdRow("13101_1", GCODE, 139.7400000, 35.6800000, 16, 1, 0);
+		PersonRow person = new PersonRow(PID, "13101_1", GCODE, 30, 1, 30, "head", 21, 0, 1,
+				"work", 139.7400000, 35.6800000, GCODE, 1.0);
+		List<ActivityRow> acts = List.of(
+				new ActivityRow(PID, 1, 0L, 1, 139.7400000, 35.6800000, "home", 0),
+				new ActivityRow(PID, 2, 28000L, 100, 139.7566000, 35.6800000, "shop", 0),
+				new ActivityRow(PID, 3, 32000L, 100, 139.7566000, 35.6935000, "shop", 0),
+				new ActivityRow(PID, 4, 40000L, 100, 139.9554000, 35.6935000, "shop", 0),
+				new ActivityRow(PID, 5, 70000L, 1, 139.7400000, 35.6800000, "home", 0));
+
+		RunFolder rf = runOnePerson(tmp, "long_third", modes, new Network(true, false), hh, person, 21, acts);
+		List<String[]> trips = readCsvRows(rf.plainTablesDir(1L).resolve("trips/13/trips_13101.csv"));
+		assertEquals(3, trips.size());
+		for (String[] trip : trips) {
+			assertEquals("1", trip[6], "the round starts on foot, no trip of it is by bicycle");
+		}
+		List<String[]> days = readCsvRows(rf.plainTablesDir(1L).resolve("days/13/days_13101.csv"));
+		assertEquals("1", days.get(0)[3]); // dropped_activities: the 18 km stay
+		assertTrue(readCounts(rf).contains("\"no_usable_mode\": 1"), readCounts(rf));
+	}
+
+	/** The longest trip is counted to the day's last stay when the round never returns home. */
+	@Test
+	public void a_round_that_never_returns_home_is_measured_to_the_last_stay(@TempDir Path tmp)
+			throws IOException {
+		ModeAccessor modes = buildModeTable(tmp.resolve("m_never_home.csv"),
+				(dist, purp) -> new double[]{0.01, 0.99, 0, 0, 0, 0, 0});
+		HouseholdRow hh = new HouseholdRow("13101_1", GCODE, 139.7400000, 35.6800000, 16, 1, 0);
+		PersonRow person = new PersonRow(PID, "13101_1", GCODE, 30, 1, 30, "head", 21, 0, 1,
+				"work", 139.7400000, 35.6800000, GCODE, 1.0);
+		List<ActivityRow> acts = List.of(
+				new ActivityRow(PID, 1, 0L, 1, 139.7400000, 35.6800000, "home", 0),
+				new ActivityRow(PID, 2, 28000L, 100, 139.7566000, 35.6800000, "shop", 0),
+				new ActivityRow(PID, 3, 32000L, 100, 139.7566000, 35.6935000, "shop", 0),
+				new ActivityRow(PID, 4, 40000L, 100, 139.9554000, 35.6935000, "shop", 0));
+
+		RunFolder rf = runOnePerson(tmp, "never_home", modes, new Network(true, false), hh, person, 21, acts);
+		List<String[]> trips = readCsvRows(rf.plainTablesDir(1L).resolve("trips/13/trips_13101.csv"));
+		assertEquals(2, trips.size());
+		for (String[] trip : trips) {
+			assertEquals("1", trip[6], "the round's last stay is 18 km on: bicycle is closed from the start");
+		}
+		assertTrue(readCounts(rf).contains("\"no_usable_mode\": 1"), readCounts(rf));
+	}
+
+	/** A long later round does not gate an earlier round that returned home: the round ends at home. */
+	@Test
+	public void a_later_long_round_does_not_gate_an_earlier_short_one(@TempDir Path tmp) throws IOException {
+		ModeAccessor modes = buildModeTable(tmp.resolve("m_two_rounds.csv"),
+				(dist, purp) -> new double[]{0, 1, 0, 0, 0, 0, 0});
+		HouseholdRow hh = new HouseholdRow("13101_1", GCODE, 139.7400000, 35.6800000, 16, 1, 0);
+		PersonRow person = new PersonRow(PID, "13101_1", GCODE, 30, 1, 30, "head", 21, 0, 1,
+				"work", 139.7400000, 35.6800000, GCODE, 1.0);
+		List<ActivityRow> acts = List.of(
+				new ActivityRow(PID, 1, 0L, 1, 139.7400000, 35.6800000, "home", 0),
+				new ActivityRow(PID, 2, 28000L, 100, 139.7566000, 35.6800000, "shop", 0),
+				new ActivityRow(PID, 3, 36000L, 1, 139.7400000, 35.6800000, "home", 0),
+				new ActivityRow(PID, 4, 50000L, 100, 139.9554000, 35.6800000, "shop", 0),
+				new ActivityRow(PID, 5, 70000L, 1, 139.7400000, 35.6800000, "home", 0));
+
+		RunFolder rf = runOnePerson(tmp, "two_rounds", modes, new Network(true, false), hh, person, 21, acts);
+		List<String[]> trips = readCsvRows(rf.plainTablesDir(1L).resolve("trips/13/trips_13101.csv"));
+		assertTrue(trips.size() >= 2, "the short round is kept");
+		assertEquals("2", trips.get(0)[6]); // home -> shop by bicycle
+		assertEquals("2", trips.get(1)[6]); // shop -> home by bicycle
 	}
 
 	private static List<String[]> readCsvRows(Path csv) throws IOException {

@@ -94,6 +94,8 @@ public class RoadTimeTest {
 		p.setProperty("run.number", "1");
 		p.setProperty("numThreads", "1");
 		p.setProperty("max.walk.distance", "3000");
+		p.setProperty("max.bicycle.distance", "15000");
+		p.setProperty("max.motorbike.distance", "30000");
 		p.setProperty("max.station.search.distance", "5000");
 		p.setProperty("max.busstop.search.distance", "500.0");
 		p.setProperty("driving.age", "18");
@@ -102,6 +104,7 @@ public class RoadTimeTest {
 		p.setProperty("train.service.start", "18000");
 		p.setProperty("speed.bus", "11.0");
 		p.setProperty("max.time", "108000");
+		p.setProperty("min.stay", "0");
 		p.setProperty("road.time", Boolean.toString(roadTime));
 		p.setProperty("road.search.distance", "3000.0");
 		return p;
@@ -591,9 +594,12 @@ public class RoadTimeTest {
 		prop.setProperty("bike.13", "0.194");
 		prop.setProperty("school.max.distance", "5000");
 		prop.setProperty("pref.13", "markov/fixture");
+		prop.setProperty("student1.includes.high_school.markov/fixture", "false");
 		prop.setProperty("run.number", "1");
 		prop.setProperty("numThreads", Integer.toString(numThreads));
 		prop.setProperty("max.walk.distance", "3000");
+		prop.setProperty("max.bicycle.distance", "15000");
+		prop.setProperty("max.motorbike.distance", "30000");
 		prop.setProperty("max.station.search.distance", "5000");
 		prop.setProperty("max.busstop.search.distance", "500.0");
 		prop.setProperty("driving.age", "18");
@@ -602,6 +608,7 @@ public class RoadTimeTest {
 		prop.setProperty("train.service.start", "18000");
 		prop.setProperty("speed.bus", "11.0");
 		prop.setProperty("max.time", "108000");
+		prop.setProperty("min.stay", "0");
 		prop.setProperty("road.prefs.13", "11,12,13,14");
 		if (roadTime) {
 			prop.setProperty("road.time", "true");

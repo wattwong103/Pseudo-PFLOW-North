@@ -54,7 +54,7 @@ public class ModeMenuTest {
 	 * test; motorbike.age and cycling.age 0, a walking cap no test reaches and rail open at any hour do not bind.
 	 * The old four-argument ModeMenu.allowed applied hidden default ages instead.
 	 */
-	private static final ModeMenu.Limits C2_C3_ONLY = new ModeMenu.Limits(18, 0, 0, 1.0e9, 0L);
+	private static final ModeMenu.Limits C2_C3_ONLY = new ModeMenu.Limits(18, 0, 0, 1.0e9, 1.0e9, 1.0e9, 0L);
 
 	private static List<Double> allowed(List<Double> raw, PersonRow p, HouseholdRow h, Set<ModeOption> closed) {
 		return ModeMenu.allowed(raw, p, h, closed, C2_C3_ONLY, 0.0);
@@ -189,8 +189,11 @@ public class ModeMenuTest {
 		p1.setProperty("motorbike.age", "16");
 		p1.setProperty("cycling.age", "6");
 		p1.setProperty("max.walk.distance", "3000.0");
+		p1.setProperty("max.bicycle.distance", "15000");
+		p1.setProperty("max.motorbike.distance", "30000");
 		p1.setProperty("train.service.start", "18000");
 		p1.setProperty("max.time", "108000");
+		p1.setProperty("min.stay", "0");
 		RunFolder rf1 = RunFolder.open(p1);
 		long pid = 13101000000101L;
 
@@ -246,8 +249,11 @@ public class ModeMenuTest {
 		p2.setProperty("motorbike.age", "16");
 		p2.setProperty("cycling.age", "6");
 		p2.setProperty("max.walk.distance", "3000.0");
+		p2.setProperty("max.bicycle.distance", "15000");
+		p2.setProperty("max.motorbike.distance", "30000");
 		p2.setProperty("train.service.start", "18000");
 		p2.setProperty("max.time", "108000");
+		p2.setProperty("min.stay", "0");
 		RunFolder rf2 = RunFolder.open(p2);
 
 		Country c2 = new Country();

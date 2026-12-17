@@ -329,6 +329,28 @@ public class DayClockSecondPassTest {
 	}
 
 	@Test
+	public void a_stay_starting_min_stay_before_midnight_gets_no_floor_at_midnight(@TempDir Path tmp)
+			throws IOException {
+		// agy review of 17 Dec 2026: the floor of a stay starting at 23:55:00 fell on 24:00 exactly and pushed the
+		// trip home to 24:00, where no trip departs; a stay starting one second later got no floor and went home.
+		for (long stayStart : new long[] {DayClock.DAY_END_S - MIN_STAY_S, DayClock.DAY_END_S - MIN_STAY_S + 1}) {
+			PersonDayInput in = new PersonDayInput(PID_CAR, 21, 0, List.of(
+					new ActivityRow(PID_CAR, 1, 0L, 1, 139.7400000, 35.6800000, "home", 0),
+					new ActivityRow(PID_CAR, 2, 28800L, 2, 139.7666000, 35.6800000, "work", 0),
+					new ActivityRow(PID_CAR, 3, stayStart - MIN_STAY_S, 100, 139.7666000, 35.6800000, "shop", 0),
+					new ActivityRow(PID_CAR, 4, stayStart, 200, 139.7666000, 35.6800000, "restaurant", 0),
+					new ActivityRow(PID_CAR, 5, 86200L, 1, 139.7400000, 35.6800000, "home", 0)));
+			FailureCounts counts = new FailureCounts();
+			PersonDay day = walkerDay(walkGenerator(tmp, MIN_STAY_S), in, counts);
+
+			assertEquals(stayStart, day.stays().get(3).startS(), "the late stay starts at " + stayStart);
+			TripRow home = day.trips().get(day.trips().size() - 1);
+			assertEquals(86200L, home.depS(), "the trip home departs at its transition, stay from " + stayStart);
+			assertEquals(0L, counts.noteCount(GCODE, "day_ends_away"), "stay from " + stayStart);
+		}
+	}
+
+	@Test
 	public void the_first_stay_of_the_day_is_floored_too(@TempDir Path tmp) throws IOException {
 		PersonDayInput in = new PersonDayInput(PID_CAR, 21, 0, List.of(
 				new ActivityRow(PID_CAR, 1, 0L, 1, 139.7400000, 35.6800000, "home", 0),

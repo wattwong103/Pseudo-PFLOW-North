@@ -542,7 +542,7 @@ def report(release: Path, references: Path | None = None) -> dict:
                         car_role_trip_wt[role] += w
                     elif role is not None:
                         raise ValueError(
-                            f"{p_path}: a car trip of person {pid} has car_role {role!r}; "
+                            f"{trips_files[city]}: a car trip of person {pid} has car_role {role!r}; "
                             f"expected one of {', '.join(CAR_ROLES)}"
                         )
                     # An empty car_role is left out of car_role_share, not refused: the report runs before the

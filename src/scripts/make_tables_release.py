@@ -299,7 +299,7 @@ def _plain_bounds(layered_props: dict[str, str]) -> tuple[int, dict[str, float]]
 
 def _build_settings(
     layered_props: dict[str, str], trip_step: str | None = None
-) -> tuple[dict, dict[str, int], dict[str, str]]:
+) -> tuple[dict, dict[str, int], dict[str, int], dict[str, str]]:
     def _int_prop(key: str, default: int) -> int:
         raw = layered_props.get(key)
         return int(raw.strip()) if raw is not None and raw.strip() != "" else default

@@ -96,12 +96,13 @@ public class TripGenerator {
 
 
 	/**
-	 * Earliest end of a stay that began at {@code stayStartS}: start plus min.stay, or 0 (no floor) when that would pass
-	 * 24:00, so the minimum never pushes a time past the end of the day.
+	 * Earliest end of a stay that began at {@code stayStartS}: start plus min.stay, or 0 (no floor) when that would reach
+	 * 24:00, so the minimum never pushes a departure to 24:00 or later, where no trip departs (agy review of 17 Dec
+	 * 2026: a floor of exactly 24:00 dropped the trip of a stay that began at 24:00 minus min.stay).
 	 */
 	private long stayFloorS(long stayStartS) {
 		long floorS = stayStartS + minStayS;
-		return floorS <= DayClock.DAY_END_S ? floorS : 0L;
+		return floorS < DayClock.DAY_END_S ? floorS : 0L;
 	}
 
 	public TripGenerator(Country japan, ModeAccessor modeAcs, Properties prop) {

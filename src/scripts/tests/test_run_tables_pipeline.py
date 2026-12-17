@@ -3074,16 +3074,79 @@ def test_input_hashes_find_network_and_bus_stop_beside_the_input_dir_like_the_en
 def test_road_time_without_a_known_prefecture_stops_the_run(tmp_path):
     props = _engine_inputs_layout(tmp_path)
     props["road.time"] = "true"
-    with pytest.raises(ValueError, match=r"cannot be pinned.*--prefecture.*road\.prefs"):
+    with pytest.raises(ValueError, match=r"cannot be pinned.*--prefecture.*census folder"):
         run_tables_pipeline.collect_input_hashes(props)
     # The bus-stop archives of a run with no known prefecture cannot be pinned either.
     props["road.time"] = "false"
     with pytest.raises(ValueError, match="bus-stop inputs cannot be pinned"):
         run_tables_pipeline.collect_input_hashes(props)
-    # Either remedy makes it work.
-    assert "network/drm_13.tsv" not in run_tables_pipeline.collect_input_hashes(props, prefecture=13)
+    # A road.prefs.<pref> setting names neighbours, not the run's prefectures: it is no remedy.
     props.update({"road.time": "true", "road.prefs.13": "13"})
+    with pytest.raises(ValueError, match="cannot be pinned"):
+        run_tables_pipeline.collect_input_hashes(props)
+    # Either remedy makes it work: the run's prefecture, or census household files naming its municipalities.
+    assert "network/drm_13.tsv" in run_tables_pipeline.collect_input_hashes(props, prefecture=13)
+    _write_household_files(tmp_path / "census", {"13101.csv": ["13101"]})
+    props["v33.census.root"] = (tmp_path / "census").as_posix()
     assert "network/drm_13.tsv" in run_tables_pipeline.collect_input_hashes(props)
+
+
+def _write_household_files(census_dir: Path, files: dict[str, list[str]]) -> None:
+    """census/kajiwara/<name> with a header and one row per municipality code, the code in column 3 as
+    PopulationGenerator reads it."""
+    kaj = census_dir / "kajiwara"
+    kaj.mkdir(parents=True, exist_ok=True)
+    for name, codes in files.items():
+        rows = ["hh_no,pattern,gcode,rest"] + [f"{i},1,{code},x" for i, code in enumerate(codes, start=1)]
+        (kaj / name).write_text("\n".join(rows) + "\n", encoding="utf-8")
+
+
+def test_without_a_prefecture_the_census_names_the_run_prefectures_not_road_prefs(tmp_path):
+    """agy review of 17 Dec 2026 (HIGH): config.properties ships road.prefs.13 only, so a run elsewhere that omitted
+    --prefecture pinned Tokyo's road and bus-stop files. The run's prefectures come from the household files the
+    population step reads; road.prefs.<pref> only adds that prefecture's neighbours."""
+    props = _engine_inputs_layout(tmp_path, prefs=("13", "27", "28"))
+    props.update({"road.time": "true", "road.prefs.13": "11,12,13,14", "road.prefs.27": "27,28"})
+    _write_household_files(tmp_path / "census", {"27100_a.csv": ["27102", "27103"], "28100_b.csv": ["28101"]})
+    props["v33.census.root"] = (tmp_path / "census").as_posix()
+    hashes = run_tables_pipeline.collect_input_hashes(props)
+    assert "bus_stop/P11-22_27_GML.zip" in hashes and "bus_stop/P11-22_28_GML.zip" in hashes
+    assert "network/drm_27.tsv" in hashes and "network/drm_28.tsv" in hashes
+    assert "bus_stop/P11-22_13_GML.zip" not in hashes
+    assert not [k for k in hashes if k.startswith("network/drm_1")]
+
+
+def test_census_rows_without_a_usable_municipality_code_stop_the_run(tmp_path):
+    props = _engine_inputs_layout(tmp_path)
+    props["v33.census.root"] = (tmp_path / "census").as_posix()
+    _write_household_files(tmp_path / "census", {"bad.csv": ["abc"]})
+    with pytest.raises(ValueError, match=r"bad\.csv.*line 2"):
+        run_tables_pipeline.collect_input_hashes(props)
+    _write_household_files(tmp_path / "census", {"bad.csv": ["99001"]})
+    with pytest.raises(ValueError, match=r"bad\.csv"):
+        run_tables_pipeline.collect_input_hashes(props)
+
+
+def test_network_and_bus_stop_under_the_input_dir_are_hashed_once_under_their_own_keys(tmp_path):
+    """agy review of 17 Dec 2026 (MEDIUM): in the default layout (network/ and bus_stop/ inside inputDir) the files
+    were hashed twice, and the input/network/... and input/bus_stop/... copies broke --reuse-from."""
+    base = tmp_path / "processing"
+    (base / "network").mkdir(parents=True)
+    (base / "bus_stop").mkdir()
+    (base / "city_boundary.csv").write_bytes(b"gcode\n13101\n")
+    (base / "network" / "railnetwork.tsv").write_bytes(b"r")
+    (base / "network" / "drm_13.tsv").write_bytes(b"d")
+    (base / "network" / "drm_40.tsv").write_bytes(b"unused")
+    (base / "bus_stop" / "P11-22_13_GML.zip").write_bytes(b"b")
+    hashes = run_tables_pipeline.collect_input_hashes(
+        {"inputDir": base.as_posix(), "road.time": "true"}, prefecture=13
+    )
+    assert hashes["input/city_boundary.csv"] == _sha(b"gcode\n13101\n")
+    assert hashes["network/railnetwork.tsv"] == _sha(b"r")
+    assert hashes["network/drm_13.tsv"] == _sha(b"d")
+    assert hashes["bus_stop/P11-22_13_GML.zip"] == _sha(b"b")
+    assert not [k for k in hashes if k.startswith(("input/network/", "input/bus_stop/"))]
+    assert "network/drm_40.tsv" not in hashes
 
 
 def test_missing_input_dir_stops_the_run(tmp_path):

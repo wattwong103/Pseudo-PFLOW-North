@@ -441,16 +441,44 @@ def _road_neighbours(home: str, props: dict[str, str]) -> list[str]:
     return list(seen)
 
 
-def _run_home_prefectures(props: dict[str, str], prefecture: int | None) -> list[str]:
-    """The prefectures whose cities the trip step runs: the run's prefecture, else every prefecture that has a
-    road.prefs.<pref> setting (the activities files, which name the cities, do not exist when a run starts)."""
+def _census_home_prefectures(census_dir: Path | None) -> list[str]:
+    """The prefectures of the municipalities in the census household files, read as PopulationGenerator reads them:
+    every regular census/kajiwara/*.csv file, its first line a header, the municipality code in the third column of
+    each row. A row without a usable code stops the run, naming the file and line."""
+    if census_dir is None:
+        return []
+    kaj = census_dir / "kajiwara"
+    if not kaj.is_dir():
+        return []
+    prefs: dict[str, None] = {}
+    for p in sorted(kaj.iterdir()):
+        if not (p.is_file() and p.name.endswith(".csv")):
+            continue
+        with p.open(encoding="utf-8", newline="") as fh:
+            next(fh, None)
+            for line_no, line in enumerate(fh, start=2):
+                items = line.rstrip("\r\n").split(",")
+                context = f"census/kajiwara/{p.name} line {line_no}"
+                try:
+                    code = int(items[2].strip()) if len(items) > 2 else None
+                except ValueError:
+                    code = None
+                if code is None or not 1 <= code <= 99999:
+                    raise ValueError(f"No usable municipality code in {context}")
+                prefs[_pref_code(f"{code:05d}"[:2], context)] = None
+    return sorted(prefs)
+
+
+def _run_home_prefectures(
+    props: dict[str, str], prefecture: int | None, census_dir: Path | None = None
+) -> list[str]:
+    """The prefectures whose cities the trip step runs: the run's prefecture, else those of the municipalities in
+    the census household files (the activities files, which name the cities, do not exist when a run starts). A
+    road.prefs.<pref> setting names that prefecture's neighbours, not a prefecture the run covers (agy review of
+    17 Dec 2026: config.properties ships road.prefs.13, which made every run without --prefecture a Tokyo run)."""
     if prefecture is not None:
         return [f"{int(prefecture):02d}"]
-    homes: dict[str, None] = {}
-    for key in props:
-        if key.startswith(_ROAD_PREFS_PREFIX):
-            homes[_pref_code(key[len(_ROAD_PREFS_PREFIX):], key)] = None
-    return sorted(homes)
+    return _census_home_prefectures(census_dir)
 
 
 def _road_time_enabled(props: dict[str, str]) -> bool:
@@ -472,6 +500,7 @@ def collect_input_hashes(
     files. A configured census or input folder that is not a folder stops the run, as does a file the trip step
     would stop on."""
     hashes: dict[str, str] = {}
+    census_dir: Path | None = None
     census_raw = repo_props.get("v33.census.root") or repo_props.get("legacy.stat.root")
     if census_raw and census_raw.strip():
         census_dir = _resolve_prop_path(census_raw, repo)
@@ -503,11 +532,21 @@ def collect_input_hashes(
     if input_dir is not None:
         if not input_dir.is_dir():
             raise ValueError(f"Input directory does not exist: {input_dir}")
+        # The trip step's network and bus-stop folders are hashed under their own keys (_hash_trip_step_files), only
+        # the files it reads; inside inputDir (the default layout) they are left out here, or they would be hashed
+        # twice and their input/... keys would hold back --reuse-from (agy review of 17 Dec 2026).
+        trip_dirs = [
+            d for d in (
+                _engine_dir(repo_props, "networkDir", "network", input_dir, repo)[0],
+                _engine_dir(repo_props, "busStopDir", "bus_stop", input_dir, repo)[0],
+            )
+            if d != input_dir
+        ]
         for p in sorted(input_dir.rglob("*")):
-            if p.is_file() and not p.name.startswith("."):
+            if p.is_file() and not p.name.startswith(".") and not any(p.is_relative_to(d) for d in trip_dirs):
                 rel = p.relative_to(input_dir).as_posix()
                 hashes[f"input/{rel}"] = _sha256_file(p)
-        _hash_trip_step_files(repo_props, repo, input_dir, prefecture, hashes)
+        _hash_trip_step_files(repo_props, repo, input_dir, prefecture, hashes, census_dir)
     return dict(sorted(hashes.items()))
 
 
@@ -517,17 +556,19 @@ def _hash_trip_step_files(
     input_dir: Path,
     prefecture: int | None,
     hashes: dict[str, str],
+    census_dir: Path | None = None,
 ) -> None:
     """Add the network/ and bus_stop/ keys the trip step (TripGenerator.runFullPlain) reads for this run."""
-    homes = _run_home_prefectures(props, prefecture)
     road_time = _road_time_enabled(props)
     net_dir, net_configured = _engine_dir(props, "networkDir", "network", input_dir, repo)
     bus_dir, bus_configured = _engine_dir(props, "busStopDir", "bus_stop", input_dir, repo)
+    # The census is read for the run's prefectures only when a road or bus-stop file has to be pinned.
+    homes = _run_home_prefectures(props, prefecture, census_dir) if (road_time or bus_dir.is_dir()) else []
     if not homes and (road_time or bus_dir.is_dir()):
         what = "road and bus-stop inputs" if road_time else "bus-stop inputs"
         raise ValueError(
             f"The {what} cannot be pinned: the run's prefectures are unknown. Give the run's prefecture "
-            f"(--prefecture) or set a road.prefs.<pref> setting"
+            f"(--prefecture) or a census folder whose household files name the run's municipalities"
         )
 
     if net_dir.is_dir():
@@ -1091,7 +1132,8 @@ def _validate_and_collect_reuse_from(
         raise ValueError(
             f"Refusing --reuse-from: setting {key} differs between reuse_from "
             f"({_shown_setting_value(key, s_norm)}) and current run ({_shown_setting_value(key, c_norm)}); "
-            f"only settings the trip step alone reads, limit.<reason> and zero.transit.reason.<city> may differ"
+            f"only settings the trip step alone reads and the release-only limit.<reason>, limit_rate.<reason>, "
+            f"zero.transit.reason.<city> and bound.* may differ"
         )
 
     src_inputs = src_facts.get("input_sha256")
@@ -2176,7 +2218,8 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help=(
             "existing V3.3 run folder whose step 1-3 outputs are copied and reused; its settings must match "
-            "this run's, except those only the trip step reads, limit.<reason> and zero.transit.reason.<city>"
+            "this run's, except those only the trip step reads and the release-only limit.<reason>, "
+            "limit_rate.<reason>, zero.transit.reason.<city> and bound.*"
         ),
     )
     parser.add_argument(
